@@ -74,6 +74,35 @@ func TestValidateCARRawRoot(t *testing.T) {
 	}
 }
 
+func TestValidateCARAllowsUnixFSOverheadAtFileLimit(t *testing.T) {
+	const chunks = 16
+	chunkLen := MaxBytes / chunks
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	for range chunks {
+		fs.AddBlockSize(uint64(chunkLen))
+	}
+	data, err := fs.GetBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dag.NodeWithData(data)
+	set := []blocks.Block{root}
+	for i := range chunks {
+		leaf := dag.NewRawNode(bytes.Repeat([]byte{byte(i)}, chunkLen))
+		if err = root.AddNodeLink("", leaf); err != nil {
+			t.Fatal(err)
+		}
+		set = append(set, leaf)
+	}
+	payload, count, err := ValidateCAR(root.Cid(), fixtureCAR(t, root.Cid(), set...), MaxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(payload) != MaxBytes || count != chunks+1 {
+		t.Fatalf("payload=%d blocks=%d", len(payload), count)
+	}
+}
+
 func TestValidateCARConcatenatesRepeatedChunksInLinkOrder(t *testing.T) {
 	leaf := dag.NewRawNode([]byte("chunk"))
 	fs := unixfs.NewFSNode(unixfs.TFile)

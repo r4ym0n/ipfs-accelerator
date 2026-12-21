@@ -375,7 +375,7 @@ func ValidateCAR(root cid.Cid, data []byte, maxBytes int) ([]byte, int, error) {
 			return nil, 0, errors.New("invalid block set")
 		}
 		total += len(b.RawData())
-		if total > maxBytes {
+		if total > maxBytes+(128<<10) {
 			return nil, 0, errors.New("block bytes")
 		}
 		found[c] = b
