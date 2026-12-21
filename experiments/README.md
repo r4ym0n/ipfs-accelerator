@@ -151,3 +151,4 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R161](../docs/rounds/R161.md) 首包超时和目录路径回放，deploy/r160/directory.py 和 deploy/r161/。
 - [R162](../docs/rounds/R162.md) 合约与原图核验，deploy/r162/resolve.py、dag.py、cold.py、routes.py。
 - [R163](../docs/rounds/R163.md) 大图限额串行复测，deploy/r162/lab8.sh、serial.py、stats.py。
+- [R164](../docs/rounds/R164.md) 页面小图路径，experiments/logo_har.py。
