@@ -34,6 +34,10 @@ PEERS = ','.join([
 DIRECT_PEERS = ','.join(PEERS.split(',')[:2])
 
 
+def exit_on_sigterm(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -63,6 +67,7 @@ def fetch_blob(port, c, timeout):
 
 
 def main():
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
     p = argparse.ArgumentParser()
     p.add_argument('cids', nargs='*', default=[])
     p.add_argument('--cid-file')

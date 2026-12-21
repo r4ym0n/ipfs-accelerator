@@ -41,6 +41,10 @@ def image_root(payload):
     return m.group(1) if m else ''
 
 
+def exit_on_sigterm(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def start_process(out, procs, logs, name, cmd):
     log = (out / f'{name}.log').open('wb')
     env = os.environ.copy()
@@ -126,6 +130,7 @@ def arm_read_full(arm, port, event, timeout):
 
 
 def main():
+    signal.signal(signal.SIGTERM, exit_on_sigterm)
     p = argparse.ArgumentParser()
     p.add_argument('--seconds', type=float, default=120)
     p.add_argument('--warmup', type=float, default=30)
