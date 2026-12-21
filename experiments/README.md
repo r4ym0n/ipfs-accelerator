@@ -155,3 +155,6 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R165](../docs/rounds/R165.md) 目录路径回放 deploy/r165/。
 - [R166](../docs/rounds/R166.md) 直图和 Range 同源对照 deploy/r166/。
 - [R167](../docs/rounds/R167.md) 渐进 JPEG、原始块验证和双尺寸服务 deploy/r167/。
+- [R168](../docs/rounds/R168.md) BSC 实时双平台，deploy/r168/。
+- [R169](../docs/rounds/R169.md) 连接共享与双源，deploy/r168/pooled.py、stats.py。
+- [R170](../docs/rounds/R170.md) 缩略图实现对照，deploy/r170/。
