@@ -16,8 +16,9 @@ import (
 
 // Hold every admitted upstream until all callers have joined or been rejected.
 func TestGatewayBurst(t *testing.T) {
-	for _, distinct := range []bool{false, true} {
-		t.Run(fmt.Sprintf("distinct=%t", distinct), func(t *testing.T) {
+	for _, mode := range []string{"duplicate", "short", "stalled"} {
+		distinct := mode != "duplicate"
+		t.Run(mode, func(t *testing.T) {
 			var hits, ok, busy atomic.Int32
 			gate := make(chan struct{})
 			files := map[string]string{}
@@ -65,7 +66,9 @@ func TestGatewayBurst(t *testing.T) {
 				g.mu.Lock()
 				readers := 0
 				for _, j := range g.active {
-					readers += j.readers
+					if mode != "stalled" || j.reserved {
+						readers += j.readers
+					}
 				}
 				g.mu.Unlock()
 				if readers+int(busy.Load()) == len(paths) {
@@ -80,12 +83,15 @@ func TestGatewayBurst(t *testing.T) {
 			close(gate)
 			wg.Wait()
 			g.mu.Lock()
-			if g.jobs != 0 || g.followers != 0 || len(g.active) != 0 {
+			if g.jobs != 0 || g.followers != 0 || len(g.active) != 0 || len(g.slots) != 0 {
 				t.Error("reservation leak")
 			}
 			g.mu.Unlock()
 			t.Logf("readers=%d busy=%d upstream=%d", ok.Load(), busy.Load(), hits.Load())
-			if distinct && (hits.Load() != 24 || ok.Load() != 24 || busy.Load() != 76) {
+			if mode == "short" && (hits.Load() != 100 || ok.Load() != 100 || busy.Load() != 0) {
+				t.Error("queue did not drain")
+			}
+			if mode == "stalled" && (hits.Load() != 24 || ok.Load() != 24 || busy.Load() != 76) {
 				t.Error("lost upstream bound")
 			}
 			if !distinct && (hits.Load() != 1 || ok.Load() != 100 || busy.Load() != 0) {
@@ -100,11 +106,11 @@ func TestFollowerBudget(t *testing.T) {
 	existing := &sharedRead{readers: 1, cancel: func() {}}
 	g := gatewayReader{active: map[cid.Cid]*sharedRead{c: existing}, jobs: 1}
 	for range maxReadFollowers {
-		if j, joined := g.join(c); !joined || j != existing {
+		if j, joined, _ := g.admit(c); !joined || j != existing {
 			t.Fatal("too few slots")
 		}
 	}
-	if j, _ := g.join(c); j != nil {
+	if j, _, _ := g.admit(c); j != nil {
 		t.Fatal("unbounded followers")
 	}
 	for range maxReadFollowers + 1 {

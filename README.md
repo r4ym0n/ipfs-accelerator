@@ -4,7 +4,7 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-dev 隔离试点
+## v0.3.0-rc.1 隔离试点
 
 同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
 

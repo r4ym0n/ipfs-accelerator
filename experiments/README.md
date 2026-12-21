@@ -4,6 +4,7 @@
 
 | 研究问题 | 采集或验证脚本 | 复算脚本 |
 |---|---|---|
+| R186–190 过载、退避、补块、候选版 | internal/engine 测试、deploy/r190/pair.py | deploy/r190/stats.py |
 | R183–185 实时 Flap、多块、并发 | deploy/r183/live_pair.py、deploy/r184/bench.go、internal/engine/burst_test.go | deploy/r183/report.py、deploy/r184/report.py |
 | R180–182 共享读取和 Compose | internal/engine/fallback_test.go、deploy/r181/pair.py、deploy/r182/compose.sh | deploy/r181/stats.py |
 | R177–179 首次 499 | deploy/r177 下的 ipni.py、single.go、pair.py、match.py、raw.py、fallback.py、race.py | stats.py、table.py |

@@ -1,0 +1,85 @@
+package engine
+
+import (
+	"context"
+	"time"
+
+	"github.com/ipfs/go-cid"
+)
+
+const (
+	maxQueuedReads    = 96
+	queueBudget       = 150 * time.Millisecond
+	maxRecentFailures = 1024
+)
+
+type recentFailure struct {
+	count       int
+	last, retry time.Time
+}
+
+// Called under g.mu only for the active generation. No negative entry on
+// cancellation, overload or a request outside the supported size envelope.
+func (g *gatewayReader) remember(c cid.Cid, status int, now time.Time) {
+	if status == 200 {
+		delete(g.failures, c)
+		return
+	}
+	switch status {
+	case 404, 410, 429, 502, 504:
+	default:
+		return
+	}
+	f, exists := g.failures[c]
+	if !exists && len(g.failures) >= maxRecentFailures {
+		for k, v := range g.failures {
+			if now.Sub(v.last) > 30*time.Second {
+				delete(g.failures, k)
+			}
+		}
+		if len(g.failures) >= maxRecentFailures {
+			return
+		}
+	}
+	if now.Sub(f.last) > 30*time.Second {
+		f = recentFailure{}
+	}
+	f.last = now
+	f.count = min(f.count+1, 5)
+	if f.count >= 2 {
+		f.retry = now.Add((250 * time.Millisecond) << (f.count - 2))
+	}
+	g.failures[c] = f
+}
+
+func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
+	defer j.cancel()
+	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", winner: "none"}
+	if !j.reserved {
+		select {
+		case g.slots <- struct{}{}:
+			g.mu.Lock()
+			if j.readers > 0 {
+				j.reserved = true
+			} else {
+				<-g.slots
+			}
+			g.mu.Unlock()
+		case <-time.After(queueBudget):
+		case <-ctx.Done():
+		}
+	}
+	queued := time.Since(j.started)
+	if j.reserved && ctx.Err() == nil {
+		result = g.fetch(ctx, c)
+	}
+	result.queueMS = queued.Milliseconds()
+	g.mu.Lock()
+	j.result = result
+	if g.active[c] == j {
+		delete(g.active, c)
+		g.remember(c, result.status, time.Now())
+	}
+	close(j.done)
+	g.mu.Unlock()
+}

@@ -70,6 +70,9 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			bs, peer, e := n.Fetch(ctx, c, limit, func(b blocks.Block) error {
+				if gateway != "" && c.Type() == cid.DagProtobuf {
+					f.noteBlock(b)
+				}
 				if metadata && c.Equals(b.Cid()) {
 					if image := logoRoot(b); image.Defined() {
 						pool.launch(image, "early", false, download(image, maxBytes, false))
@@ -154,6 +157,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = newFallback()
 		public.fallback.log = public.log
+		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 	}
 	return mux, public, nil
@@ -169,6 +173,8 @@ type flights struct {
 	active map[cid.Cid]*flight
 }
 type flight struct {
+	progressMu       sync.Mutex
+	progress         []blocks.Block
 	blocks           []blocks.Block
 	done             chan struct{}
 	started          time.Time

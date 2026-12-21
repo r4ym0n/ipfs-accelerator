@@ -12,6 +12,7 @@ import (
 )
 
 type rawFallback struct {
+	leaf    bool
 	log     *slog.Logger
 	client  *http.Client
 	slots   chan struct{}

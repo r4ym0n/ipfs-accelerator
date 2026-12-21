@@ -117,3 +117,14 @@ def test_gateway_settings(monkeypatch):
         assert err.value.issues[0]['field']=='GATEWAY_PORT'
     monkeypatch.setenv('ENABLE_GATEWAY','0')
     settings.config()
+
+def test_leaf_requires_filebase(monkeypatch):
+    monkeypatch.setenv('IPFS_API','http://127.0.0.1:5001')
+    monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:8080')
+    monkeypatch.setenv('ENABLE_LEAF_FALLBACK','1')
+    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK','0')
+    with pytest.raises(settings.ConfigError) as exc:
+        settings.config()
+    assert any(x['reason']=='missing_filebase' for x in exc.value.issues)
+    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK','1')
+    settings.config()

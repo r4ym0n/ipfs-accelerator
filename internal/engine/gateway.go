@@ -25,6 +25,8 @@ type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
 	mu              sync.Mutex
 	active          map[cid.Cid]*sharedRead
+	slots           chan struct{}
+	failures        map[cid.Cid]recentFailure
 	fallback        *rawFallback
 	base            string
 	client          *http.Client
@@ -39,7 +41,7 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 		return nil, errors.New("invalid local Kubo gateway")
 	}
 	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 24, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &gatewayReader{active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	return &gatewayReader{slots: make(chan struct{}, maxReadJobs), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
@@ -152,9 +154,11 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t := time.Now()
-	j, joined := g.join(c)
+	j, joined, reason := g.admit(c)
 	if j == nil {
-		http.Error(w, "busy", http.StatusServiceUnavailable)
+		g.log.Info("gateway_reject", "cid", c.String(), "reason", reason)
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, reason, http.StatusServiceUnavailable)
 		return
 	}
 	defer g.leave(c, j)
@@ -173,7 +177,16 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accelerator-Age", strconv.FormatInt(age, 10))
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
-	g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "task_ms", time.Since(j.started).Milliseconds(), "flight", state, "winner", winner, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", time.Since(t).Milliseconds())
+	fetchMS := time.Since(t).Milliseconds()
+	taskMS := time.Since(j.started).Milliseconds()
+	stats := &responseStats{ResponseWriter: w}
+	w = stats
+	defer func() {
+		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
+	}()
+	if reply.status == 503 {
+		w.Header().Set("Retry-After", "1")
+	}
 	if reply.status != 200 {
 		http.Error(w, http.StatusText(reply.status), reply.status)
 		return
@@ -188,16 +201,18 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 type sharedRead struct {
-	done    chan struct{}
-	started time.Time
-	cancel  context.CancelFunc
-	readers int
-	result  readResult
+	done     chan struct{}
+	started  time.Time
+	cancel   context.CancelFunc
+	readers  int
+	reserved bool
+	result   readResult
 }
 type readResult struct {
 	gatewayReply
 	winner, state string
 	written, age  int64
+	queueMS       int64
 }
 
 // Reserve 24 independent payloads, including files still being sent.
@@ -207,35 +222,34 @@ const (
 	maxReadFollowers = 128
 )
 
-func (g *gatewayReader) join(c cid.Cid) (*sharedRead, bool) {
+func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if j := g.active[c]; j != nil {
 		if g.followers >= maxReadFollowers {
-			return nil, false
+			return nil, false, "followers_full"
 		}
 		g.followers++
 		j.readers++
-		return j, true
+		return j, true, ""
 	}
-	if g.jobs >= maxReadJobs {
-		return nil, false
+	if time.Now().Before(g.failures[c].retry) {
+		return nil, false, "retry_later"
+	}
+	if g.jobs >= maxReadJobs+maxQueuedReads {
+		return nil, false, "queue_full"
 	}
 	g.jobs++
 	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
 	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1}
 	g.active[c] = j
-	go func() {
-		defer cancel()
-		j.result = g.fetch(ctx, c)
-		g.mu.Lock()
-		if g.active[c] == j {
-			delete(g.active, c)
-		}
-		close(j.done)
-		g.mu.Unlock()
-	}()
-	return j, false
+	select {
+	case g.slots <- struct{}{}:
+		j.reserved = true
+	default:
+	}
+	go g.runRead(ctx, c, j)
+	return j, false, ""
 }
 func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 	g.mu.Lock()
@@ -246,6 +260,9 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 		return
 	}
 	g.jobs--
+	if j.reserved {
+		<-g.slots
+	}
 	if g.active[c] == j {
 		delete(g.active, c)
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
@@ -278,18 +295,30 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	}
 	hedge := func() {
 		delay = nil
-		// The peer flight already wrote the verified root. A raw root
-		// fallback cannot supply any of its missing children.
+		target := c
+		var partial []blocks.Block
 		if f != nil && f.bytes.Load() > 0 {
-			g.log.Info("gateway_fallback", "cid", c.String(), "result", "root_present")
-			return
+			if g.fallback.leaf {
+				target, partial = f.lastLeaf(c)
+			}
+			if !g.fallback.leaf || !target.Defined() {
+				g.log.Info("gateway_fallback", "cid", c.String(), "result", "root_present")
+				return
+			}
 		}
 		ch := make(chan []byte, 1)
 		fallback = ch
 		go func() {
 			t := time.Now()
-			data, reason := g.fallback.get(ctx, c)
-			g.log.Info("gateway_fallback", "cid", c.String(), "result", reason, "start_ms", t.Sub(started).Milliseconds(), "elapsed_ms", time.Since(t).Milliseconds(), "bytes", len(data))
+			data, reason := g.fallback.get(ctx, target)
+			received := len(data)
+			if data != nil && partial != nil {
+				data = assembleLeaf(c, target, partial, data)
+				if data == nil {
+					reason = "assembly_failed"
+				}
+			}
+			g.log.Info("gateway_fallback", "cid", c.String(), "result", reason, "leaf", partial != nil, "received", received, "start_ms", t.Sub(started).Milliseconds(), "elapsed_ms", time.Since(t).Milliseconds(), "bytes", len(data))
 			ch <- data
 		}()
 	}
