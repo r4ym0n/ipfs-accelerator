@@ -2,11 +2,11 @@
 set -eu
 cd "$(dirname "$0")/../.."
 ./deploy/field/build.sh
-cd dist/ipfs-accelerator-0.1.5-linux-amd64
+cd dist/ipfs-accelerator-0.1.6-linux-amd64
 if [ -e .env ]; then echo "Refusing to package site configuration" >&2; exit 1; fi
 if docker info >/dev/null 2>&1; then set -- docker; else set -- sudo docker; fi
 "$@" compose build
-"$@" image inspect ipfs-accelerator:0.1.5 --format '{{.Id}}' > IMAGE_ID
-"$@" image save ipfs-accelerator:0.1.5 >image.tar
+"$@" image inspect ipfs-accelerator:0.1.6 --format '{{.Id}}' > IMAGE_ID
+"$@" image save ipfs-accelerator:0.1.6 >image.tar
 sha256sum .dockerignore .env.example Dockerfile compose.yaml VERSION *.py acceleratord *.whl README.md IMAGE_ID image.tar >SHA256SUMS
 sha256sum -c SHA256SUMS

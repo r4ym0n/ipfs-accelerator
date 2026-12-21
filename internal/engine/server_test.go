@@ -98,3 +98,19 @@ func TestLogoRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestDocker0Endpoint(t *testing.T) {
+	t.Setenv("IPFS_ALLOW_DOCKER0", "0")
+	if localKuboHost("172.17.0.1") {
+		t.Fatal("docker0 enabled by default")
+	}
+	t.Setenv("IPFS_ALLOW_DOCKER0", "1")
+	for _, ip := range []string{"0.0.0.0", "169.254.169.254", "example.org", "203.0.113.1"} {
+		if localKuboHost(ip) {
+			t.Fatalf("accepted %s", ip)
+		}
+	}
+	if !localKuboHost("127.0.0.1") {
+		t.Fatal("loopback rejected")
+	}
+}

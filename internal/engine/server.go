@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +17,30 @@ import (
 
 	"github.com/ipfs/go-cid"
 )
+
+func localKuboHost(host string) bool {
+	ip := net.ParseIP(host)
+	if ip.IsLoopback() {
+		return true
+	}
+	if os.Getenv("IPFS_ALLOW_DOCKER0") != "1" || ip.To4() == nil || !ip.IsPrivate() || ip.String() != host {
+		return false
+	}
+	dev, err := net.InterfaceByName("docker0")
+	if err != nil {
+		return false
+	}
+	addrs, err := dev.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		if subnet, ok := a.(*net.IPNet); ok && subnet.IP.To4() != nil {
+			return subnet.IP.Equal(ip)
+		}
+	}
+	return false
+}
 
 func Handler(n *Network, api string) (http.Handler, error) {
 	tr := &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
@@ -27,8 +52,8 @@ func Handler(n *Network, api string) (http.Handler, error) {
 		base = "http://localhost"
 	} else {
 		u, e := url.Parse(base)
-		if e != nil || u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return nil, errors.New("Kubo must be a private unix socket or HTTP loopback IP:port")
+		if e != nil || u.Scheme != "http" || !localKuboHost(u.Hostname()) || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("Kubo must be a private unix socket or HTTP loopback or approved docker0 IP:port")
 		}
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

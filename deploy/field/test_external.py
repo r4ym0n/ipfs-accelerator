@@ -84,3 +84,22 @@ def test_port_and_rpc_errors(monkeypatch):
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
     assert {x['reason'] for x in err.value.issues}=={'invalid_port','same_endpoint'}
+
+
+def test_docker0_opt_in(monkeypatch):
+    bridge = 'http://172.17.0.1:7002'
+    monkeypatch.setattr(settings, 'docker0_ipv4', lambda: settings.ipaddress.IPv4Address('172.17.0.1'))
+    monkeypatch.delenv('IPFS_ALLOW_DOCKER0', raising=False)
+    with pytest.raises(ValueError):
+        settings.endpoint(bridge)
+    monkeypatch.setenv('IPFS_ALLOW_DOCKER0', '1')
+    assert settings.endpoint(bridge) == bridge
+    for host in ('172.17.0.2','172.18.0.1','10.0.0.1','0.0.0.0','169.254.169.254'):
+        with pytest.raises(ValueError):
+            settings.endpoint('http://'+host+':7002')
+    def missing():
+        raise OSError()
+    monkeypatch.setattr(settings,'docker0_ipv4',missing)
+    with pytest.raises(ValueError):
+        settings.endpoint(bridge)
+    assert settings.endpoint('http://localhost:5001')=='http://127.0.0.1:5001'

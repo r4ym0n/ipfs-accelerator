@@ -3,6 +3,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import urlsplit
 from settings import ConfigError, config, probe
 from telemetry import emit
 
@@ -24,10 +25,11 @@ def run():
         for issue in exc.issues:
             emit('invalid_configuration', 'ERROR', **issue)
         return 2
+    bypass = ','.join(dict.fromkeys(('127.0.0.1', 'localhost', urlsplit(api).hostname, urlsplit(gate).hostname)))
     os.environ.update(IPFS_API=api,IPFS_GATEWAY=gate,PUBLIC_GATEWAY=gate,
                       BIND='127.0.0.1',PORT=str(port),STATE_DB='/data/state.sqlite',
-                      ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY='127.0.0.1,localhost')
-    emit('starting',version='0.1.5',api=api,gateway=gate,port=port,
+                      ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY=bypass,no_proxy=bypass)
+    emit('starting',version='0.1.6',api=api,gateway=gate,port=port,
          feed=os.getenv('ENABLE_FEED')=='1',ads=os.getenv('ENABLE_ADS')=='1')
     while not stopping:
         try:

@@ -1,8 +1,8 @@
 # ipfs-accelerator
 
-## v0.1.5 现场版
+## v0.1.6 现场版
 
-仅连接宿主机已有 Kubo。Linux x86_64，Compose v2。默认地址为 127.0.0.1 上的 RPC 5001 和网关 8080。非标准端口先按照 [.env.example](.env.example) 配置同一目录的 .env。开启后向指定节点写入内容并 pin，请先确认目标节点。
+仅连接宿主机已有 Kubo。Linux x86_64，Compose v2。默认地址为 127.0.0.1 上的 RPC 5001 和网关 8080。Kubo 如发布到宿主机 docker0，可设置 IPFS_ALLOW_DOCKER0=1 并指定对应的 RPC 和网关地址。非标准端口先按照 [.env.example](.env.example) 配置同一目录的 .env。开启后向指定节点写入内容并 pin，请先确认目标节点。
 
 ```sh
 docker compose up -d
@@ -13,11 +13,11 @@ docker compose logs -f --tail 100 accelerator
 
 加速器启动时用自己的 libp2p 身份预连 Pinata 和 WN6。通过 .env 的 ACCELERATOR_EXTRA_PEERS 追加 Bitswap 源，ACCELERATOR_PEERS 可替换默认列表。详见[直连实测](docs/rounds/R151.md)。
 
-VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为 dist/ipfs-accelerator-0.1.5-linux-amd64。现场无需安装 Go。
+VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为 dist/ipfs-accelerator-0.1.6-linux-amd64。现场无需安装 Go。
 
 ## 历史研究工作区与原生接入
 
-原有 cmd/gateway 仅保留为历史实验源码，v0.1.5 镜像不打包它。旧版本内嵌节点的端口与在途标记不适用于外接节点。
+原有 cmd/gateway 仅保留为历史实验源码，v0.1.6 镜像不打包它。旧版本内嵌节点的端口与在途标记不适用于外接节点。
 
 fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID，它让 Go 定向 Bitswap、上游 HTTP 网关和 Kubo pin/add 并行工作。Go 端完成校验和写入后，fetchd 仍等待 pin 并做内容检查，保存 SQLite 映射。图片流量继续走 Kubo Gateway。支持的事件源和查询接口见 [fetchd 文档](fetchd/README.md)。
 

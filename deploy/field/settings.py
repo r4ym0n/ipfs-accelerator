@@ -1,4 +1,4 @@
-"""Linux host networking. Require separate loopback endpoints."""
+"""Linux host networking. Local Kubo endpoints with optional host docker0 support."""
 import ipaddress
 import os
 import re
@@ -7,13 +7,31 @@ import json
 import http.client
 
 
+def docker0_ipv4():
+    # Linux SIOCGIFADDR reads the primary address in our network namespace.
+    import fcntl
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        data = fcntl.ioctl(sock, 0x8915, b'docker0'.ljust(256, bytes(1)))
+    return ipaddress.IPv4Address(data[20:24])
+
+
 def endpoint(value):
     m = re.fullmatch(r'http://(localhost|[0-9.]+):([0-9]{1,5})/?', value)
     if not m:
         raise ValueError('expected http://127.0.0.1:port')
     addr = ipaddress.IPv4Address('127.0.0.1' if m[1] == 'localhost' else m[1])
-    if not addr.is_loopback or not 0 < int(m[2]) <= 65535:
-        raise ValueError('expected loopback')
+    if not 0 < int(m[2]) <= 65535:
+        raise ValueError('invalid port')
+    if not addr.is_loopback:
+        if os.getenv('IPFS_ALLOW_DOCKER0') != '1' or not any(
+                addr in ipaddress.IPv4Network(cidr)
+                for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
+            raise ValueError('expected local endpoint')
+        try:
+            if addr != docker0_ipv4():
+                raise ValueError('not docker0')
+        except OSError:
+            raise ValueError('docker0 unavailable') from None
     return f'http://{addr}:{int(m[2])}'
 
 
@@ -31,7 +49,7 @@ def config():
             endpoints[field] = endpoint(os.getenv(field, ''))
         except ValueError:
             issues.append(dict(field=field, reason='invalid_endpoint',
-                               hint='use http://127.0.0.1:PORT or localhost with HTTP, no path, port 1-65535'))
+                               hint='use HTTP loopback:port or set IPFS_ALLOW_DOCKER0=1 for the host docker0 private IPv4, no path'))
     try:
         port = int(os.getenv('API_PORT', '18711'))
         if not 1024 <= port <= 65535:
@@ -46,7 +64,7 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    for flag in ('ENABLE_FEED', 'ENABLE_ADS'):
+    for flag in ('ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if issues:

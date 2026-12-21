@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.1.5
+    image: ipfs-accelerator:0.1.6
     pull_policy: never
     network_mode: host
     init: true
@@ -22,6 +22,7 @@ services:
     volumes:
       - state:/data
     environment:
+      IPFS_ALLOW_DOCKER0: "${IPFS_ALLOW_DOCKER0:-0}"
       IPFS_API: "${IPFS_API:-http://127.0.0.1:5001}"
       IPFS_GATEWAY: "${IPFS_GATEWAY:-http://127.0.0.1:8080}"
       ACCELERATOR_PEERS: "${ACCELERATOR_PEERS:-}"
