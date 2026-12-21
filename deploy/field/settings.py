@@ -58,6 +58,8 @@ def config():
     except ValueError:
         issues.append(dict(field='API_PORT', reason='invalid_port', hint='use 1024-65535'))
     if os.getenv('ENABLE_GATEWAY') == '1':
+        if os.getenv('GATEWAY_MAX_FILE_MB', '4') not in {str(n) for n in range(1, 17)}:
+            issues.append(dict(field='GATEWAY_MAX_FILE_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
         try:
             gateway_port = int(os.getenv('GATEWAY_PORT','18080'))
             if not 1024 <= gateway_port <= 65535 or any(

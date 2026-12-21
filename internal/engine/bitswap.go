@@ -175,6 +175,17 @@ func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 
 // Fetch visits only UnixFS files. Process one bounded wave of siblings at a time.
 func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	return n.fetch(ctx, root, limit, false, publish)
+}
+
+// The gateway limit applies to decoded file bytes. Allow bounded DAG framing
+// and a root in addition to 64 leaves. Warm and RPC budgets count encoded bytes.
+func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bool, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	encodedLimit, maxNodes := limit, 64
+	if gateway && root.Type() == cid.DagProtobuf {
+		encodedLimit += 65536
+		maxNodes++
+	}
 	todo := []cid.Cid{root}
 	seen := map[cid.Cid]bool{root: true}
 	found := make(map[cid.Cid]blocks.Block)
@@ -206,7 +217,7 @@ func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish fu
 					winner = x.r.id.String()
 				}
 				total += len(b.RawData())
-				if total > limit {
+				if total > encodedLimit {
 					return nil, "", errors.New("size")
 				}
 				found[c] = b
@@ -231,7 +242,7 @@ func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish fu
 							next = append(next, l.Cid)
 						}
 					}
-					if len(seen) > 64 {
+					if len(seen) > maxNodes {
 						return nil, "", errors.New("too many blocks")
 					}
 				}
@@ -242,6 +253,6 @@ func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish fu
 		}
 		todo = next
 	}
-	ordered, err := validate(root, found)
+	ordered, err := validateLimit(root, found, limit)
 	return ordered, winner, err
 }

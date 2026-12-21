@@ -61,6 +61,9 @@ func ordered(j job) ([]blocks.Block, error) {
 	return validate(root, found)
 }
 func validate(root cid.Cid, found map[cid.Cid]blocks.Block) ([]blocks.Block, error) {
+	return validateLimit(root, found, maxBytes)
+}
+func validateLimit(root cid.Cid, found map[cid.Cid]blocks.Block, limit int) ([]blocks.Block, error) {
 	var out []blocks.Block
 	seen := map[cid.Cid]bool{}
 	var walk func(cid.Cid, int) error
@@ -82,7 +85,7 @@ func validate(root cid.Cid, found map[cid.Cid]blocks.Block) ([]blocks.Block, err
 			if e != nil {
 				return e
 			}
-			if (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > maxBytes || len(n.Links()) > 64 {
+			if (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) || len(n.Links()) > 64 {
 				return errors.New("unsupported UnixFS")
 			}
 			for _, l := range n.Links() {

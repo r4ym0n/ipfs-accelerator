@@ -167,4 +167,6 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R172](../docs/rounds/R172.md) requestId 预取与核对，deploy/r171/watch.py、audit.py、report.py、replay.py。
 - [R173](../docs/rounds/R173.md) 隔离预取服务 deploy/r173/pilot.py。
 - [R174](../docs/rounds/R174.md) 两小时实测 deploy/r173/report.py。
-- [R191](../docs/rounds/R191.md) 多 Kubo 竞速独立原型，deploy/r191/build.sh、live.py、feed.py、feed_report.py。
+
+R192–193 · experiments/r193.py 仅在隔离 VM 运行，需要 runs/r193 下的 seeded、acceleratord 与 R162 样本索引，使用 30501、30880、28080。见 docs/rounds/R193.md。
+- [R194](../docs/rounds/R194.md) 多 Kubo 竞速独立原型，deploy/r194/build.sh、live.py、feed.py、feed_report.py。
