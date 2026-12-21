@@ -4,7 +4,9 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.2.0 现场版
+## v0.3.0-dev 隔离试点
+
+同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
 
 可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取不超过 4 MiB 的 metadata 和原图。IPFS_GATEWAY 仍指向原 Kubo。详见[范围和回退](deploy/field/README.md)。
 

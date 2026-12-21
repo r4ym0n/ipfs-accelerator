@@ -148,7 +148,15 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
 		return pool.start(c, true, joinOnly, download(c, maxBytes, true))
 	})
-	return mux, public, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
+		public.fallback = newFallback()
+		public.fallback.log = public.log
+		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
+	}
+	return mux, public, nil
 }
 
 func supported(c cid.Cid) bool {

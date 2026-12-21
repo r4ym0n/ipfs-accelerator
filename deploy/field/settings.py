@@ -73,7 +73,7 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    for flag in ('ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+    for flag in ('ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))

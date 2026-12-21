@@ -115,12 +115,27 @@ func TestGatewayJoin(t *testing.T) {
 			replies <- w
 		}()
 	}
-	for range 2 {
+	for range 1 {
 		select {
 		case <-joined:
 		case <-time.After(time.Second):
 			t.Fatal("not joined")
 		}
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		j := h.active[b.Cid()]
+		both := j != nil && j.readers == 2
+		h.mu.Unlock()
+		if both {
+			break
+		}
+		if time.Now().After(deadline) {
+			close(release)
+			t.Fatal("second reader failed to join")
+		}
+		time.Sleep(time.Millisecond)
 	}
 	close(release)
 	for range 2 {

@@ -29,7 +29,7 @@ def run():
     os.environ.update(IPFS_API=api,IPFS_GATEWAY=gate,PUBLIC_GATEWAY=gate,
                       BIND='127.0.0.1',PORT=str(port),STATE_DB='/data/state.sqlite',
                       ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY=bypass,no_proxy=bypass)
-    emit('starting',version='0.2.0',api=api,gateway=gate,port=port,
+    emit('starting',version='0.3.0-dev',api=api,gateway=gate,port=port,
          feed=os.getenv('ENABLE_FEED')=='1',ads=os.getenv('ENABLE_ADS')=='1')
     while not stopping:
         try:
@@ -46,7 +46,7 @@ def run():
     if os.getenv('ENABLE_GATEWAY') == '1':
         read_port = int(os.getenv('GATEWAY_PORT','18080'))
         commands['engine'].extend(['-gateway',gate,'-gateway-port',str(read_port)])
-        emit('gateway_enabled',bind='127.0.0.1',port=read_port)
+        emit('gateway_enabled',filebase_fallback=os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',bind='127.0.0.1',port=read_port)
     if os.getenv('ENABLE_ADS') == '1':
         commands['ads'] = [sys.executable,'ads.py']
     try:
