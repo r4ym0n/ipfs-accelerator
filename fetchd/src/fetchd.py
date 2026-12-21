@@ -74,6 +74,8 @@ class Candidate:
     event_key: str = ""
     seen_ms: int = 0
     attempt: int = 0
+    received_ns: int = 0
+    queued_ns: int = 0
 
 
 @dataclass
@@ -1127,7 +1129,7 @@ def worker(q, args, store):
 
     def retry_later(cand):
         try:
-            q.put_nowait(cand)
+            q.put_nowait(replace(cand, queued_ns=time.monotonic_ns()) if cand.received_ns else cand)
             store.incr("retries_scheduled")
         except queue.Full:
             store.incr("retry_dropped")
@@ -1198,7 +1200,7 @@ def emit_candidate(q, store, source_name, cand):
     else:
         store.incr("token_first_" + cand.source)
     try:
-        q.put_nowait(cand)
+        q.put_nowait(replace(cand, queued_ns=time.monotonic_ns()) if cand.received_ns else cand)
         store.incr(source_name + "_emitted")
         log.info("candidate source=%s chain=%s token=%s symbol=%s image=%s metadata=%s",
                  cand.source, cand.chain, token[:80], cand.symbol[:40],

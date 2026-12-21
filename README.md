@@ -1,19 +1,21 @@
 # ipfs-accelerator
 
-## v0.1.0 现场试点
+## v0.1.1 现场版
 
-默认启用 PumpDev、定向 Bitswap、Kubo 和在途复用，广告预热需显式开启。Linux amd64 的[一键部署、验证和回退](deploy/field/README.md)支持独立命名卷与回环网关。试点版完整支持范围限 IPFS 根 CID。VM 端到端实测 74 个独立事件中 63 个完成，全量 P50 420.76 ms，仍未稳定达到 200 ms。
-
-已交付的离线目录中运行 `sudo ./up.sh` 即可。源码构建需要 Linux x86_64、Go 1.26.12、Python 3.12、pip、Docker 和 Compose v2，以及依赖下载或缓存。用有 Docker 权限的用户在源码根执行 `./up.sh` 可构建缺失的本地镜像后启动。已有同名镜像时先核对来源。显式构建及导出使用以下命令。
+仅连接宿主机已有 Kubo。Linux x86_64，Compose v2。默认地址为 127.0.0.1 上的 RPC 5001 和网关 8080。非标准端口先按照 [.env.example](.env.example) 配置同一目录的 .env。开启后向指定节点写入内容并 pin，请先确认目标节点。
 
 ```sh
-./deploy/field/build.sh
-./deploy/field/package.sh
-cd dist/ipfs-accelerator-0.1.0-linux-amd64
-./up.sh
+docker compose up -d --wait
+docker compose logs -f --tail 100 accelerator
 ```
 
-离线包不包含实验记录、历史缓存或节点身份。下面的原生接入与实验脚本属于完整研究工作区，现场版不需要执行。
+[部署和日志说明](deploy/field/README.md) · [外接节点与性能记录](docs/rounds/R148.md)
+
+VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为 dist/ipfs-accelerator-0.1.1-linux-amd64。现场无需安装 Go。
+
+## 历史研究工作区与原生接入
+
+原有 cmd/gateway 仅保留为历史实验源码，v0.1.1 镜像不打包它。旧版本内嵌节点的端口与在途标记不适用于外接节点。
 
 fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID，它让 Go 定向 Bitswap、上游 HTTP 网关和 Kubo pin/add 并行工作。Go 端完成校验和写入后，fetchd 仍等待 pin 并做内容检查，保存 SQLite 映射。图片流量继续走 Kubo Gateway。支持的事件源和查询接口见 [fetchd 文档](fetchd/README.md)。
 

@@ -1,0 +1,61 @@
+import queue
+import time
+
+import pytest
+import service
+import settings
+
+def test_local_config(monkeypatch):
+    monkeypatch.setenv('IPFS_API','http://localhost:9951/')
+    monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:9980')
+    monkeypatch.setenv('API_PORT','18711')
+    assert settings.config()==('http://127.0.0.1:9951','http://127.0.0.1:9980',18711)
+    monkeypatch.setenv('API_PORT','9951')
+    with pytest.raises(ValueError):
+        settings.config()
+
+
+@pytest.mark.parametrize('value',['http://0.0.0.0:5001','http://127.0.0.1:5001/path',
+                                 'http://example.org:50','http://127.0.0.1:65536',
+                                 'https://127.0.0.1:5001','http://127.0.0.1:0'])
+def test_reject_external(value):
+    with pytest.raises(ValueError):
+        settings.endpoint(value)
+
+
+def test_atomic_admission(tmp_path):
+    store=service.FieldStore(str(tmp_path/'state.sqlite'))
+    q=queue.Queue(1)
+    def item(k):
+        return service.f.Candidate('pumpdev','solana',k,k,'',seen_ms=1,received_ns=time.monotonic_ns())
+    assert store.admit(q,item('one'))
+    assert not store.admit(q,item('two'))
+    assert q.get().queued_ns>0
+    assert not store.admit(q,item('one'))
+    assert store.admit(q,item('two'))
+    assert store.snapshot()['counters']['pumpdev_emitted']==2
+    assert store.db.execute('pragma synchronous').fetchone()[0] == 2
+    store.db.close()
+
+
+def test_slot_taken_before_enqueue(tmp_path):
+    class Busy(queue.Queue):
+        def put_nowait(self,c):
+            raise queue.Full
+    store=service.FieldStore(str(tmp_path/'state.sqlite'))
+    c=service.f.Candidate('pumpdev','solana','abc','abc','',seen_ms=1)
+    assert not store.admit(Busy(),c)
+    assert store.admit(queue.Queue(),c)
+    assert store.snapshot()['counters']['pumpdev_emitted']==1
+    store.db.close()
+
+
+def test_heartbeat(tmp_path,monkeypatch,capsys):
+    store=service.FieldStore(str(tmp_path/'state.sqlite'))
+    def stop(*a):
+        raise InterruptedError
+    monkeypatch.setattr(time,'sleep',stop)
+    with pytest.raises(InterruptedError):
+        service.heartbeat(None,store,queue.Queue())
+    assert '"event":"heartbeat"' in capsys.readouterr().out
+    store.db.close()

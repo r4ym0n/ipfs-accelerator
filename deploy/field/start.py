@@ -1,9 +1,10 @@
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
 import time
+from settings import config, probe
+from telemetry import emit
 
 stopping = False
 
@@ -15,40 +16,54 @@ def stop(*args):
 
 def run():
     os.umask(0o077)
-    os.environ.update(IPFS_API='unix:///run/acc/kubo.sock',IPFS_GATEWAY='http://127.0.0.1:8080',
-                      ACCELERATOR_SOCKET='/run/acc/engine.sock',STATE_DB='/data/state.sqlite')
     signal.signal(signal.SIGTERM,stop)
     signal.signal(signal.SIGINT,stop)
-    children = []
-    commands = [['/app/gateway'], ['/app/acceleratord','-socket',os.environ['ACCELERATOR_SOCKET'],
-                '-kubo',os.environ['IPFS_API']], [sys.executable,'service.py']]
     try:
-        for cmd in commands:
-            children.append(subprocess.Popen(cmd))
-        ads = None
-        if os.getenv('ENABLE_ADS') == '1':
-            ads = subprocess.Popen([sys.executable,'ads.py'])
+        api,gate,port = config()
+    except (KeyError,ValueError):
+        emit('invalid_configuration','ERROR',hint='check loopback endpoints, distinct ports and 0/1 flags')
+        return 2
+    os.environ.update(IPFS_API=api,IPFS_GATEWAY=gate,PUBLIC_GATEWAY=gate,
+                      BIND='127.0.0.1',PORT=str(port),STATE_DB='/data/state.sqlite',
+                      ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY='127.0.0.1,localhost')
+    emit('starting',version='0.1.1',api=api,gateway=gate,port=port,
+         feed=os.getenv('ENABLE_FEED')=='1',ads=os.getenv('ENABLE_ADS')=='1')
+    while not stopping:
+        try:
+            probe(api,gate)
+            break
+        except Exception as exc:
+            emit('waiting_for_kubo','WARNING',reason=type(exc).__name__,retry_s=5)
+            time.sleep(5)
+    if stopping:
+        return 0
+    children = {}
+    commands = {'engine':['/app/acceleratord','-socket',os.environ['ACCELERATOR_SOCKET'],'-kubo',api],
+                'fetchd':[sys.executable,'service.py']}
+    if os.getenv('ENABLE_ADS') == '1':
+        commands['ads'] = [sys.executable,'ads.py']
+    try:
+        for name,cmd in commands.items():
+            children[name] = subprocess.Popen(cmd)
         while not stopping:
-            for p in children:
+            for name,p in list(children.items()):
                 if p.poll() is not None:
-                    print('essential process exited',p.args[-1],p.returncode,flush=True)
-                    return 1
-            if ads and ads.poll() is not None:
-                print('optional advertisement worker stopped',ads.returncode,flush=True)
-                ads = None
+                    emit('process_exit','ERROR',component=name,code=p.returncode)
+                    if name != 'ads':
+                        return 1
+                    del children[name]
             time.sleep(.5)
         return 0
     finally:
-        if 'ads' in locals() and ads:
-            children.append(ads)
-        for child in reversed(children):
-            if child.poll() is None:
-                child.terminate()
+        for p in reversed(list(children.values())):
+            if p.poll() is None:
+                p.terminate()
                 try:
-                    child.wait(6)
+                    p.wait(5)
                 except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
+                    p.kill()
+                    p.wait()
+        emit('stopped')
 
 
 if __name__ == '__main__':

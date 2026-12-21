@@ -1,36 +1,48 @@
-# ipfs-accelerator v0.1.0 现场试点
+# ipfs-accelerator v0.1.1 外接 IPFS 试点
 
-支持 Linux x86_64、Docker Engine、Docker Compose v2（需要 up --wait）和 sha256sum。VM 实测 Docker 29.1.3、Compose 2.33.1。建议预留至少 2 核、4 GiB 内存和 20 GiB 可用盘。镜像可离线载入。获取新币需要出站 DNS、HTTPS、WSS 和 IPFS 对等连接。无需开放公网入站。
+运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
-## 一键启动
+## 一条命令
 
-将整个发布目录放在独立路径，使用有 Docker 权限的用户在目录内运行。首次请从可信渠道核对 SHA256SUMS 文件摘要。校验文件用于检测损坏，没有签名。默认项目 ipfs-accelerator，先确保没有同名部署或占用端口。脚本会复用已有同名项目和卷。
+标准地址为 RPC http://127.0.0.1:5001 和网关 http://127.0.0.1:8080。若不同，将 .env.example 复制成同目录 .env 并编辑地址，RPC 不加 /api/v0，网关不加 /ipfs。只支持 HTTP 数字 IPv4 回环地址和 localhost，不能使用包含认证信息、路径或查询字段的 URL。已有 Kubo 在其他容器中时，请先确认其 RPC 和网关已通过宿主机回环端口可达。两个端点须指向同一个节点。Compose 的环境变量可覆盖 .env。
 
-    ./up.sh
+    IPFS_API=http://127.0.0.1:5001
+    IPFS_GATEWAY=http://127.0.0.1:8080
+    API_PORT=18711
+    ENABLE_FEED=1
+    ENABLE_ADS=0
+    LOG_LEVEL=INFO
 
-没有 Docker 权限时用 sudo ./up.sh。需要自定义项目和端口时使用同一目录的 .env，例如 COMPOSE_PROJECT_NAME=ipfs-site、API_PORT=18712、GATEWAY_PORT=18081，每行一项。请保持项目名稳定。修改配置后再执行 ./up.sh。
+在发布目录执行以下命令，首次镜像不存在时自动构建。主机需要能拉取固定 Python 基础镜像，发布目录已含 Go 可执行文件和 wheel，无需本机 Go 或 pip。源代码仓库根目录同样支持该命令，首次构建还需下载 Go 构建镜像和模块。Docker 权限不足时使用 sudo。
 
-## 验证和使用
+    docker compose up -d --wait
+
+完全离线的新机需先从可信渠道核对发布清单摘要，再执行一次 sha256sum -c SHA256SUMS 和 docker load -i image.tar。镜像已导入后启动命令不变。镜像没有内置 Kubo。服务访问新币流和内容源仍需出站网络。更新源码后使用 docker compose up -d --build --wait。升级自 v0.1.0 时请先停用旧项目或换 API_PORT，不自动复用旧块仓及去重记录。
+
+## 日志和检查
 
     docker compose ps
+    docker compose logs -f --tail 100 accelerator
     curl -fsS http://127.0.0.1:18711/health
     curl -fsS 'http://127.0.0.1:18711/images?limit=5'
 
-health 检查能否服务，源可用性另看 counters.feed_connected、feed_mints、feed_unsupported、image_ok 和 sources.last_errors 的变化。等待新币后，按实际 mint 访问 /tokens/solana/<mint>，读取 meta_cid、cid 和 gateway_url。业务顺序为 GET http://127.0.0.1:18080/ipfs/<metadataCID>，解析 image，再 GET 同一网关的 /ipfs/<imageCID> 并读完。网关仅接受根 CID。X-Accelerator-Flight 可能为 local_root、start 或 join_*。只有原图读完才算完成。
+仅绑定本机的查询服务不提供鉴权。健康检查包含 RPC id、网关 TCP、引擎 socket 和查询 API，不能证明源已连通、网关内容可读或两端点属于同一节点。不可达时等待并重试；运行中断开由健康检查和请求错误反映。请确认 heartbeat 中 mints 和 images 持续变化。仅在无新币时不增长不能判故障。
 
-有 Python 3.10+ 可运行 python3 check.py <已就绪的mint> 核验链接、摘要和两步耗时。自定义端口时同时向该脚本传入 API_PORT 和 GATEWAY_PORT 环境变量。这是热读检查，不能代替从 WebSocket 到达开始的验收。
+默认 stdout 输出 JSON，按 mint 跟踪 ingress、preheat，feed_reconnect 记录断流，heartbeat 每 30 秒报告累计计数、队列和 fetchd 进程占用的 CPU 核数。LOG_LEVEL 支持 DEBUG、INFO、WARNING、ERROR。Docker 日志轮转 3 × 10 MB。不要把原始日志发送到外部。
 
-## 范围与边界
+|字段|说明|
+|---|---|
+|parse_us / early_ms|解析微秒数和从收包到尝试投递 Go 预热的毫秒数，early_offered 表示是否投递|
+|dispatch_ms / queue_ms|收包到首次 worker 开始，以及本次入队至出队时间|
+|worker_cpu_ms / worker_ms|当前工作线程 CPU 与墙钟耗时，不含其他线程的 CPU|
+|meta_ms / image_stage_ms / pin_ms|元数据与图片阶段，pin 可能与下载重叠，不能简单相加|
+|ready_ms|预热提示至完成标记，包含重试，不代表用户链上请求延迟|
+|reason / retry_s|失败阶段及重试间隔，空值表示无计划重试|
 
-默认接 PumpDev 新币流，主要服务 Solana 上 IPFS 根 CID metadata 和图片。普通 HTTPS、子路径及其他发射台暂不接入。定向 Bitswap 与 Kubo、网关回源并行。独立嵌入式 Kubo，每次启动采用临时身份，本地块仓与 SQLite 保存在项目 state 卷。管理接口仅限容器内私有 Unix socket。主机端口仅绑定 127.0.0.1，服务无用户鉴权，禁止直接公网开放或接入不受信任的容器网络。
+以 /tokens/solana/<mint> 获取 meta_cid 和 cid。业务仍通过已有 Gateway 访问 /ipfs/<CID>，按顺序解析 metadata 和读取完整原图。可运行 python3 check.py <已就绪mint> 做热读复核。单独执行 Python 时需向进程导出自定义 API_PORT 和 IPFS_GATEWAY。容器保持独立 SQLite 卷，日志和统计可用；没有现成节点时不会自动创建。
 
-实验性广告预热默认关闭。仅在隔离测试中设置 ENABLE_ADS=1。它从固定 Pinata 发布者读取广告、验证块、探测小页最多 2 条或大页 1 条，最多每秒 1 次，队列积压或低磁盘时跳过。仅把经校验的候选交给低优先级预热，无法保证图片就绪。遇访问限制关闭可选任务，主服务继续。ENABLE_FEED=0 只关闭 PumpDev 订阅，不阻止网关按需下载。
+## 边界与运维
 
-## 运维和回退
+默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-    docker compose logs --tail 60 accelerator
-    docker compose stop
-    docker compose start
-    docker compose down
-
-down 保留命名卷。禁止使用 down -v 清理业务数据。回退时停掉当前项目，用旧版本独立目录、项目名、原卷重启，不混用不同版本的卷。备份应在停止写入后进行。临时节点身份不会恢复，不承诺长期 pin 的完整性。没有自动数据淘汰，定期检查 docker system df -v 和 df -h，低磁盘时停止采集并迁移卷。当前版本限现场试点，全量端到端 P50 < 200 ms 尚未稳定验收。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.1 仅用于试点，尚未稳定达到全量 P50 < 200 ms。

@@ -10,6 +10,7 @@ from collections import Counter
 import probe
 import watch
 import service
+from telemetry import emit
 
 pages = queue.Queue(maxsize=8)
 stats = Counter()
@@ -26,7 +27,7 @@ def event(kind, **row):
 def idle():
     if os.statvfs('/data').f_bavail * os.statvfs('/data').f_frsize < (2 << 30):
         return False
-    conn = http.client.HTTPConnection('127.0.0.1',8711,timeout=1)
+    conn = http.client.HTTPConnection('127.0.0.1',int(os.environ['PORT']),timeout=1)
     try:
         conn.request('GET','/health')
         r = conn.getresponse()
@@ -81,7 +82,7 @@ def run():
                 one(h,key)
                 if watch.halt.wait(1):
                     break
-        print('advertisements',dict(stats),flush=True)
+        emit('advertisements',**stats)
         watch.halt.wait(5)
     h.close()
 

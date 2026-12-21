@@ -1,5 +1,9 @@
 """Field release accepts only supported IPFS roots from a fixed public feed."""
 import asyncio
+import logging
+import queue
+from dataclasses import replace
+from telemetry import emit
 import json
 import os
 import re
@@ -33,8 +37,92 @@ def parse(event):
     return mint, meta
 
 
+class FieldStore(f.Store):
+    def __init__(self,path):
+        super().__init__(path)
+        mode = self.db.execute("pragma journal_mode=WAL").fetchone()[0]
+        self.db.execute("pragma synchronous=FULL")
+        emit("sqlite",journal=mode,synchronous="FULL")
+
+
+    def admit(self, q, cand):
+        """Single source only. Persist dedup and counters in one transaction."""
+        if q.full():
+            self.incr('queue_dropped')
+            emit('queue_full','WARNING',mint=cand.token)
+            return False
+        key = cand.source + ':' + (cand.event_key or cand.key)
+        token = cand.chain + ':' + cand.token.lower()
+        with self.lock, self.db:
+            def count(name):
+                self.db.execute("insert into counters(key,value) values(?,1) "
+                                "on conflict(key) do update set value=value+1",(name,))
+            count('feed_mints')
+            if not self.db.execute("insert or ignore into candidates values(?,?)",
+                                   (key,int(time.time()))).rowcount:
+                count('feed_duplicate')
+                return False
+            if not self.db.execute("insert or ignore into token_sources values(?,?,?)",
+                                   (token,cand.source,cand.seen_ms)).rowcount:
+                count('feed_duplicate')
+                return False
+            count('token_first_pumpdev')
+            count('pumpdev_emitted')
+        try:
+            q.put_nowait(replace(cand,queued_ns=time.monotonic_ns()))
+        except queue.Full:
+            # A retry can take the final slot while SQLite is syncing.
+            with self.lock, self.db:
+                self.db.execute("delete from candidates where source_key=?",(key,))
+                self.db.execute("delete from token_sources where token_key=?",(token,))
+                self.db.execute("update counters set value=value-1 where key='token_first_pumpdev'")
+                self.db.execute("update counters set value=value-1 where key='pumpdev_emitted'")
+                count('queue_dropped')
+            emit('queue_full','WARNING',mint=cand.token)
+            return False
+        return True
+
+
 class Processor(f.Processor):
+    def process(self, cand):
+        start = time.monotonic_ns()
+        cpu = time.thread_time_ns()
+        self.meta_elapsed = None
+        self.failure = None
+        ok = False
+        try:
+            ok = super().process(cand)
+            return ok
+        except Exception as exc:
+            self.failure = type(exc).__name__
+            raise
+        finally:
+            elapsed = (time.monotonic_ns()-start)/1e6
+            work_cpu = (time.thread_time_ns()-cpu)/1e6
+            delay = None if ok else f.retry_delay(self.args,cand.attempt+1,self.t.get('retryable',False))
+            emit('preheat','INFO' if ok else 'WARNING',mint=cand.token,attempt=cand.attempt+1,
+                 ok=ok,retry_s=delay,reason=self.failure,
+                 queue_ms=round((start-cand.queued_ns)/1e6,3) if cand.queued_ns else None,
+                 dispatch_ms=round((start-cand.received_ns)/1e6,3) if cand.received_ns and not cand.attempt else None,
+                 worker_ms=round(elapsed,3),worker_cpu_ms=round(work_cpu,3),
+                 ready_ms=self.t.get('ready_ms'),meta_ms=self.meta_elapsed,
+                 image_stage_ms=round(elapsed-self.meta_elapsed,3) if self.meta_elapsed is not None and self.t.get('image_cid') else None,
+                 pin_ms=self.t.get('pin_ms'),meta_via=self.t.get('meta_via'),image_via=self.t.get('image_via'),
+                 meta_cid=self.t.get('meta_cid'),image_cid=self.t.get('image_cid'))
+
+    def finish(self,cand,key,status,**kwargs):
+        if status != 'ok':
+            self.failure = 'image_failed' if self.t.get('image_cid') else 'metadata_failed'
+        return super().finish(cand,key,status,**kwargs)
+
     def fetch_metadata(self, cand):
+        start = time.monotonic_ns()
+        try:
+            return self.verified_ref(cand)
+        finally:
+            self.meta_elapsed = round((time.monotonic_ns()-start)/1e6,3)
+
+    def verified_ref(self, cand):
         img = root(super().fetch_metadata(cand))
         if not img:
             raise ValueError('unsupported image root')
@@ -42,33 +130,75 @@ class Processor(f.Processor):
 
 
 class Source(f.PumpPortalWSSource):
+    def run(self):
+        while True:
+            try:
+                asyncio.run(self.listen())
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+                self.store.incr('solana_ws_errors')
+                emit('feed_reconnect','WARNING',reason=self.last_error,retry_s=3)
+                time.sleep(3)
+
     async def listen(self):
         async with websockets.connect(self.wss_url, open_timeout=10, max_size=2<<20) as ws:
             await ws.send(json.dumps({'method':'subscribeNewToken'}))
             self.store.incr('feed_connected')
+            emit('feed_connected',source='pumpdev')
             self.last_error = ''
             async for raw in ws:
+                received = time.monotonic_ns()
                 now = f.now_ms()
                 try:
                     parsed = parse(json.loads(raw))
                 except (ValueError, TypeError, RecursionError):
                     self.store.incr('feed_bad')
                     continue
+                parse_us = (time.monotonic_ns()-received)//1000
                 if not parsed:
                     continue
                 mint, meta = parsed
-                self.store.incr('feed_mints')
                 if not meta:
+                    self.store.incr('feed_mints')
                     self.store.incr('feed_unsupported')
+                    emit('unsupported_metadata','DEBUG',mint=mint)
                     continue
-                if self.early:
-                    self.early.offer(meta)
-                c = f.Candidate('pumpdev','solana',mint,mint,'',metadata_ref='ipfs://'+meta,seen_ms=now)
-                f.emit_candidate(self.q,self.store,'pumpdev',c)
+                offered = bool(self.early and self.early.offer(meta))
+                early_ms = round((time.monotonic_ns()-received)/1e6,3)
+                c = f.Candidate('pumpdev','solana',mint,mint,'',metadata_ref='ipfs://'+meta,seen_ms=now,received_ns=received)
+                accepted = self.store.admit(self.q,c)
+                emit('ingress',mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
 
 
+def heartbeat(args,store,q):
+    prev = time.process_time()
+    wall = time.monotonic()
+    while True:
+        now = time.monotonic()
+        cpu = time.process_time()
+        snap = store.snapshot()
+        counts = snap['counters']
+        emit('heartbeat',queue=q.qsize(),images=snap['images'],mints=counts.get('feed_mints',0),
+             unsupported=counts.get('feed_unsupported',0),dropped=counts.get('queue_dropped',0),
+             retries=counts.get('retries_scheduled',0),errors=counts.get('worker_errors',0),
+             cpu_cores=round((cpu-prev)/(now-wall),4) if now-wall>=1 else None)
+        prev,wall = cpu,now
+        time.sleep(30)
+
+
+class SanitizedWarnings(logging.Handler):
+    def emit(self, record):
+        # Do not include remote exception text, response bodies, or complete URIs.
+        emit('runtime_warning','ERROR' if record.levelno>=40 else 'WARNING',
+             location=f'{record.module}:{record.lineno}',
+             reason=record.exc_info[0].__name__ if record.exc_info else 'warning')
+
+
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
+    f.heartbeat = heartbeat
+    f.Store = FieldStore
     f.Processor = Processor
     f.PumpPortalWSSource = Source
     sys.argv = ['fetchd','--early-ws-roots','--no-enable-bsc','--no-enable-robinhood',

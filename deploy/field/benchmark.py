@@ -16,7 +16,7 @@ from score import distribution
 
 events = {}
 lock = threading.Lock()
-gw = 'http://127.0.0.1:' + str(int(os.environ.get('GATEWAY_PORT','18080')))
+gw = 'http://127.0.0.1:' + str(int(os.environ.get('GATEWAY_PORT','8080')))
 
 
 def request(event):

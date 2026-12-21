@@ -1,0 +1,17 @@
+FROM golang:1.26.12 AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY cmd/accelerator ./cmd/accelerator
+COPY internal/engine ./internal/engine
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/acceleratord ./cmd/accelerator
+
+FROM python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+LABEL org.opencontainers.image.version="0.1.1"
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
+WORKDIR /app
+COPY deploy/field/requirements.lock /tmp/
+RUN command -v openssl && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.lock && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
+COPY --from=builder --chown=10001:10001 /out/acceleratord /app/
+COPY --chown=10001:10001 deploy/field/service.py deploy/field/start.py deploy/field/settings.py deploy/field/telemetry.py deploy/field/ads.py deploy/field/health.py fetchd/src/fetchd.py deploy/r128/watch.py deploy/r129/probe.py /app/
+USER 10001:10001
+ENTRYPOINT ["python","start.py"]

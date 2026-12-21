@@ -2,6 +2,7 @@
 """Host-side smoke test. Read one already preheated event, not a cold benchmark."""
 import hashlib
 import http.client
+from settings import endpoint
 import json
 import os
 import re
@@ -10,7 +11,7 @@ import time
 
 
 def get(port, path, status=200):
-    conn = http.client.HTTPConnection('127.0.0.1', int(port), timeout=8)
+    conn = http.client.HTTPConnection(port, timeout=8)
     try:
         conn.request("GET", path)
         resp = conn.getresponse()
@@ -23,8 +24,8 @@ def get(port, path, status=200):
 
 
 def check(mint):
-    api,gw = os.getenv('API_PORT','18711'),os.getenv('GATEWAY_PORT','18080')
-    get(gw,'/api/v0/id',404)
+    api = '127.0.0.1:'+str(int(os.getenv('API_PORT','18711')))
+    gw = endpoint(os.getenv('IPFS_GATEWAY','http://127.0.0.1:8080'))[7:]
     if not re.fullmatch('[1-9A-HJ-NP-Za-km-z]{32,44}',mint):
         raise ValueError('mint')
     record = json.loads(get(api,'/tokens/solana/'+mint)[0])
