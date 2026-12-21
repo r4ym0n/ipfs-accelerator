@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.1.2 外接 IPFS 试点
+# ipfs-accelerator v0.1.3 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -23,6 +23,19 @@
     docker compose up -d
 
 完全离线的新机需先从可信渠道核对发布清单摘要，再执行一次 sha256sum -c SHA256SUMS 和 docker load -i image.tar。镜像已导入后启动命令不变。镜像没有内置 Kubo。服务访问新币流和内容源仍需出站网络。更新源码后使用 docker compose up -d --build --wait。升级自 v0.1.0 时请先停用旧项目或换 API_PORT，不自动复用旧块仓及去重记录。
+
+## Kubo Bootstrap 可选配置
+
+默认不主动连接或更改 Kubo 的引导列表。需要补充节点时，把以下两行放入部署目录的 .env，执行 `docker compose up -d`。示例为 2026-12-21 从 _dnsaddr.bootstrap.libp2p.io 查询并在隔离 VM 验证的公开节点。建议优先配置自己信任且能稳定提供 DHT 引导的节点。
+
+    IPFS_BOOTSTRAP_PEERS=/dnsaddr/sg1.bootstrap.libp2p.io/p2p/QmcZf59bWwK5XFi76CZX8cbJ4BhTzzA3gU1ZjYZcYW3dwt,/dnsaddr/sv15.bootstrap.libp2p.io/p2p/QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN
+    IPFS_BOOTSTRAP_PERSIST=0
+
+- 每个地址需包含传输或 dnsaddr 和末尾的 /p2p/PeerID。逗号分隔，按完整地址去重，最多 16 个。配置错误时引擎拒绝启动。
+- 默认 0 仅启动时异步请求 swarm/connect 一次，不保证长连。不可达或端点权限受限时记警告，预热继续运行。
+- 显式设为 1 会调用外部 Kubo 的 bootstrap/list 和 bootstrap/add，追加缺少的地址并复查，保留原有条目和 auto。仅比较配置字符串，不展开 auto。暂时无需持久化时请保持 0。清空地址或恢复 0 不会撤销已写入的配置。Kubo 0.43.2 启用 auto 时可能不支持逐条移除，请提前做好节点配置回退准备。
+- 日志事件 bootstrap_connected、bootstrap_connect_failed、bootstrap_persist、bootstrap_persist_failed 分别表示连接成功、未确认连接、追加数量、写入或复核失败。可以用本机 ipfs bootstrap list 查看配置，用 ipfs swarm peers 查看实际连接。
+- 引导帮助节点加入网络。它与加速器定向 Bitswap 请求独立，无法保证节点持有目标图片。测试机默认已连接示例两节点，未测出额外加速。
 
 ## 日志和检查
 
@@ -50,4 +63,4 @@
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.2 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.3 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
