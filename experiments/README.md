@@ -173,3 +173,5 @@ R192–193 · experiments/r193.py 仅在隔离 VM 运行，需要 runs/r193 下�
 R194 · deploy/field/ab.py，启动和指标见 deploy/field/README.md 的同源 A/B 测速。
 
 R195–197 · 读写分离测试见 internal/engine/writeback_test.go，双节点实测见 deploy/field/isolated.py 和 docs/rounds/R197.md。
+
+R198 · 已有旁路升级和 ab 复测，见 deploy/field/README.md 和 docs/rounds/R198.md。

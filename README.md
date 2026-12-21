@@ -4,7 +4,7 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-rc.2 隔离试点
+## v0.3.0-rc.3 隔离试点
 
 [独立双节点测速](deploy/field/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 

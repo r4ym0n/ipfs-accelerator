@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.3.0-rc.2 外接 IPFS 试点
+# ipfs-accelerator v0.3.0-rc.3 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -131,7 +131,17 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.2 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.3 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+
+## 已有旁路升级
+
+保留原 .env 和 Compose 项目名，确认 ENABLE_GATEWAY=1，且 AB_BASELINE 为空时 A 直连原 IPFS_GATEWAY。先构建再替换 accelerator，替换期间加速入口和订阅会短暂中断。不要执行 down。Kubo 独立运行。
+
+```sh
+git pull --ff-only
+docker compose up -d --no-deps --build --wait --wait-timeout 100 accelerator
+docker compose --profile ab run --rm --no-deps -e AB_SECONDS=600 ab
+```
 
 ## 同源 A/B 测速
 

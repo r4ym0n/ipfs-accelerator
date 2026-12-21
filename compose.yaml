@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.3.0-rc.2
+    image: ipfs-accelerator:0.3.0-rc.3
     pull_policy: never
     network_mode: host
     init: true
@@ -58,7 +58,7 @@ services:
         max-file: "${LOG_MAX_FILES:-3}"
   ab:
     profiles: ["ab"]
-    image: ipfs-accelerator:0.3.0-rc.2
+    image: ipfs-accelerator:0.3.0-rc.3
     pull_policy: never
     network_mode: host
     entrypoint: ["python", "ab.py"]
