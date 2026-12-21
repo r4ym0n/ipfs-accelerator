@@ -103,15 +103,17 @@ class Pilot:
             return None
         replies=[asyncio.create_task(self.call(fetch,t,h,'/ipfs/'+root,'meta',root,acquire,release)) for h in (FILE,FLAP)]
         first=None
+        out['metadata_sources']=[]
         for future in asyncio.as_completed(replies):
             r,c,_=await future
+            out['metadata_sources'].append({k:r[k] for k in ('host','status','error','done','verified') if k in r})
             if c and not first:
                 first=(r,c)
                 out.update(path_ms=ms(t),ref=watch.digest(c),metadata_verified=r.get('verified'))
                 job=asyncio.create_task(self.image(t,'flap',c))
             elif c and c!=first[1]:out['conflict']=True
         if not first:
-            out['reason']='no_metadata'
+            out['reason']='sources_stopped' if all(x.get('error')=='blocked' for x in out['metadata_sources']) else 'no_metadata'
             return None
         out['image'],body=await job
         if not first[0].get('verified') or not out['image'].get('trusted'):

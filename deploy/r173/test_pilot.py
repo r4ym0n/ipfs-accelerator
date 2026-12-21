@@ -44,6 +44,16 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                 out={}
                 body=await p.four(time.monotonic()-80,'a',12,out)
                 self.assertEqual(body==b'x',target=='a')
+    def test_stop_reason(self):
+        import reader,io,json,contextlib
+        out=io.StringIO()
+        with patch.object(reader,'blocked',set()),contextlib.redirect_stdout(out):
+            reader.stop_source('example.org',404,'meta')
+            self.assertFalse(reader.blocked)
+            reader.stop_source('example.org',429,'meta')
+            self.assertIn('example.org',reader.blocked)
+        record=json.loads(out.getvalue())
+        self.assertEqual((record['kind'],record['stage'],record['status']),('source_stop','meta',429))
     def test_dag(self):
         body=b'123'
         root=b'\x0a\x09\x08\x02\x12\x03123\x18\x03'

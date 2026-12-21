@@ -4,13 +4,20 @@ from dag import validate
 from preview import first_scan
 from PIL import Image
 
+def stop_source(host,status,stage):
+    if status in (401,403,429):
+        blocked.add(host)
+        # One structured record per refusal, including late losing branches.
+        print(json.dumps(dict(kind='source_stop',ts=time.time(),host=host,
+                              status=status,stage=stage)),flush=True)
+
 def verify_dag(c,b):
     if FILE in blocked:return False
     conn=http.client.HTTPSConnection(FILE,timeout=6)
     try:
         conn.request("GET","/ipfs/"+c+"?format=raw",headers={"Accept":"application/vnd.ipld.raw","User-Agent":"ipfs-accelerator-lab/0.2"})
         r=conn.getresponse()
-        if r.status in (401,403,429):blocked.add(FILE)
+        stop_source(FILE,r.status,'root')
         root=r.read(131073)
         return r.status==200 and len(root)<=131072 and validate(c,root,b)
     finally:conn.close()
@@ -29,7 +36,7 @@ def fetch(t,host,path,mode,c,acquire=None,release=None):
         conn.request('GET',path,headers=headers)
         r=conn.getresponse()
         row.update(status=r.status,hdr=ms())
-        if r.status in (401,403,429):blocked.add(host)
+        stop_source(host,r.status,mode)
         if r.status!=200:return row,None,None
         limit=(8<<20) if mode=='full' else 262144
         b=r.read(65536)
