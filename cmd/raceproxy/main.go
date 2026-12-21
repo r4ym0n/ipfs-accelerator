@@ -98,7 +98,11 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/blob/{cid}", s.blob)
 	mux.HandleFunc("GET /v1/stats", s.stats)
-	h := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
+	writeTimeout := 12 * time.Second
+	if *timeout+4*time.Second > writeTimeout {
+		writeTimeout = *timeout + 4*time.Second
+	}
+	h := &http.Server{Handler: mux, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 4 * time.Second, WriteTimeout: writeTimeout, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		log.Fatal(err)
