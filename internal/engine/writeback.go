@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"time"
@@ -49,10 +50,23 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	close(queue)
 	<-drained
 	f.elapsed = time.Since(f.started)
-	if f.writeErr != nil || err == nil {
-		writeLog.Info("bitswap_writeback", "cid", c.String(), "origin", f.origin, "peer", peer,
-			"verified", err == nil, "write_ok", f.writeErr == nil, "written", f.bytes.Load(),
-			"fetch_ms", f.fetchTime.Milliseconds(), "total_ms", f.elapsed.Milliseconds(),
-			"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds())
+	writeLog.Info("bitswap_writeback", "cid", c.String(), "origin", f.origin, "peer", peer,
+		"verified", err == nil, "result", directResult(err), "write_ok", f.writeErr == nil && err == nil, "written", f.bytes.Load(),
+		"fetch_ms", f.fetchTime.Milliseconds(), "total_ms", f.elapsed.Milliseconds(),
+		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds())
+}
+
+func directResult(err error) string {
+	switch {
+	case err == nil:
+		return "verified"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, errNoBlock):
+		return "no_verified_block"
+	default:
+		return "fetch_error"
 	}
 }

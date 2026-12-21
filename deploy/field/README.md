@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.3.0-rc.3 外接 IPFS 试点
+# ipfs-accelerator v0.3.0-rc.4 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -26,9 +26,10 @@
 
 ## 可选只读加速入口
 
-开启后，同机应用可通过 127.0.0.1:18080 请求 /ipfs/<CID>。保留原 IPFS_GATEWAY 指向 Kubo，不能指回加速入口。原有查询 API、预热和 Kubo 端口都保持不变。Gateway 只监听宿主机回环。其他主机或普通桥接容器不能直接使用该回环地址。
+开启后，同机应用可通过 127.0.0.1:18080 请求 /ipfs/<CID>。保留原 IPFS_GATEWAY 指向 Kubo，不能指回加速入口。原有查询 API、预热和 Kubo 端口都保持不变。GATEWAY_BIND 默认 127.0.0.1，可显式设置为 0.0.0.0 监听所有 IPv4 网卡。使用 host 网络，无需 ports 映射。入口无内置认证，启用前请用安全组或主机防火墙限制到可信客户端，避免直接暴露给公网。远端客户端使用宿主机实际地址。查询端口、私有控制 socket 以及 Kubo 上游地址不随此项改变。健康检查与同机 ab 始终使用回环。
 
     ENABLE_GATEWAY=1
+    GATEWAY_BIND=127.0.0.1
     GATEWAY_PORT=18080
     GATEWAY_MAX_FILE_MB=4
 
@@ -131,7 +132,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.3 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.4 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
 ## 已有旁路升级
 
@@ -157,6 +158,15 @@ docker compose --profile ab run --rm --no-deps ab
 A 使用 IPFS_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
 
 最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。A、B 的 success_pct 以 tested 为分母，p50_ms、p95_ms 只统计各自成功样本。matched 为两跳摘要均一致的成功对。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。a_only 和 b_only 分别记录单边成功，failed_both 为双方失败。若 complete=false、没有有效样本、两边均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
+
+### 判断 Kubo 胜出的原因
+
+rc.4 的 ab_summary.b_paths.meta 和 image 分别统计 winner、flight 和 bitswap。winner 是最终交付路径。flight 记录任务来源，如 join_warm 表示加入已有预热。bitswap 是网关选定响应时观察到的任务状态。
+
+- not_started 表示没有接入定向任务，通常是 Kubo 在 5 ms 等待窗口内返回。busy 表示无可用任务位。
+- pending 表示返回时尚未取用定向结果，可能稍后成功。用 gateway_read.cid 对照 bitswap_writeback.cid 和时间，查看 result、fetch_ms、written 及 write_ok。
+- verified 表示取到校验通过的内容。no_verified_block 表示未取得通过校验的块，不能仅据此认定节点断开。timeout 表示超时，fetch_error 或 assembly_failed 表示取数或组装失败。
+- unknown 表示没有收到相应头部，如客户端超时、请求被拒绝或网关仍是旧版。读取阶段耗时不能单独证明某个来源对缓存的贡献。
 
 ## 独立双节点 A/B 测速
 

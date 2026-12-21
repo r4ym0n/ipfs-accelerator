@@ -48,3 +48,11 @@ def test_dual_read(monkeypatch):
             assert ab.measure(base,raw(meta),ab.time.monotonic(),2)['error']=='digest'
         finally:
             srv.shutdown()
+
+
+def test_kubo_path_breakdown():
+    row = dict(stage='image', error='timeout', meta_ms=12, meta_winner='kubo',
+               meta_flight='join_warm', meta_bitswap='pending')
+    paths = ab.summarize([(row,row)])['b_paths']
+    assert paths['meta']==dict(winner={'kubo':1},flight={'join_warm':1},bitswap={'pending':1})
+    assert paths['image']['bitswap']=={'unknown':1}

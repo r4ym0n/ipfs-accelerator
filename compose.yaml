@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.3.0-rc.3
+    image: ipfs-accelerator:0.3.0-rc.4
     pull_policy: never
     network_mode: host
     init: true
@@ -31,6 +31,7 @@ services:
       ENABLE_FILEBASE_FALLBACK: "${ENABLE_FILEBASE_FALLBACK:-0}"
       ENABLE_GATEWAY: "${ENABLE_GATEWAY:-0}"
       GATEWAY_MAX_FILE_MB: "${GATEWAY_MAX_FILE_MB:-4}"
+      GATEWAY_BIND: "${GATEWAY_BIND:-127.0.0.1}"
       GATEWAY_PORT: "${GATEWAY_PORT:-18080}"
       API_PORT: "${API_PORT:-18711}"
       ENABLE_SOLANA: "${ENABLE_SOLANA:-1}"
@@ -58,7 +59,7 @@ services:
         max-file: "${LOG_MAX_FILES:-3}"
   ab:
     profiles: ["ab"]
-    image: ipfs-accelerator:0.3.0-rc.3
+    image: ipfs-accelerator:0.3.0-rc.4
     pull_policy: never
     network_mode: host
     entrypoint: ["python", "ab.py"]

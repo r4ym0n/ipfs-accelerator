@@ -38,11 +38,12 @@ def read(base, cid, deadline, meta, row):
     try:
         conn.request('GET', '/ipfs/'+cid, headers={'User-Agent':'ipfs-accelerator-ab/0.3'})
         with conn.getresponse() as res:
+            for key in ('Winner','Flight','Bitswap'):
+                value = res.getheader('X-Accelerator-'+key)
+                if value:
+                    row[row['stage']+'_'+key.lower()] = value[:32]
             if res.status != 200:
                 raise ValueError('http_'+str(res.status))
-            winner = res.getheader('X-Accelerator-Winner')
-            if winner:
-                row[row['stage']+'_winner'] = winner[:32]
             length = res.length
             if length is not None and length > limit:
                 raise ValueError('too_large')
@@ -117,7 +118,12 @@ def summarize(pairs):
             delta = round(a['ms']-b['ms'], 2)
             saved.append(delta)
             counts['b_wins' if delta > 0 else 'a_wins' if delta < 0 else 'ties'] += 1
-    return dict(tested=len(pairs), A=stats([a for a,b in pairs]), B=stats([b for a,b in pairs]),
+    paths = {}
+    for stage in ('meta','image'):
+        rows = [b for _,b in pairs if stage == 'meta' or 'meta_ms' in b]
+        paths[stage] = {k: dict(Counter(b.get(stage+'_'+k,'unknown') for b in rows))
+                        for k in ('winner','flight','bitswap')}
+    return dict(b_paths=paths, tested=len(pairs), A=stats([a for a,b in pairs]), B=stats([b for a,b in pairs]),
                 **counts, matched=len(saved), b_saved_p50_ms=round(median(saved),2) if saved else None)
 
 class Benchmark(bsc.Feed):

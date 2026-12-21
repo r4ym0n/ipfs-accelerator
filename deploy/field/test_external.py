@@ -141,3 +141,16 @@ def test_gateway_size(monkeypatch):
         monkeypatch.setenv('GATEWAY_MAX_FILE_MB',value)
         with pytest.raises(settings.ConfigError,match='GATEWAY_MAX_FILE_MB'):
             settings.config()
+
+
+def test_gateway_bind(monkeypatch):
+    monkeypatch.setenv('IPFS_API','http://127.0.0.1:5001')
+    monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:8080')
+    monkeypatch.setenv('ENABLE_GATEWAY','1')
+    for value in ('127.0.0.1','0.0.0.0'):
+        monkeypatch.setenv('GATEWAY_BIND',value)
+        settings.config()
+    for value in ('','*','localhost','::','0.0.0.0:8080'):
+        monkeypatch.setenv('GATEWAY_BIND',value)
+        with pytest.raises(settings.ConfigError,match='GATEWAY_BIND'):
+            settings.config()

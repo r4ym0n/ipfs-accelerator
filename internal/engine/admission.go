@@ -54,7 +54,7 @@ func (g *gatewayReader) remember(c cid.Cid, status int, now time.Time) {
 
 func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	defer j.cancel()
-	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", winner: "none"}
+	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", direct: "not_started", winner: "none"}
 	if !j.reserved {
 		select {
 		case g.slots <- struct{}{}:

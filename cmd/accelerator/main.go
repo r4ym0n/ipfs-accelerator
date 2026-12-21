@@ -21,7 +21,7 @@ func main() {
 	path := flag.String("socket", "", "private unix socket (required)")
 	api := flag.String("kubo", "", "local Kubo RPC (required)")
 	gateway := flag.String("gateway", "", "local Kubo Gateway URL")
-	port := flag.Int("gateway-port", 0, "optional loopback port for IPFS reads")
+	port := flag.Int("gateway-port", 0, "optional IPv4 port for IPFS reads")
 	peers := flag.String("peers", configuredPeers(), "comma separated Bitswap multiaddrs")
 	flag.Parse()
 	if *path == "" || *api == "" {
@@ -52,7 +52,14 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if reads != nil {
-		gl, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: *port})
+		bind, ok := os.LookupEnv("GATEWAY_BIND")
+		if !ok {
+			bind = "127.0.0.1"
+		}
+		if bind != "127.0.0.1" && bind != "0.0.0.0" {
+			log.Fatal("GATEWAY_BIND must be 127.0.0.1 or 0.0.0.0")
+		}
+		gl, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.ParseIP(bind), Port: *port})
 		if err != nil {
 			log.Fatal(err)
 		}

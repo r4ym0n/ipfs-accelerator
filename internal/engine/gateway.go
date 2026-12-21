@@ -210,6 +210,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
 	h.Set("X-Accelerator-Flight", state)
 	h.Set("X-Accelerator-Winner", winner)
+	h.Set("X-Accelerator-Bitswap", reply.direct)
 	h.Set("X-Accelerator-Written", strconv.FormatInt(written, 10))
 	h.Set("X-Accelerator-Age", strconv.FormatInt(age, 10))
 	h.Set("X-Content-Type-Options", "nosniff")
@@ -219,7 +220,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stats := &responseStats{ResponseWriter: w}
 	w = stats
 	defer func() {
-		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
+		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "bitswap", reply.direct, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
 	}()
 	if reply.stream != nil {
 		g.streamKubo(stats, r, "/ipfs/"+c.String(), reply.stream)
@@ -251,9 +252,9 @@ type sharedRead struct {
 }
 type readResult struct {
 	gatewayReply
-	winner, state string
-	written, age  int64
-	queueMS       int64
+	winner, state, direct string
+	written, age          int64
+	queueMS               int64
 }
 
 // Reserve up to 24 independent payloads, including files still being sent.
@@ -313,6 +314,7 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	started := time.Now()
 	out.winner = "none"
+	out.direct = "not_started"
 	out.status = 502
 	native := make(chan gatewayReply)
 	go func() {
@@ -330,12 +332,15 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
+			out.direct = "pending"
 			peer = f.ready
 			if peer == nil {
 				peer = f.done
 			}
 			out.written = f.bytes.Load()
 			out.age = time.Since(f.started).Milliseconds()
+		} else if out.state == "busy" {
+			out.direct = "busy"
 		} else if joinOnly {
 			out.state = "kubo_first"
 			grace = time.After(5 * time.Millisecond)
@@ -407,6 +412,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			launch(false)
 		case <-peer:
 			peer = nil
+			out.direct = directResult(f.err)
 			if f.err == nil {
 				body, e := fileBytesLimit(c, f.blocks, g.limit)
 				if e == nil {
@@ -414,6 +420,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 					out.winner = "bitswap"
 					return
 				}
+				out.direct = "assembly_failed"
 			}
 		case <-delay:
 			hedge()

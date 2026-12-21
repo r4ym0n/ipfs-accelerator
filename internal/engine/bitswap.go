@@ -144,6 +144,8 @@ type result struct {
 	id    peer.ID
 }
 
+var errNoBlock = errors.New("no direct peer supplied verified block")
+
 func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 	p := c.Prefix()
 	if p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
@@ -170,7 +172,7 @@ func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 			}
 		}
 	}
-	return result{}, errors.New("no direct peer supplied verified block")
+	return result{}, errNoBlock
 }
 
 // Fetch visits only UnixFS files. Process one bounded wave of siblings at a time.
