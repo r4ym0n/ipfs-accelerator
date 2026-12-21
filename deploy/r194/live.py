@@ -18,7 +18,7 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BIN = ROOT / 'runs/r191/bin'
+BIN = ROOT / 'runs/r194/bin'
 SAMPLES = [
     'Qmd4Dmac6NnZdAWkCp3VUnHuQsrWKHppLCoZ9NedaijjA3',
     'QmQyU5dcgm8QYpgxY2jvVdwoqBaEjhfLjDUqSftP2f6Dty',
@@ -82,7 +82,7 @@ def main():
     if len(set(cids)) != len(cids):
         raise SystemExit('duplicate CID would measure cache hits')
 
-    out = Path(tempfile.mkdtemp(prefix='live-', dir=ROOT / 'runs/r191'))
+    out = Path(tempfile.mkdtemp(prefix='live-', dir=ROOT / 'runs/r194'))
     print(out, flush=True)
     procs = []
     logs = []

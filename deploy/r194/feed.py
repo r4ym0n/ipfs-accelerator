@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 import chain128
 import live
 
-BIN = ROOT / 'runs/r191/bin'
+BIN = ROOT / 'runs/r194/bin'
 CID_RE = re.compile(r'^(?:ipfs://|https?://[^/]+/ipfs/)(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,180})(?:[?#].*)?$')
 
 
@@ -138,7 +138,7 @@ def main():
     p.add_argument('--host', default='api.mainnet.solana.com')
     args = p.parse_args()
 
-    out = Path(tempfile.mkdtemp(prefix='feed-', dir=ROOT / 'runs/r191'))
+    out = Path(tempfile.mkdtemp(prefix='feed-', dir=ROOT / 'runs/r194'))
     print(out, flush=True)
     procs, logs = [], []
     nodes, proxies = {}, {}
