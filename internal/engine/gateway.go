@@ -23,14 +23,14 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
-	mu       sync.Mutex
-	active   map[cid.Cid]*sharedRead
-	fallback *rawFallback
-	base     string
-	client   *http.Client
-	acquire  acquire
-	slots    chan struct{}
-	log      *slog.Logger
+	mu              sync.Mutex
+	active          map[cid.Cid]*sharedRead
+	fallback        *rawFallback
+	base            string
+	client          *http.Client
+	acquire         acquire
+	jobs, followers int
+	log             *slog.Logger
 }
 
 func newGateway(base string, start acquire) (*gatewayReader, error) {
@@ -39,7 +39,7 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 		return nil, errors.New("invalid local Kubo gateway")
 	}
 	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 24, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &gatewayReader{active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, slots: make(chan struct{}, 24), log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	return &gatewayReader{active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
@@ -151,15 +151,12 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unsupported CID", 400)
 		return
 	}
-	select {
-	case g.slots <- struct{}{}:
-		defer func() { <-g.slots }()
-	default:
-		http.Error(w, "busy", 503)
-		return
-	}
 	t := time.Now()
 	j, joined := g.join(c)
+	if j == nil {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
 	defer g.leave(c, j)
 	select {
 	case <-r.Context().Done():
@@ -203,13 +200,28 @@ type readResult struct {
 	written, age  int64
 }
 
+// Reserve 24 independent payloads, including files still being sent.
+// Followers reuse a payload and cannot consume a new CID's reservation.
+const (
+	maxReadJobs      = 24
+	maxReadFollowers = 128
+)
+
 func (g *gatewayReader) join(c cid.Cid) (*sharedRead, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if j := g.active[c]; j != nil {
+		if g.followers >= maxReadFollowers {
+			return nil, false
+		}
+		g.followers++
 		j.readers++
 		return j, true
 	}
+	if g.jobs >= maxReadJobs {
+		return nil, false
+	}
+	g.jobs++
 	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
 	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1}
 	g.active[c] = j
@@ -229,7 +241,12 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	j.readers--
-	if j.readers == 0 && g.active[c] == j {
+	if j.readers > 0 {
+		g.followers--
+		return
+	}
+	g.jobs--
+	if g.active[c] == j {
 		delete(g.active, c)
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
 	}
