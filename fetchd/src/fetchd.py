@@ -1003,6 +1003,9 @@ class Processor:
                               meta_cid=self.t.get("meta_cid", ""), meta_status=self.t.get("meta_status", ""),
                               ready_ms=ready)
 
+    def fetch_image_url(self, ref):
+        return http_get(ref, timeout=self.args.fetch_timeout, untrusted=True)
+
     def process(self, cand):
         self.t = {}
         self.store.incr("candidates_seen")
@@ -1036,7 +1039,7 @@ class Processor:
         if cid:
             return self.process_cid_path_image(cand, key, cid, ref, prior)
 
-        r = http_get(ref, timeout=self.args.fetch_timeout, untrusted=True)
+        r = self.fetch_image_url(ref)
         self.t["image_via"] = "https"
         if r.status != 200:
             self.finish(cand, key, "failed", error=f"origin_http_{r.status}", source_url=ref)
@@ -1618,7 +1621,7 @@ def make_health(args, store, q, started, sources):
                         "solana_ws": bool(args.pumpportal_ws),
                         "robinhood": args.enable_robinhood,
                         "fourmeme": args.enable_fourmeme,
-                        "running": [x.name for x in sources],
+                        "running": [x.name for x in sources if x.is_alive()],
                         "last_errors": {x.name: getattr(x, "last_error", "") for x in sources
                                         if getattr(x, "last_error", "")},
                     },
@@ -1703,7 +1706,7 @@ def parse_args():
     return ap.parse_args()
 
 
-def main():
+def main(bsc_factory=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parse_args()
@@ -1718,7 +1721,9 @@ def main():
         threading.Thread(target=worker, args=(q, args, store), daemon=True,
                          name=f"worker-{i}").start()
     sources = []
-    if args.enable_bsc:
+    if args.enable_bsc and bsc_factory:
+        sources.extend(bsc_factory(args, q, store))
+    elif args.enable_bsc:
         if args.shrine_bnb_ws:
             sources.append(ShrineLaunchWSSource(q, store, args.shrine_bnb_ws))
         if args.bsc_wss:

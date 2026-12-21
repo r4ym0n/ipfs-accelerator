@@ -64,9 +64,26 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    for flag in ('ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0'):
+    for flag in ('ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_BSC') == '1':
+        if os.getenv('ENABLE_FLAP','1') == '1':
+            from urllib.parse import urlsplit
+            for name,scheme in [('BSC_RPC','https'),('BSC_WSS','wss')]:
+                value = os.getenv(name, '')
+                if not value and (name=='BSC_WSS' or name not in os.environ):
+                    continue
+                try:
+                    u = urlsplit(value)
+                    if (u.scheme != scheme or not u.hostname or u.username is not None
+                            or u.fragment or u.port==0 or any(ch.isspace() for ch in value)):
+                        raise ValueError
+                except ValueError:
+                    issues.append(dict(field=name,reason='invalid_endpoint',hint='expected '+scheme+' URL'))
+        elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME')):
+            issues.append(dict(field='ENABLE_BSC',reason='no_source',hint='enable at least one BSC source'))
     if issues:
         raise ConfigError(issues)
     return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port

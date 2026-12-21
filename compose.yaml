@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.1.6
+    image: ipfs-accelerator:0.1.7
     pull_policy: never
     network_mode: host
     init: true
@@ -28,6 +28,13 @@ services:
       ACCELERATOR_PEERS: "${ACCELERATOR_PEERS:-}"
       ACCELERATOR_EXTRA_PEERS: "${ACCELERATOR_EXTRA_PEERS:-}"
       API_PORT: "${API_PORT:-18711}"
+      ENABLE_SOLANA: "${ENABLE_SOLANA:-1}"
+      ENABLE_BSC: "${ENABLE_BSC:-0}"
+      ENABLE_FLAP: "${ENABLE_FLAP:-1}"
+      ENABLE_FOURMEME: "${ENABLE_FOURMEME:-0}"
+      ENABLE_SHRINE: "${ENABLE_SHRINE:-0}"
+      BSC_RPC: "${BSC_RPC:-https://bsc-rpc.publicnode.com}"
+      BSC_WSS: "${BSC_WSS-wss://bsc-rpc.publicnode.com}"
       ENABLE_ADS: "${ENABLE_ADS:-0}"
       ENABLE_FEED: "${ENABLE_FEED:-1}"
       LOG_LEVEL: "${LOG_LEVEL:-INFO}"

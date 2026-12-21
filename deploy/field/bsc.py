@@ -1,0 +1,211 @@
+"""BSC inputs for the field service. No chain-provided HTTP targets."""
+import asyncio
+import http.client
+import json
+import os
+import re
+import threading
+import time
+from dataclasses import replace
+
+import websockets
+import fetchd as f
+from telemetry import emit
+
+ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
+STATIC = 'https://static.four.meme/'
+FLAP_FILTER = {'address': f.FLAP_PORTAL, 'topics': [f.FLAP_TOPIC0]}
+
+
+def flap_log(ev):
+    if not isinstance(ev, dict) or ev.get('removed'):
+        return
+    topics = ev.get('topics')
+    if (str(ev.get('address')).lower() != f.FLAP_PORTAL.lower()
+            or not isinstance(topics, list) or not topics or topics[0] != f.FLAP_TOPIC0):
+        return
+    data = ev.get('data')
+    if not isinstance(data, str) or not re.fullmatch(r'0x(?:[0-9a-fA-F]{64}){7,1024}', data):
+        return
+    return f.flap_candidate_from_log(ev)
+
+
+def four_rows(data):
+    rows = data.get('data')
+    if isinstance(rows, dict):
+        rows = rows.get('list') or rows.get('records') or []
+    if not isinstance(rows, list):
+        raise ValueError('invalid list')
+    for row in rows[:20]:
+        if not isinstance(row, dict):
+            continue
+        addr = row.get('address') or row.get('tokenAddress')
+        ref = row.get('imgUrl') or row.get('image') or row.get('logo') or row.get('img')
+        if isinstance(addr, str) and isinstance(ref, str):
+            if ref.startswith('/') and not ref.startswith('//'):
+                ref = STATIC + ref[1:]
+            yield f.Candidate('fourmeme','bsc',addr,addr,'',image_ref=ref)
+
+
+def static_path(ref):
+    if not ref.startswith(STATIC):
+        return ''
+    path = ref[len(STATIC):]
+    if not re.fullmatch(r'[a-zA-Z0-9_./-]{1,512}', path) or '..' in path or path.startswith('/'):
+        return ''
+    return '/' + path
+
+
+def four_image(ref, timeout):
+    path = static_path(ref)
+    if not path:
+        raise ValueError('unsupported CDN path')
+    conn = http.client.HTTPSConnection('static.four.meme', timeout=timeout)
+    try:
+        conn.request('GET', path, headers=f.UA)
+        res = conn.getresponse()
+        data = res.read(f.MAX_IMAGE_BYTES + 1)
+        if len(data) > f.MAX_IMAGE_BYTES or not f.looks_like_image(data):
+            return f.FetchResult(0, b'', 0, 'invalid_image')
+        return f.FetchResult(res.status, data, 0)
+    finally:
+        conn.close()
+
+
+class Feed(threading.Thread):
+    def __init__(self, name, args, q, store, early, root):
+        super().__init__(daemon=True, name=name)
+        self.args, self.q, self.store = args, q, store
+        self.early, self.root = early, root
+        self.last_error = ''
+        self.cursor = None
+        self.backoff = 2
+
+    def connected(self):
+        self.last_error = ''
+        self.backoff = 2
+        self.store.incr(self.name+'_connected')
+        emit('feed_connected', chain='bsc', source=self.name)
+
+    def admit(self, cand):
+        if not cand or not ADDRESS.fullmatch(cand.token) or not int(cand.token, 16):
+            return
+        token = cand.token.lower()
+        received = time.monotonic_ns()
+        seen = f.now_ms()
+        meta = bool(cand.metadata_ref)
+        ref = cand.metadata_ref or cand.image_ref
+        cid = self.root(ref)
+        if not cid and not (cand.source == 'fourmeme' and static_path(ref)):
+            self.store.incr('bsc_unsupported')
+            return
+        value = 'ipfs://'+cid if cid else ref
+        c = replace(cand, token=token, key=token, event_key=token, seen_ms=seen,
+                    symbol='', received_ns=received, metadata_ref=value if meta else '',
+                    image_ref='' if meta else value)
+        accepted = self.store.admit(self.q,c)
+        if accepted:
+            offered = bool(cid and self.early and self.early.offer(cid,meta=meta))
+            emit('ingress',chain='bsc',source=c.source,token=token,accepted=True,
+                 early_offered=offered,queue=self.q.qsize())
+
+    def on_log(self, ev):
+        try:
+            self.admit(flap_log(ev))
+        except (TypeError, ValueError, OverflowError):
+            self.store.incr('bsc_bad_log')
+
+    def poll(self):
+        def rpc(method, params):
+            return f.bsc_rpc(self.args.bsc_rpc,method,params,timeout=8)
+        if int(rpc('eth_chainId', []),16) != 56:
+            raise ValueError('wrong chain')
+        self.connected()
+        while True:
+            head = int(rpc('eth_blockNumber',[]),16)
+            low = max(0, head-self.args.bsc_lookback) if self.cursor is None else self.cursor
+            if low <= head:
+                high = min(head,low+499)
+                rows = rpc('eth_getLogs',[dict(FLAP_FILTER,fromBlock=hex(low),toBlock=hex(high))])
+                for ev in rows:
+                    self.on_log(ev)
+                self.cursor = high+1
+            time.sleep(2)
+
+    async def listen(self):
+        shrine = self.name == 'shrine-bnb'
+        url = self.args.shrine_bnb_ws if shrine else self.args.bsc_wss
+        async with websockets.connect(url, open_timeout=10, max_size=2<<20) as ws:
+            if not shrine:
+                async def call(i,method,params):
+                    await ws.send(json.dumps(dict(jsonrpc='2.0',id=i,method=method,params=params)))
+                    msg = json.loads(await asyncio.wait_for(ws.recv(),10))
+                    if msg.get('id') != i or not msg.get('result'):
+                        raise ValueError('RPC rejected')
+                    return msg['result']
+                if int(await call(1,'eth_chainId',[]),16) != 56:
+                    raise ValueError('wrong chain')
+                sub = await call(2,'eth_subscribe',['logs',FLAP_FILTER])
+            self.connected()
+            async for raw in ws:
+                msg = json.loads(raw)
+                if shrine:
+                    self.admit(f.shrine_candidate(msg))
+                elif msg.get('method') == 'eth_subscription':
+                    params = msg.get('params') or {}
+                    if params.get('subscription') == sub:
+                        self.on_log(params.get('result'))
+
+    def four(self):
+        while True:
+            conn = http.client.HTTPSConnection('four.meme',timeout=8)
+            try:
+                body = dict(type='NEW',listType='NOR',pageIndex=1,pageSize=20,status='ALL',sort='DESC')
+                conn.request('POST','/meme-api/v1/public/token/search',json.dumps(body),
+                             {'Content-Type':'application/json',**f.UA})
+                res = conn.getresponse()
+                if res.status in (401,403,429):
+                    self.last_error = 'http_'+str(res.status)
+                    self.store.incr('fourmeme_blocked')
+                    emit('feed_blocked','WARNING',chain='bsc',source=self.name,status=res.status)
+                    return
+                if res.status != 200:
+                    raise ValueError('four response')
+                rows = list(four_rows(json.loads(res.read(2<<20))))
+            finally:
+                conn.close()
+            if self.last_error or not getattr(self,'started_feed',False):
+                self.connected()
+                self.started_feed = True
+            for c in reversed(rows):
+                self.admit(c)
+            time.sleep(15)
+
+    def run(self):
+        while True:
+            try:
+                if self.name == 'fourmeme':
+                    return self.four()
+                if self.name == 'bsc-flap-rpc':
+                    self.poll()
+                else:
+                    asyncio.run(self.listen())
+                self.last_error = 'disconnected'
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+            self.store.incr(self.name+'_errors')
+            emit('feed_reconnect','WARNING',chain='bsc',source=self.name,
+                 reason=self.last_error,retry_s=self.backoff)
+            time.sleep(self.backoff)
+            self.backoff = min(60, self.backoff*2)
+
+
+def sources(args,q,store,early,root):
+    names = []
+    if os.getenv('ENABLE_FLAP','1') == '1':
+        names.append('bsc-flap-ws' if args.bsc_wss else 'bsc-flap-rpc')
+    if args.shrine_bnb_ws:
+        names.append('shrine-bnb')
+    if args.enable_fourmeme:
+        names.append('fourmeme')
+    return [Feed(n,args,q,store,early,root) for n in names]

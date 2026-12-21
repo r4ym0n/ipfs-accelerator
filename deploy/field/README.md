@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.1.6 外接 IPFS 试点
+# ipfs-accelerator v0.1.7 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -24,9 +24,31 @@
 
 完全离线的新机需先从可信渠道核对发布清单摘要，再执行一次 sha256sum -c SHA256SUMS 和 docker load -i image.tar。镜像已导入后启动命令不变。镜像没有内置 Kubo。服务访问新币流和内容源仍需出站网络。更新源码后使用 docker compose up -d --build --wait。升级自 v0.1.0 时请先停用旧项目或换 API_PORT，不自动复用旧块仓及去重记录。
 
+## BSC 和 Solana
+
+默认只启用 Solana。保留已有 IPFS 配置，双链只需在 .env 加 ENABLE_BSC=1。ENABLE_FEED 是订阅总开关，关闭不影响独立的 ENABLE_ADS。仅运行 BSC 时把 ENABLE_SOLANA 改为 0。
+
+    ENABLE_FEED=1
+    ENABLE_SOLANA=1
+    ENABLE_BSC=1
+    ENABLE_FLAP=1
+    BSC_WSS=wss://bsc-rpc.publicnode.com
+    BSC_RPC=https://bsc-rpc.publicnode.com
+    ENABLE_SHRINE=0
+    ENABLE_FOURMEME=0
+
+Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。仅接受 metadata 和图片均为 IPFS 根的内容。WSS 断开时自动重连，不保证补齐断线期间或重组事件。显式写 BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
+
+可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
+
+    curl -fsS http://127.0.0.1:18711/health
+    curl -fsS "http://127.0.0.1:18711/tokens/bsc/$CONTRACT"
+
+查询使用 0x 开头的 40 位十六进制合约地址，忽略大小写。记录写入前或无记录时返回 404。先检查 status 为 ok，再用 cid 读取网关上的原图。发布目录的 check.py 可接受合约地址。sources.running 表示线程存活，需同时观察 last_errors 和 feed_connected。按 chain、source 和 token 过滤日志。bsc_admitted 计已去重入队数，bsc_ok 和 bsc_failed 计处理结果，失败重试会重复计数。两个链共用队列、下载引擎和 Kubo。
+
 ## Kubo 容器端口发布到宿主机 docker0
 
-v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1，且已有 Kubo 的 RPC 和 Gateway 已分别发布在该地址的 7002 和 8080 端口，可用下面的 .env 设置。加速器保留 host 网络。
+v0.1.7 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1，且已有 Kubo 的 RPC 和 Gateway 已分别发布在该地址的 7002 和 8080 端口，可用下面的 .env 设置。加速器保留 host 网络。
 
     IPFS_ALLOW_DOCKER0=1
     IPFS_API=http://172.17.0.1:7002
@@ -36,7 +58,7 @@ v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1�
 
 ## 排查 invalid_configuration
 
-在部署目录运行以下命令，只检查当前 Compose 解析后的两个地址、查询端口和两个开关。不会启动预热、写入节点或探测网络。它不检查端口占用、Peer 地址或节点连通性。
+在部署目录运行以下命令，检查当前 Compose 解析后的 Kubo 地址、查询端口、开关及启用的 Flap 端点格式。不会启动预热、写入节点或探测网络。它不检查端口占用、Peer 地址或节点连通性。
 
     docker compose run --rm --no-deps -T --entrypoint python accelerator settings.py
 
@@ -85,4 +107,4 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.6 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.7 仅用于试点，尚未稳定达到全量 P50 < 200 ms。

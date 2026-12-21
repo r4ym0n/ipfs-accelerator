@@ -493,3 +493,7 @@ VM 和香港纯脚本均收到 stream-web 新币流。香港严格核验 36/55 �
 
 ## 2026-12-21 · v0.1.6 宿主机 docker0
 VM 实际 docker0 为 172.17.0.1/16。runs/config016/test.sh 对发布目录运行 Compose 校验，IPFS_ALLOW_DOCKER0=1 配合 7002、8080 和 ENABLE_ADS=1 通过。关闭权限时两个地址均被拒绝，开启后 172.17.0.2 仍被拒绝。隔离 network none 容器内创建同址 dummy 接口并使用 R148 离线测试 Kubo，关闭 feed 和广告，health.py 成功，私有 /v1/peers 返回两个配置源。没有外网取图验证，未修改现场节点。Go 测试和 vet 通过，现场 Python 15 项通过。R152 另一路扩样遇到 WebSocket 非正常断开，不能算作已完成的窗口。
+
+## 2026-12-21 · v0.1.7 BSC
+
+[R155](rounds/R155.md) VM Flap WebSocket 10/10、RPC 11/12 完成，成功的 21 条均从独立测试 Kubo 复读。默认保留 Solana，ENABLE_BSC=1 开启 Flap。Four.meme 公开列表 403，Shrine 未在线验证。分母为入队合约，未测完整首访延迟。

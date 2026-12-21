@@ -1,4 +1,4 @@
-"""Field release accepts only supported IPFS roots from a fixed public feed."""
+"""Field release accepts configured Solana and BSC launch feeds."""
 import asyncio
 import logging
 import queue
@@ -11,6 +11,7 @@ import sys
 import time
 import websockets
 import fetchd as f
+import bsc
 
 
 def root(ref):
@@ -46,10 +47,10 @@ class FieldStore(f.Store):
 
 
     def admit(self, q, cand):
-        """Single source only. Persist dedup and counters in one transaction."""
+        """Admission shared by all configured sources. Persist dedup and counters in one transaction."""
         if q.full():
             self.incr('queue_dropped')
-            emit('queue_full','WARNING',mint=cand.token)
+            emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
             return False
         key = cand.source + ':' + (cand.event_key or cand.key)
         token = cand.chain + ':' + cand.token.lower()
@@ -57,7 +58,7 @@ class FieldStore(f.Store):
             def count(name):
                 self.db.execute("insert into counters(key,value) values(?,1) "
                                 "on conflict(key) do update set value=value+1",(name,))
-            count('feed_mints')
+            count('feed_mints' if cand.chain == 'solana' else 'bsc_candidates')
             if not self.db.execute("insert or ignore into candidates values(?,?)",
                                    (key,int(time.time()))).rowcount:
                 count('feed_duplicate')
@@ -66,8 +67,9 @@ class FieldStore(f.Store):
                                    (token,cand.source,cand.seen_ms)).rowcount:
                 count('feed_duplicate')
                 return False
-            count('token_first_pumpdev')
-            count('pumpdev_emitted')
+            keys = ('token_first_'+cand.source, cand.source+'_emitted', cand.chain+'_admitted')
+            for k in keys:
+                count(k)
         try:
             q.put_nowait(replace(cand,queued_ns=time.monotonic_ns()))
         except queue.Full:
@@ -75,10 +77,9 @@ class FieldStore(f.Store):
             with self.lock, self.db:
                 self.db.execute("delete from candidates where source_key=?",(key,))
                 self.db.execute("delete from token_sources where token_key=?",(token,))
-                self.db.execute("update counters set value=value-1 where key='token_first_pumpdev'")
-                self.db.execute("update counters set value=value-1 where key='pumpdev_emitted'")
+                self.db.executemany("update counters set value=value-1 where key=?", [(k,) for k in keys])
                 count('queue_dropped')
-            emit('queue_full','WARNING',mint=cand.token)
+            emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
             return False
         return True
 
@@ -100,7 +101,7 @@ class Processor(f.Processor):
             elapsed = (time.monotonic_ns()-start)/1e6
             work_cpu = (time.thread_time_ns()-cpu)/1e6
             delay = None if ok else f.retry_delay(self.args,cand.attempt+1,self.t.get('retryable',False))
-            emit('preheat','INFO' if ok else 'WARNING',mint=cand.token,attempt=cand.attempt+1,
+            emit('preheat','INFO' if ok else 'WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None,attempt=cand.attempt+1,
                  ok=ok,retry_s=delay,reason=self.failure,
                  queue_ms=round((start-cand.queued_ns)/1e6,3) if cand.queued_ns else None,
                  dispatch_ms=round((start-cand.received_ns)/1e6,3) if cand.received_ns and not cand.attempt else None,
@@ -110,7 +111,11 @@ class Processor(f.Processor):
                  pin_ms=self.t.get('pin_ms'),meta_via=self.t.get('meta_via'),image_via=self.t.get('image_via'),
                  meta_cid=self.t.get('meta_cid'),image_cid=self.t.get('image_cid'))
 
+    def fetch_image_url(self, ref):
+        return bsc.four_image(ref, self.args.fetch_timeout)
+
     def finish(self,cand,key,status,**kwargs):
+        self.store.incr(cand.chain+'_'+status)
         if status != 'ok':
             self.failure = 'image_failed' if self.t.get('image_cid') else 'metadata_failed'
         return super().finish(cand,key,status,**kwargs)
@@ -144,7 +149,7 @@ class Source(f.PumpPortalWSSource):
         async with websockets.connect(self.wss_url, open_timeout=10, max_size=2<<20) as ws:
             await ws.send(json.dumps({'method':'subscribeNewToken'}))
             self.store.incr('feed_connected')
-            emit('feed_connected',source='pumpdev')
+            emit('feed_connected',chain='solana',source='pumpdev')
             self.last_error = ''
             async for raw in ws:
                 received = time.monotonic_ns()
@@ -167,7 +172,7 @@ class Source(f.PumpPortalWSSource):
                 early_ms = round((time.monotonic_ns()-received)/1e6,3)
                 c = f.Candidate('pumpdev','solana',mint,mint,'',metadata_ref='ipfs://'+meta,seen_ms=now,received_ns=received)
                 accepted = self.store.admit(self.q,c)
-                emit('ingress',mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
+                emit('ingress',chain='solana',source='pumpdev',token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
 
 
@@ -179,7 +184,8 @@ def heartbeat(args,store,q):
         cpu = time.process_time()
         snap = store.snapshot()
         counts = snap['counters']
-        emit('heartbeat',queue=q.qsize(),images=snap['images'],mints=counts.get('feed_mints',0),
+        emit('heartbeat',bsc_admitted=counts.get('bsc_admitted',0),bsc_ok=counts.get('bsc_ok',0),
+             solana_admitted=counts.get('solana_admitted',0),solana_ok=counts.get('solana_ok',0),queue=q.qsize(),images=snap['images'],mints=counts.get('feed_mints',0),
              unsupported=counts.get('feed_unsupported',0),dropped=counts.get('queue_dropped',0),
              retries=counts.get('retries_scheduled',0),errors=counts.get('worker_errors',0),
              cpu_cores=round((cpu-prev)/(now-wall),4) if now-wall>=1 else None)
@@ -195,17 +201,31 @@ class SanitizedWarnings(logging.Handler):
              reason=record.exc_info[0].__name__ if record.exc_info else 'warning')
 
 
+def bsc_sources(args, q, store):
+    early = f.EarlyRoots(args.accelerator_socket, args.ipfs_api)
+    return bsc.sources(args,q,store,early,root)
+
+
 if __name__ == '__main__':
     logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
     f.heartbeat = heartbeat
     f.Store = FieldStore
     f.Processor = Processor
     f.PumpPortalWSSource = Source
-    sys.argv = ['fetchd','--early-ws-roots','--no-enable-bsc','--no-enable-robinhood',
+    sys.argv = ['fetchd','--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
                 '--no-solana-chord-poll','--pumpportal-ws','wss://pumpdev.io/ws',
                 '--queue-size','96','--workers','4','--pin-wait','8',
                 '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
                 '--retry-max','1','--ipfs-fallback-gateways','https://ipfs.filebase.io']
-    if os.getenv('ENABLE_FEED') != '1':
-        sys.argv.append('--no-enable-solana')
-    f.main()
+    active = os.getenv('ENABLE_FEED','1') == '1'
+    if not active or os.getenv('ENABLE_SOLANA','1') != '1':
+        sys.argv.extend(['--no-enable-solana','--pumpportal-ws',''])
+    enabled = active and os.getenv('ENABLE_BSC') == '1'
+    flap = enabled and os.getenv('ENABLE_FLAP','1') == '1'
+    sys.argv.extend(['--enable-bsc' if enabled else '--no-enable-bsc',
+                     '--shrine-bnb-ws', f.SHRINE_BNB_WS if enabled and os.getenv('ENABLE_SHRINE')=='1' else ''])
+    if not flap:
+        sys.argv.extend(['--bsc-wss',''])
+    if not enabled:
+        sys.argv.append('--no-enable-fourmeme')
+    f.main(bsc_factory=bsc_sources)
