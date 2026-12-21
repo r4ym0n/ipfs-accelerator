@@ -147,3 +147,5 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R157](../docs/rounds/R157.md) 在途请求失败恢复，deploy/r157/replay.py 与 report.py。
 - [R158](../docs/rounds/R158.md) 香港双链空仓入口测试，deploy/r158/。
 - [R159](../docs/rounds/R159.md) 同源连接复测及分链摘要，deploy/r159/。
+- [R160](../docs/rounds/R160.md) 异常 CID 双出口根块核验，deploy/r160/。
+- [R161](../docs/rounds/R161.md) 首包超时和目录路径回放，deploy/r160/directory.py 和 deploy/r161/。
