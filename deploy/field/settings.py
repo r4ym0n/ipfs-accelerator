@@ -17,16 +17,52 @@ def endpoint(value):
     return f'http://{addr}:{int(m[2])}'
 
 
+class ConfigError(ValueError):
+    def __init__(self, issues):
+        self.issues = issues
+        super().__init__('invalid ' + ', '.join(i['field'] for i in issues))
+
+
 def config():
-    api = endpoint(os.environ['IPFS_API'])
-    gate = endpoint(os.environ['IPFS_GATEWAY'])
-    port = int(os.getenv('API_PORT','18711'))
-    if not 1024 <= port <= 65535 or len({api,gate,f'http://127.0.0.1:{port}'}) != 3:
-        raise ValueError('ports')
-    for flag in ('ENABLE_FEED','ENABLE_ADS'):
-        if os.getenv(flag,'0') not in ('0','1'):
-            raise ValueError(flag)
-    return api,gate,port
+    issues = []
+    endpoints = {}
+    for field in ('IPFS_API', 'IPFS_GATEWAY'):
+        try:
+            endpoints[field] = endpoint(os.getenv(field, ''))
+        except ValueError:
+            issues.append(dict(field=field, reason='invalid_endpoint',
+                               hint='use http://127.0.0.1:PORT or localhost with HTTP, no path, port 1-65535'))
+    try:
+        port = int(os.getenv('API_PORT', '18711'))
+        if not 1024 <= port <= 65535:
+            raise ValueError
+        endpoints['API_PORT'] = f'http://127.0.0.1:{port}'
+    except ValueError:
+        issues.append(dict(field='API_PORT', reason='invalid_port', hint='use 1024-65535'))
+    seen = {}
+    for field, url in endpoints.items():
+        if url in seen:
+            issues.append(dict(field=field, reason='same_endpoint', conflicts_with=seen[url],
+                               hint='use distinct RPC, gateway and accelerator endpoints'))
+        else:
+            seen[url] = field
+    for flag in ('ENABLE_FEED', 'ENABLE_ADS'):
+        if os.getenv(flag, '0') not in ('0', '1'):
+            issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
+    if issues:
+        raise ConfigError(issues)
+    return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port
+
+
+if __name__ == '__main__':
+    from telemetry import emit
+    try:
+        config()
+    except ConfigError as exc:
+        for issue in exc.issues:
+            emit('invalid_configuration', 'ERROR', **issue)
+        raise SystemExit(2)
+    print('configuration OK')
 
 
 def probe(api, gate):

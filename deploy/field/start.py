@@ -3,7 +3,7 @@ import signal
 import subprocess
 import sys
 import time
-from settings import config, probe
+from settings import ConfigError, config, probe
 from telemetry import emit
 
 stopping = False
@@ -20,13 +20,14 @@ def run():
     signal.signal(signal.SIGINT,stop)
     try:
         api,gate,port = config()
-    except (KeyError,ValueError):
-        emit('invalid_configuration','ERROR',hint='check loopback endpoints, distinct ports and 0/1 flags')
+    except ConfigError as exc:
+        for issue in exc.issues:
+            emit('invalid_configuration', 'ERROR', **issue)
         return 2
     os.environ.update(IPFS_API=api,IPFS_GATEWAY=gate,PUBLIC_GATEWAY=gate,
                       BIND='127.0.0.1',PORT=str(port),STATE_DB='/data/state.sqlite',
                       ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY='127.0.0.1,localhost')
-    emit('starting',version='0.1.4',api=api,gateway=gate,port=port,
+    emit('starting',version='0.1.5',api=api,gateway=gate,port=port,
          feed=os.getenv('ENABLE_FEED')=='1',ads=os.getenv('ENABLE_ADS')=='1')
     while not stopping:
         try:

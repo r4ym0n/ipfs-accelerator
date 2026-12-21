@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.1.4 外接 IPFS 试点
+# ipfs-accelerator v0.1.5 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -23,6 +23,14 @@
     docker compose up -d
 
 完全离线的新机需先从可信渠道核对发布清单摘要，再执行一次 sha256sum -c SHA256SUMS 和 docker load -i image.tar。镜像已导入后启动命令不变。镜像没有内置 Kubo。服务访问新币流和内容源仍需出站网络。更新源码后使用 docker compose up -d --build --wait。升级自 v0.1.0 时请先停用旧项目或换 API_PORT，不自动复用旧块仓及去重记录。
+
+## 排查 invalid_configuration
+
+在部署目录运行以下命令，只检查当前 Compose 解析后的两个地址、查询端口和两个开关。不会启动预热、写入节点或探测网络。它不检查端口占用、Peer 地址或节点连通性。
+
+    docker compose run --rm --no-deps -T --entrypoint python accelerator settings.py
+
+成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。IPFS_API 和 IPFS_GATEWAY 需要带 http:// 和端口，使用 127.0.0.1 或 localhost，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。ENABLE_FEED 和 ENABLE_ADS 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
 
 ## 加速器自己的 Bitswap 连接
 
@@ -67,4 +75,4 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.4 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.5 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
