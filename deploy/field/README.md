@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.1.7 外接 IPFS 试点
+# ipfs-accelerator v0.2.0 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -24,6 +24,25 @@
 
 完全离线的新机需先从可信渠道核对发布清单摘要，再执行一次 sha256sum -c SHA256SUMS 和 docker load -i image.tar。镜像已导入后启动命令不变。镜像没有内置 Kubo。服务访问新币流和内容源仍需出站网络。更新源码后使用 docker compose up -d --build --wait。升级自 v0.1.0 时请先停用旧项目或换 API_PORT，不自动复用旧块仓及去重记录。
 
+## 可选只读加速入口
+
+开启后，同机应用可通过 127.0.0.1:18080 请求 /ipfs/<CID>。保留原 IPFS_GATEWAY 指向 Kubo，不能指回加速入口。原有查询 API、预热和 Kubo 端口都保持不变。Gateway 只监听宿主机回环。其他主机或普通桥接容器不能直接使用该回环地址。
+
+    ENABLE_GATEWAY=1
+    GATEWAY_PORT=18080
+
+升级至新版本后运行以下命令。CID 应为你要查的 metadata 或图片根。
+
+    docker compose up -d --build --wait
+    curl -sS -D - -o /dev/null "http://127.0.0.1:18080/ipfs/$CID"
+    docker compose logs --tail 100 accelerator | grep gateway_read
+
+入口支持 GET、HEAD 和单文件 Range 读取。范围请求仍会在内部读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，单文件至多 4 MiB，不提供目录、子路径、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
+
+每次立即向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。24 个并发读取槽，超额返回 503。总取数预算 12 秒。接口完整缓冲文件，不支持未校验半块透传。
+
+X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo 或 bitswap 提供。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。gateway_read 中 fetch_ms 只统计取数，不含向用户发送的时间。
+
 ## BSC 和 Solana
 
 默认只启用 Solana。保留已有 IPFS 配置，双链只需在 .env 加 ENABLE_BSC=1。ENABLE_FEED 是订阅总开关，关闭不影响独立的 ENABLE_ADS。仅运行 BSC 时把 ENABLE_SOLANA 改为 0。
@@ -48,7 +67,7 @@ Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 
 
 ## Kubo 容器端口发布到宿主机 docker0
 
-v0.1.7 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1，且已有 Kubo 的 RPC 和 Gateway 已分别发布在该地址的 7002 和 8080 端口，可用下面的 .env 设置。加速器保留 host 网络。
+v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1，且已有 Kubo 的 RPC 和 Gateway 已分别发布在该地址的 7002 和 8080 端口，可用下面的 .env 设置。加速器保留 host 网络。
 
     IPFS_ALLOW_DOCKER0=1
     IPFS_API=http://172.17.0.1:7002
@@ -107,4 +126,4 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.1.7 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.2.0 仅用于试点，尚未稳定达到全量 P50 < 200 ms。

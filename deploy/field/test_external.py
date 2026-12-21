@@ -103,3 +103,17 @@ def test_docker0_opt_in(monkeypatch):
     with pytest.raises(ValueError):
         settings.endpoint(bridge)
     assert settings.endpoint('http://localhost:5001')=='http://127.0.0.1:5001'
+
+
+def test_gateway_settings(monkeypatch):
+    for k,v in dict(IPFS_API='http://127.0.0.1:5001',IPFS_GATEWAY='http://127.0.0.1:8080',
+                    API_PORT='18711',ENABLE_GATEWAY='1',GATEWAY_PORT='18080').items():
+        monkeypatch.setenv(k,v)
+    settings.config()
+    for port in ('8080','5001','18711','0','65536','bad'):
+        monkeypatch.setenv('GATEWAY_PORT',port)
+        with pytest.raises(settings.ConfigError) as err:
+            settings.config()
+        assert err.value.issues[0]['field']=='GATEWAY_PORT'
+    monkeypatch.setenv('ENABLE_GATEWAY','0')
+    settings.config()

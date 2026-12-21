@@ -57,6 +57,15 @@ def config():
         endpoints['API_PORT'] = f'http://127.0.0.1:{port}'
     except ValueError:
         issues.append(dict(field='API_PORT', reason='invalid_port', hint='use 1024-65535'))
+    if os.getenv('ENABLE_GATEWAY') == '1':
+        try:
+            gateway_port = int(os.getenv('GATEWAY_PORT','18080'))
+            if not 1024 <= gateway_port <= 65535 or any(
+                    int(url.rsplit(':',1)[1]) == gateway_port for url in endpoints.values()):
+                raise ValueError
+        except ValueError:
+            issues.append(dict(field='GATEWAY_PORT', reason='invalid_or_conflicting_port',
+                               hint='use 1024-65535 distinct from API_PORT and both Kubo ports'))
     seen = {}
     for field, url in endpoints.items():
         if url in seen:
@@ -64,7 +73,7 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    for flag in ('ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+    for flag in ('ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))

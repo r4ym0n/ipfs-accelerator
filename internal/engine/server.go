@@ -43,6 +43,12 @@ func localKuboHost(host string) bool {
 }
 
 func Handler(n *Network, api string) (http.Handler, error) {
+	private, _, err := Handlers(n, api, "")
+	return private, err
+}
+
+// Handlers keeps the control socket and the read-only listener separate.
+func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, error) {
 	tr := &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
 	base := strings.TrimSuffix(api, "/")
 	if path, yes := strings.CutPrefix(base, "unix://"); yes && filepath.IsAbs(path) {
@@ -53,7 +59,7 @@ func Handler(n *Network, api string) (http.Handler, error) {
 	} else {
 		u, e := url.Parse(base)
 		if e != nil || u.Scheme != "http" || !localKuboHost(u.Hostname()) || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
-			return nil, errors.New("Kubo must be a private unix socket or HTTP loopback or approved docker0 IP:port")
+			return nil, nil, errors.New("Kubo must be a private unix socket or HTTP loopback or approved docker0 IP:port")
 		}
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -77,6 +83,9 @@ func Handler(n *Network, api string) (http.Handler, error) {
 				f.bytes.Add(int64(len(b.RawData())))
 				return nil
 			})
+			if e == nil && gateway != "" {
+				f.blocks = bs
+			}
 			f.err = e
 			f.count = len(bs)
 			f.peer = peer
@@ -133,7 +142,13 @@ func Handler(n *Network, api string) (http.Handler, error) {
 	}
 	mux.HandleFunc("POST /v1/warm", handler)
 	mux.HandleFunc("POST /v1/demand", handler)
-	return mux, nil
+	if gateway == "" {
+		return mux, nil, nil
+	}
+	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
+		return pool.start(c, true, joinOnly, download(c, maxBytes, true))
+	})
+	return mux, public, err
 }
 
 func supported(c cid.Cid) bool {
@@ -146,6 +161,7 @@ type flights struct {
 	active map[cid.Cid]*flight
 }
 type flight struct {
+	blocks           []blocks.Block
 	done             chan struct{}
 	started          time.Time
 	bytes            atomic.Int64

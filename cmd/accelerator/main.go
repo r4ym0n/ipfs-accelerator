@@ -20,6 +20,8 @@ const targets = "/dns4/bitswap-v3.pinata.cloud/tcp/443/wss/p2p/Qmdv6yNikmUWUWXuf
 func main() {
 	path := flag.String("socket", "", "private unix socket (required)")
 	api := flag.String("kubo", "", "local Kubo RPC (required)")
+	gateway := flag.String("gateway", "", "local Kubo Gateway URL")
+	port := flag.Int("gateway-port", 0, "optional loopback port for IPFS reads")
 	peers := flag.String("peers", configuredPeers(), "comma separated Bitswap multiaddrs")
 	flag.Parse()
 	if *path == "" || *api == "" {
@@ -30,7 +32,10 @@ func main() {
 		log.Fatal(e)
 	}
 	defer n.Close()
-	h, e := engine.Handler(n, *api)
+	if (*port == 0) != (*gateway == "") || *port < 0 || *port > 65535 || (*port != 0 && *port < 1024) {
+		log.Fatal("invalid gateway options")
+	}
+	h, reads, e := engine.Handlers(n, *api, *gateway)
 	if e != nil {
 		log.Fatal(e)
 	}
@@ -46,6 +51,19 @@ func main() {
 	srv := http.Server{Handler: h, ReadTimeout: 3 * time.Second, WriteTimeout: 8 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if reads != nil {
+		gl, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: *port})
+		if err != nil {
+			log.Fatal(err)
+		}
+		gs := &http.Server{Handler: reads, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+		go func() { <-ctx.Done(); gs.Close() }()
+		go func() {
+			if err := gs.Serve(gl); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Fatal(err)
+			}
+		}()
+	}
 	n.MaintainPeers(ctx)
 	go func() { <-ctx.Done(); srv.Close() }()
 	if e = srv.Serve(l); e != nil && !errors.Is(e, http.ErrServerClosed) {

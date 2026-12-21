@@ -143,3 +143,7 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R153](../docs/rounds/R153.md) 第三路供块及完整请求复算，experiments/r153_peer.py。
 - [R154](../docs/rounds/R154.md) 在线及离线在途读取，deploy/r154/check.py 和 stats.py。
 - [R155](../docs/rounds/R155.md) BSC Flap 与双链接入，deploy/field/bsc.py 和 check.py。
+- [R156](../docs/rounds/R156.md) 可选只读入口真实对照，deploy/r156/pilot.sh 与 report.py。
+- [R157](../docs/rounds/R157.md) 在途请求失败恢复，deploy/r157/replay.py 与 report.py。
+- [R158](../docs/rounds/R158.md) 香港双链空仓入口测试，deploy/r158/。
+- [R159](../docs/rounds/R159.md) 同源连接复测及分链摘要，deploy/r159/。

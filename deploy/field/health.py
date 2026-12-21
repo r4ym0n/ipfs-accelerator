@@ -1,3 +1,4 @@
+import os
 import http.client
 import json
 import socket
@@ -15,6 +16,9 @@ def check():
             raise RuntimeError('fetchd')
     finally:
         conn.close()
+    if os.getenv('ENABLE_GATEWAY') == '1':
+        with socket.create_connection(('127.0.0.1',int(os.getenv('GATEWAY_PORT','18080'))),timeout=1):
+            pass
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(1)
         sock.connect('/run/acc/engine.sock')
