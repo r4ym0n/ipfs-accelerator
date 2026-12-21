@@ -4,6 +4,7 @@
 
 | 研究问题 | 采集或验证脚本 | 复算脚本 |
 |---|---|---|
+| R175–176 长尾无图和同机兜底 | deploy/r175/fixture.py、replay.py | deploy/r175/tail.py、size.py、analyze.py |
 | 用户按链上事件首访 | ws_user.py、pump_chain.py | ws_metrics.py、p0_metrics.py |
 | 在途复用与二次访问 | overlap.py | overlap_metrics.py |
 | 来源领先与 HTTPS 合并 | source_probe.py、http_overlap.py | source_metrics.py、http_metrics.py |

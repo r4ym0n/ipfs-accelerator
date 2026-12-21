@@ -1,5 +1,7 @@
 # ipfs-accelerator
 
+研究优先降低 3 秒和 10 秒仍无正确头像的比例及最终失败率。见[长尾基线](docs/rounds/R175.md)。
+
 ## v0.2.0 现场版
 
 可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取不超过 4 MiB 的 metadata 和原图。IPFS_GATEWAY 仍指向原 Kubo。详见[范围和回退](deploy/field/README.md)。
