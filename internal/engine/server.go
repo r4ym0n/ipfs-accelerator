@@ -64,18 +64,18 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	pool := &flights{active: make(map[cid.Cid]*flight)}
-	var download func(cid.Cid, int, bool) func(*flight)
-	download = func(c cid.Cid, limit int, metadata bool) func(*flight) {
+	var download func(cid.Cid, int, bool, bool) func(*flight)
+	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
-			bs, peer, e := n.Fetch(ctx, c, limit, func(b blocks.Block) error {
+			bs, peer, e := n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
 				if gateway != "" && c.Type() == cid.DagProtobuf {
 					f.noteBlock(b)
 				}
 				if metadata && c.Equals(b.Cid()) {
 					if image := logoRoot(b); image.Defined() {
-						pool.launch(image, "early", false, download(image, maxBytes, false))
+						pool.launch(image, "early", false, download(image, maxBytes, false, false))
 					}
 				}
 				t := time.Now()
@@ -117,7 +117,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata))
+		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata, false))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
@@ -148,8 +148,12 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if gateway == "" {
 		return mux, nil, nil
 	}
+	limit, err := gatewayLimit()
+	if err != nil {
+		return nil, nil, err
+	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
-		return pool.start(c, true, joinOnly, download(c, maxBytes, true))
+		return pool.start(c, true, joinOnly, download(c, limit, true, true))
 	})
 	if err != nil {
 		return nil, nil, err

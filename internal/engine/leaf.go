@@ -49,6 +49,9 @@ func (f *flight) lastLeaf(root cid.Cid) (cid.Cid, []blocks.Block) {
 }
 
 func assembleLeaf(root, target cid.Cid, bs []blocks.Block, data []byte) []byte {
+	return assembleLeafLimit(root, target, bs, data, maxBytes)
+}
+func assembleLeafLimit(root, target cid.Cid, bs []blocks.Block, data []byte, limit int) []byte {
 	if target.Type() != cid.Raw || len(data) == 0 {
 		return nil
 	}
@@ -60,16 +63,16 @@ func assembleLeaf(root, target cid.Cid, bs []blocks.Block, data []byte) []byte {
 	total := len(data)
 	for _, x := range bs {
 		total += len(x.RawData())
-		if total > maxBytes {
+		if total > limit+65536 {
 			return nil
 		}
 		found[x.Cid()] = x
 	}
-	ordered, e := validate(root, found)
+	ordered, e := validateLimit(root, found, limit)
 	if e != nil {
 		return nil
 	}
-	body, e := fileBytes(root, ordered)
+	body, e := fileBytesLimit(root, ordered, limit)
 	if e != nil {
 		return nil
 	}

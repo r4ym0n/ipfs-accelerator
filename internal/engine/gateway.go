@@ -23,6 +23,7 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
+	limit           int
 	mu              sync.Mutex
 	active          map[cid.Cid]*sharedRead
 	slots           chan struct{}
@@ -36,17 +37,24 @@ type gatewayReader struct {
 }
 
 func newGateway(base string, start acquire) (*gatewayReader, error) {
+	limit, err := gatewayLimit()
+	if err != nil {
+		return nil, err
+	}
 	u, e := url.Parse(base)
 	if e != nil || u.Scheme != "http" || !localKuboHost(u.Hostname()) || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return nil, errors.New("invalid local Kubo gateway")
 	}
 	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 24, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &gatewayReader{slots: make(chan struct{}, maxReadJobs), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
 // order and multiplicity when a UnixFS file reuses the same child block.
 func fileBytes(root cid.Cid, bs []blocks.Block) ([]byte, error) {
+	return fileBytesLimit(root, bs, maxBytes)
+}
+func fileBytesLimit(root cid.Cid, bs []blocks.Block, limit int) ([]byte, error) {
 	byID := make(map[cid.Cid]blocks.Block, len(bs))
 	for _, b := range bs {
 		byID[b.Cid()] = b
@@ -64,7 +72,7 @@ func fileBytes(root cid.Cid, bs []blocks.Block) ([]byte, error) {
 		start := out.Len()
 		data := b.RawData()
 		if c.Type() == cid.Raw {
-			if len(data) > maxBytes-start {
+			if len(data) > limit-start {
 				return bad
 			}
 			out.Write(data)
@@ -75,7 +83,7 @@ func fileBytes(root cid.Cid, bs []blocks.Block) ([]byte, error) {
 			return bad
 		}
 		fs, err := unixfs.FSNodeFromBytes(nd.Data())
-		if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(maxBytes-start) || len(fs.Data()) > maxBytes-start || len(fs.BlockSizes()) != len(nd.Links()) {
+		if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(limit-start) || len(fs.Data()) > limit-start || len(fs.BlockSizes()) != len(nd.Links()) {
 			return bad
 		}
 		out.Write(fs.Data())
@@ -99,34 +107,63 @@ func fileBytes(root cid.Cid, bs []blocks.Block) ([]byte, error) {
 type gatewayReply struct {
 	data   []byte
 	status int
+	stream *handoff
 }
 
 func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
 	fail := gatewayReply{status: 502}
-	req, err := http.NewRequestWithContext(ctx, "GET", g.base+"/ipfs/"+c.String(), nil)
+	up, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	stop := context.AfterFunc(ctx, cancel)
+	var res *http.Response
+	transferred := false
+	defer func() {
+		if !transferred {
+			stop()
+			cancel()
+			if res != nil {
+				res.Body.Close()
+			}
+		}
+	}()
+	transfer := func(p []byte) gatewayReply {
+		if !stop() {
+			return fail
+		}
+		transferred = true
+		return gatewayReply{status: 200, stream: &handoff{res: res, prefix: p, cancel: cancel}}
+	}
+	req, err := http.NewRequestWithContext(up, "GET", g.base+"/ipfs/"+c.String(), nil)
 	if err != nil {
 		return fail
 	}
-	res, err := g.client.Do(req)
+	res, err = g.client.Do(req)
 	if err != nil {
 		return fail
 	}
-	defer res.Body.Close()
+	if res.Header.Get("Content-Range") != "" {
+		return fail
+	}
 	if res.StatusCode != 200 {
 		if res.StatusCode == 404 || res.StatusCode == 410 || res.StatusCode == 429 || res.StatusCode == 504 {
 			fail.status = res.StatusCode
 		}
 		return fail
 	}
-	if res.ContentLength > maxBytes {
-		return gatewayReply{status: 413}
+	if res.ContentLength > int64(g.limit) {
+		return transfer(nil)
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxBytes+1))
-	if err != nil || res.Trailer.Get("X-Stream-Error") != "" || res.Header.Get("Content-Range") != "" {
+	var data []byte
+	if res.ContentLength >= 0 {
+		data = make([]byte, res.ContentLength)
+		_, err = io.ReadFull(res.Body, data)
+	} else {
+		data, err = io.ReadAll(io.LimitReader(res.Body, int64(g.limit)+1))
+	}
+	if err != nil || res.Trailer.Get("X-Stream-Error") != "" {
 		return fail
 	}
-	if len(data) > maxBytes {
-		return gatewayReply{status: 413}
+	if len(data) > g.limit {
+		return transfer(data)
 	}
 	if c.Type() == cid.Raw {
 		got, e := c.Prefix().Sum(data)
@@ -134,7 +171,7 @@ func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
 			return fail
 		}
 	}
-	return gatewayReply{data, 200}
+	return gatewayReply{data: data, status: 200}
 }
 
 func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -184,6 +221,10 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
 	}()
+	if reply.stream != nil {
+		g.streamKubo(stats, r, "/ipfs/"+c.String(), reply.stream)
+		return
+	}
 	if reply.status == 503 {
 		w.Header().Set("Retry-After", "1")
 	}
@@ -215,7 +256,7 @@ type readResult struct {
 	queueMS       int64
 }
 
-// Reserve 24 independent payloads, including files still being sent.
+// Reserve up to 24 independent payloads, including files still being sent.
 // Followers reuse a payload and cannot consume a new CID's reservation.
 const (
 	maxReadJobs      = 24
@@ -259,6 +300,7 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 		g.followers--
 		return
 	}
+	j.result.stream.discard()
 	g.jobs--
 	if j.reserved {
 		<-g.slots
@@ -272,8 +314,15 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	started := time.Now()
 	out.winner = "none"
 	out.status = 502
-	native := make(chan gatewayReply, 1)
-	go func() { native <- g.native(ctx, c) }()
+	native := make(chan gatewayReply)
+	go func() {
+		r := g.native(ctx, c)
+		select {
+		case native <- r:
+		case <-ctx.Done():
+			r.stream.discard()
+		}
+	}()
 	var peer <-chan struct{}
 	var f *flight
 	var grace, delay <-chan time.Time
@@ -313,7 +362,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			data, reason := g.fallback.get(ctx, target)
 			received := len(data)
 			if data != nil && partial != nil {
-				data = assembleLeaf(c, target, partial, data)
+				data = assembleLeafLimit(c, target, partial, data, g.limit)
 				if data == nil {
 					reason = "assembly_failed"
 				}
@@ -340,11 +389,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			out.gatewayReply = r
 			if r.status == 200 {
 				out.winner = "kubo"
+				if r.stream != nil {
+					out.winner = "kubo_stream"
+				}
 				return
 			}
-			if r.status == 413 {
-				return
-			}
+
 			if grace != nil {
 				grace = nil
 				launch(false)
@@ -355,9 +405,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		case <-peer:
 			peer = nil
 			if f.err == nil {
-				body, e := fileBytes(c, f.blocks)
+				body, e := fileBytesLimit(c, f.blocks, g.limit)
 				if e == nil {
-					out.gatewayReply = gatewayReply{body, 200}
+					out.gatewayReply = gatewayReply{data: body, status: 200}
 					out.winner = "bitswap"
 					return
 				}
@@ -366,8 +416,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			hedge()
 		case data := <-fallback:
 			fallback = nil
-			if data != nil {
-				out.gatewayReply = gatewayReply{data, 200}
+			if data != nil && len(data) <= g.limit {
+				out.gatewayReply = gatewayReply{data: data, status: 200}
 				out.winner = "filebase"
 				return
 			}

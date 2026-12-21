@@ -128,3 +128,16 @@ def test_leaf_requires_filebase(monkeypatch):
     assert any(x['reason']=='missing_filebase' for x in exc.value.issues)
     monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK','1')
     settings.config()
+
+
+def test_gateway_size(monkeypatch):
+    monkeypatch.setenv('IPFS_API','http://127.0.0.1:9951')
+    monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:9980')
+    monkeypatch.setenv('ENABLE_GATEWAY','1')
+    for value in ['1','4','16']:
+        monkeypatch.setenv('GATEWAY_MAX_FILE_MB',value)
+        settings.config()
+    for value in ['0','17','-1','1.5','04','bad']:
+        monkeypatch.setenv('GATEWAY_MAX_FILE_MB',value)
+        with pytest.raises(settings.ConfigError,match='GATEWAY_MAX_FILE_MB'):
+            settings.config()

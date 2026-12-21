@@ -76,6 +76,9 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	result.queueMS = queued.Milliseconds()
 	g.mu.Lock()
 	j.result = result
+	if j.readers == 0 {
+		result.stream.discard()
+	}
 	if g.active[c] == j {
 		delete(g.active, c)
 		g.remember(c, result.status, time.Now())

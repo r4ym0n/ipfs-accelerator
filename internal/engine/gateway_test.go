@@ -208,3 +208,46 @@ func TestGatewayFailedPeerDoesNotAbortKubo(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestGatewayLargeDAG(t *testing.T) {
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	var leaves []*dag.RawNode
+	for i := 0; i < 64; i++ {
+		data := make([]byte, 256<<10)
+		data[0] = byte(i)
+		leaves = append(leaves, dag.NewRawNode(data))
+		fs.AddBlockSize(uint64(len(data)))
+	}
+	raw, e := fs.GetBytes()
+	if e != nil {
+		t.Fatal(e)
+	}
+	root := dag.NodeWithData(raw)
+	found := map[cid.Cid]blocks.Block{}
+	for _, l := range leaves {
+		if e := root.AddNodeLink("", l); e != nil {
+			t.Fatal(e)
+		}
+		found[l.Cid()] = l
+	}
+	found[root.Cid()] = root
+	if _, e := validate(root.Cid(), found); e == nil {
+		t.Fatal("warm limit lost")
+	}
+	bs, e := validateLimit(root.Cid(), found, 16<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	body, e := fileBytesLimit(root.Cid(), bs, 16<<20)
+	if e != nil || len(body) != 16<<20 {
+		t.Fatal(e, len(body))
+	}
+	for i := range leaves {
+		if body[i<<18] != byte(i) {
+			t.Fatal(i)
+		}
+	}
+	if _, e := fileBytesLimit(root.Cid(), bs, (16<<20)-1); e == nil {
+		t.Fatal("exceeded threshold")
+	}
+}

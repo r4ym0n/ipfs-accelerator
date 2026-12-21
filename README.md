@@ -4,11 +4,11 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-rc.1 隔离试点
+## v0.3.0-rc.2 隔离试点
 
 同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
 
-可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取不超过 4 MiB 的 metadata 和原图。IPFS_GATEWAY 仍指向原 Kubo。详见[范围和回退](deploy/field/README.md)。
+可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 4，可设为 1–16 MiB，超限自动走 Kubo 流式响应。IPFS_GATEWAY 仍指向原 Kubo。详见[范围和回退](deploy/field/README.md)。
 
 默认启用 Solana。添加 `ENABLE_BSC=1` 即同时预热 BSC Flap，查询路径为 `/tokens/bsc/<合约地址>`。只需 BSC 时再添加 `ENABLE_SOLANA=0`。详见[部署说明](deploy/field/README.md)。
 
