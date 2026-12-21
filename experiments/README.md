@@ -160,3 +160,5 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R170](../docs/rounds/R170.md) 缩略图实现对照，deploy/r170/。
 - [R171](../docs/rounds/R171.md) 创建事件和浏览器同步观测，deploy/r171/browser.py、watch.py、revisit.py。
 - [R172](../docs/rounds/R172.md) requestId 预取与核对，deploy/r171/watch.py、audit.py、report.py、replay.py。
+- [R173](../docs/rounds/R173.md) 隔离预取服务 deploy/r173/pilot.py。
+- [R174](../docs/rounds/R174.md) 两小时实测 deploy/r173/report.py。
