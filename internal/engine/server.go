@@ -59,6 +59,10 @@ func Handler(n *Network, api string) (http.Handler, error) {
 		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(n.peerStats())
+	})
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			CID, API      string

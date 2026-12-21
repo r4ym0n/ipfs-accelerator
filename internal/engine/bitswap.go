@@ -8,6 +8,7 @@ import (
 	"errors"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	msg "github.com/ipfs/boxo/bitswap/message"
@@ -26,9 +27,10 @@ import (
 const protocolID = "/ipfs/bitswap/1.2.0"
 
 type source struct {
-	addr    peer.AddrInfo
-	mu      sync.Mutex
-	waiting map[cid.Cid]map[chan blocks.Block]bool
+	addr                   peer.AddrInfo
+	wins, misses, attempts atomic.Uint64
+	mu                     sync.Mutex
+	waiting                map[cid.Cid]map[chan blocks.Block]bool
 }
 type Network struct {
 	h       host.Host
@@ -49,16 +51,13 @@ func Open(addresses []string) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &Network{sources: map[peer.ID]*source{}}
-	for _, address := range addresses {
-		a, err := peer.AddrInfoFromString(address)
-		if err != nil {
-			return nil, err
-		}
-		n.sources[a.ID] = &source{addr: *a, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
+	infos, err := parsePeers(addresses)
+	if err != nil {
+		return nil, err
 	}
-	if len(n.sources) == 0 {
-		return nil, errors.New("no peers")
+	n := &Network{sources: map[peer.ID]*source{}}
+	for _, a := range infos {
+		n.sources[a.ID] = &source{addr: a, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}
 	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay())
 	if err != nil {
@@ -84,6 +83,7 @@ func (n *Network) receive(s network.Stream) {
 			src.deliver(b.Cid(), b)
 		}
 		for _, c := range m.DontHaves() {
+			src.misses.Add(1)
 			src.deliver(c, nil)
 		}
 	}
@@ -165,6 +165,7 @@ func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 			}
 			got, e := p.Sum(r.block.RawData())
 			if e == nil && got.Equals(c) {
+				n.sources[r.id].wins.Add(1)
 				return r, nil
 			}
 		}

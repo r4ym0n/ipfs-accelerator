@@ -23,7 +23,7 @@ def config():
     port = int(os.getenv('API_PORT','18711'))
     if not 1024 <= port <= 65535 or len({api,gate,f'http://127.0.0.1:{port}'}) != 3:
         raise ValueError('ports')
-    for flag in ('ENABLE_FEED','ENABLE_ADS','IPFS_BOOTSTRAP_PERSIST'):
+    for flag in ('ENABLE_FEED','ENABLE_ADS'):
         if os.getenv(flag,'0') not in ('0','1'):
             raise ValueError(flag)
     return api,gate,port
