@@ -158,3 +158,5 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R168](../docs/rounds/R168.md) BSC 实时双平台，deploy/r168/。
 - [R169](../docs/rounds/R169.md) 连接共享与双源，deploy/r168/pooled.py、stats.py。
 - [R170](../docs/rounds/R170.md) 缩略图实现对照，deploy/r170/。
+- [R171](../docs/rounds/R171.md) 创建事件和浏览器同步观测，deploy/r171/browser.py、watch.py、revisit.py。
+- [R172](../docs/rounds/R172.md) requestId 预取与核对，deploy/r171/watch.py、audit.py、report.py、replay.py。
