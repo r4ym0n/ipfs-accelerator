@@ -152,3 +152,6 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R162](../docs/rounds/R162.md) 合约与原图核验，deploy/r162/resolve.py、dag.py、cold.py、routes.py。
 - [R163](../docs/rounds/R163.md) 大图限额串行复测，deploy/r162/lab8.sh、serial.py、stats.py。
 - [R164](../docs/rounds/R164.md) 页面小图路径，experiments/logo_har.py。
+- [R165](../docs/rounds/R165.md) 目录路径回放 deploy/r165/。
+- [R166](../docs/rounds/R166.md) 直图和 Range 同源对照 deploy/r166/。
+- [R167](../docs/rounds/R167.md) 渐进 JPEG、原始块验证和双尺寸服务 deploy/r167/。
