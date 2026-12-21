@@ -147,3 +147,16 @@ docker compose --profile ab run --rm --no-deps ab
 A 使用 IPFS_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
 
 最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。A、B 的 success_pct 以 tested 为分母，p50_ms、p95_ms 只统计各自成功样本。matched 为两跳摘要均一致的成功对。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。a_only 和 b_only 分别记录单边成功，failed_both 为双方失败。若 complete=false、没有有效样本、两边均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
+
+## 独立双节点 A/B 测速
+
+在源码仓库根目录执行。首次需要编译内嵌 Kubo。此 profile 仅用于隔离实验，离线发行包不含实验镜像。
+
+```sh
+docker compose --profile ab-isolated build ab-isolated
+docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-isolated
+```
+
+容器使用独立网络和临时存储，不发布端口，不读取现场 IPFS_API 或 IPFS_GATEWAY。测试会额外运行两个 Kubo 和一个加速器，占用 CPU、内存和公网带宽，建议在测试机上运行。日志 ab_isolation 确认不同节点身份、只在 B 存在的探测块。两边 Kubo 使用相同预连目标。A 直读，B 开启定向 Bitswap 和提前取图，无独立预热订阅和 Filebase。查看 ab_summary。两边共享物理出口，实验衡量整条加速路径的差异。原 ab profile 仍可用于比较现场入口。
+
+网关对 Bitswap 结果完成校验和组装后可直接交付，写回与下载并发。bitswap_writeback 记录 verified、write_ok、written 和 after_fetch_ms。最后一项是下载结束后等待写入的时间。预热接口仍等待确认。进程退出可能丢失未完成的写入。

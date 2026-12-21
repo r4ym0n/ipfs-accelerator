@@ -171,3 +171,5 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 R192–193 · experiments/r193.py 仅在隔离 VM 运行，需要 runs/r193 下的 seeded、acceleratord 与 R162 样本索引，使用 30501、30880、28080。见 docs/rounds/R193.md。
 
 R194 · deploy/field/ab.py，启动和指标见 deploy/field/README.md 的同源 A/B 测速。
+
+R195–197 · 读写分离测试见 internal/engine/writeback_test.go，双节点实测见 deploy/field/isolated.py 和 docs/rounds/R197.md。

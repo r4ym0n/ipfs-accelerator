@@ -69,30 +69,19 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
-			bs, peer, e := n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
-				if gateway != "" && c.Type() == cid.DagProtobuf {
-					f.noteBlock(b)
-				}
-				if metadata && c.Equals(b.Cid()) {
-					if image := logoRoot(b); image.Defined() {
-						pool.launch(image, "early", false, download(image, maxBytes, false, false))
+			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+				return n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
+					if gateway != "" && c.Type() == cid.DagProtobuf {
+						f.noteBlock(b)
 					}
-				}
-				t := time.Now()
-				if e := put(ctx, cl, base, b); e != nil {
-					return e
-				}
-				f.writing += time.Since(t)
-				f.bytes.Add(int64(len(b.RawData())))
-				return nil
-			})
-			if e == nil && gateway != "" {
-				f.blocks = bs
-			}
-			f.err = e
-			f.count = len(bs)
-			f.peer = peer
-			f.elapsed = time.Since(f.started)
+					if metadata && c.Equals(b.Cid()) {
+						if image := logoRoot(b); image.Defined() {
+							pool.launch(image, "early", false, download(image, maxBytes, false, false))
+						}
+					}
+					return publish(b)
+				})
+			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 		}
 	}
 	mux := http.NewServeMux()
@@ -137,11 +126,11 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 			return
 		case <-f.done:
 		}
-		if f.err != nil || f.bytes.Load() > int64(limit) {
+		if f.err != nil || f.writeErr != nil || f.bytes.Load() > int64(limit) {
 			http.Error(w, "direct miss", 502)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": (f.elapsed - f.writing).Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state})
+		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state})
 	}
 	mux.HandleFunc("POST /v1/warm", handler)
 	mux.HandleFunc("POST /v1/demand", handler)
@@ -177,16 +166,18 @@ type flights struct {
 	active map[cid.Cid]*flight
 }
 type flight struct {
-	progressMu       sync.Mutex
-	progress         []blocks.Block
-	blocks           []blocks.Block
-	done             chan struct{}
-	started          time.Time
-	bytes            atomic.Int64
-	count            int
-	err              error
-	peer, origin     string
-	elapsed, writing time.Duration
+	ready              chan struct{}
+	writeErr           error
+	progressMu         sync.Mutex
+	progress           []blocks.Block
+	blocks             []blocks.Block
+	done               chan struct{}
+	started            time.Time
+	bytes              atomic.Int64
+	count              int
+	err                error
+	peer, origin       string
+	elapsed, fetchTime time.Duration
 }
 
 // A disconnected caller must not cancel work that another reader needs.
@@ -210,10 +201,16 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 	if len(p.active) >= 6 || (!demand && len(p.active) >= 4) {
 		return nil, "busy"
 	}
-	f := &flight{done: make(chan struct{}), started: time.Now(), origin: origin}
+	f := &flight{ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin}
 	p.active[c] = f
 	go func() {
 		run(f)
+		// A non-pipelined task publishes its result only on completion.
+		select {
+		case <-f.ready:
+		default:
+			close(f.ready)
+		}
 		p.Lock()
 		delete(p.active, c)
 		close(f.done)

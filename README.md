@@ -6,6 +6,8 @@
 
 ## v0.3.0-rc.2 隔离试点
 
+[独立双节点测速](deploy/field/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
+
 同源 A/B 测速见[部署说明](deploy/field/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
 
 同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。

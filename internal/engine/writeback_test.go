@@ -1,0 +1,89 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	dag "github.com/ipfs/boxo/ipld/merkledag"
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
+)
+
+func TestGatewayDoesNotWaitForKuboWrite(t *testing.T) {
+	for _, origin := range []string{"warm", "early", "demand"} {
+		t.Run(origin, func(t *testing.T) {
+			b := dag.NewRawNode([]byte("verified"))
+			c := b.Cid()
+			p := &flights{active: make(map[cid.Cid]*flight)}
+			hold := make(chan struct{})
+			defer func() {
+				select {
+				case <-hold:
+				default:
+					close(hold)
+				}
+			}()
+			f, _ := p.launch(c, origin, false, func(f *flight) {
+				f.pipeline(context.Background(), c, func(push func(blocks.Block) error) ([]blocks.Block, string, error) {
+					return []blocks.Block{b}, "peer", push(b)
+				}, func(ctx context.Context, block blocks.Block) error {
+					<-hold
+					if origin == "warm" {
+						return errors.New("rejected")
+					}
+					return nil
+				})
+			})
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+			defer srv.Close()
+			g, e := newGateway(srv.URL, func(c cid.Cid, join bool) (*flight, string) { return p.start(c, true, join, nil) })
+			if e != nil {
+				t.Fatal(e)
+			}
+			for i := 0; i < 2; i++ {
+				w := httptest.NewRecorder()
+				g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+c.String(), nil))
+				if w.Code != 200 || w.Body.String() != "verified" || w.Header().Get("X-Accelerator-Winner") != "bitswap" {
+					t.Fatal(w.Code, w.Body.String())
+				}
+			}
+			select {
+			case <-f.done:
+				t.Fatal("reported persisted too early")
+			default:
+			}
+			close(hold)
+			select {
+			case <-f.done:
+			case <-time.After(time.Second):
+				t.Fatal("drain timeout")
+			}
+			if f.err != nil || (f.writeErr != nil) != (origin == "warm") || (f.bytes.Load() == 0) != (origin == "warm") {
+				t.Fatal(f.err, f.writeErr, f.bytes.Load())
+			}
+		})
+	}
+}
+
+func TestIncompleteFlightNeverServed(t *testing.T) {
+	b := dag.NewRawNode([]byte("partial"))
+	f := &flight{ready: make(chan struct{}), started: time.Now()}
+	f.pipeline(context.Background(), b.Cid(), func(push func(blocks.Block) error) ([]blocks.Block, string, error) {
+		return []blocks.Block{b}, "", errors.New("invalid DAG")
+	}, nil)
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	g, e := newGateway(srv.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_warm" })
+	if e != nil {
+		t.Fatal(e)
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+}

@@ -77,5 +77,26 @@ services:
       AB_BASELINE: "${AB_BASELINE:-}"
       AB_SECONDS: "${AB_SECONDS:-120}"
       AB_TIMEOUT: "${AB_TIMEOUT:-5}"
+  ab-isolated:
+    profiles: ["ab-isolated"]
+    build:
+      context: .
+      target: isolated
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 384
+    mem_limit: 2g
+    tmpfs:
+      - /tmp:size=768m,mode=1777
+    environment:
+      BSC_WSS: "${BSC_WSS:-wss://bsc-rpc.publicnode.com}"
+      AB_SECONDS: "${AB_SECONDS:-120}"
+      AB_TIMEOUT: "${AB_TIMEOUT:-5}"
+      GATEWAY_MAX_FILE_MB: "${GATEWAY_MAX_FILE_MB:-4}"
+      GOMAXPROCS: "2"
+      GOMEMLIMIT: 320MiB
 volumes:
   state: {}

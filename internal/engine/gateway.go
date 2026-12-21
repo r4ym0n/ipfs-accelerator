@@ -330,7 +330,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
-			peer = f.done
+			peer = f.ready
+			if peer == nil {
+				peer = f.done
+			}
 			out.written = f.bytes.Load()
 			out.age = time.Since(f.started).Milliseconds()
 		} else if joinOnly {

@@ -8,3 +8,5 @@
 !fetchd/src/fetchd.py
 !deploy/r128/watch.py
 !deploy/r129/probe.py
+
+!cmd/ab-kubo/*.go
