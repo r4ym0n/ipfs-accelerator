@@ -497,3 +497,7 @@ VM 实际 docker0 为 172.17.0.1/16。runs/config016/test.sh 对发布目录运�
 ## 2026-12-21 · v0.1.7 BSC
 
 [R155](rounds/R155.md) VM Flap WebSocket 10/10、RPC 11/12 完成，成功的 21 条均从独立测试 Kubo 复读。默认保留 Solana，ENABLE_BSC=1 开启 Flap。Four.meme 公开列表 403，Shrine 未在线验证。分母为入队合约，未测完整首访延迟。
+
+## 2026-12-21 · 多 Kubo 竞速原型
+
+[R156](rounds/R156.md) VM 37 个首次图片事件两臂均完成，单默认 Kubo 到四 Kubo 竞速的全量 P50 为 563.12 → 534.04 ms，成功 P95 为 3185.06 → 2096.94 ms，200 ms 内为 4 → 7。配对节省中位仅 0.58 ms，收益集中在长尾。竞速 Bitswap ingress 为 2.64 倍，RSS 为 4.84 倍，AcceleratedDHTClient 90 秒全协议 ingress 约 372.8 MiB。未达 200 ms 目标，不接现场版；优先验证 direct+wide 低成本双路和后备式 DHT。

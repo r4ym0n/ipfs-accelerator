@@ -143,3 +143,4 @@ R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 dire
 - [R153](../docs/rounds/R153.md) 第三路供块及完整请求复算，experiments/r153_peer.py。
 - [R154](../docs/rounds/R154.md) 在线及离线在途读取，deploy/r154/check.py 和 stats.py。
 - [R155](../docs/rounds/R155.md) BSC Flap 与双链接入，deploy/field/bsc.py 和 check.py。
+- [R156](../docs/rounds/R156.md) 多 Kubo 竞速独立原型，deploy/r156/build.sh、live.py、feed.py、feed_report.py。
