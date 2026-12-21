@@ -1,0 +1,90 @@
+"""Optional bounded shadow warmer. No user-supplied URLs or raw payload logs."""
+import http.client
+import json
+import os
+import queue
+import random
+import threading
+import time
+from collections import Counter
+import probe
+import watch
+import service
+
+pages = queue.Queue(maxsize=8)
+stats = Counter()
+
+
+def event(kind, **row):
+    if kind == 'page' and row['mh']:
+        try:
+            pages.put_nowait((time.monotonic(),row['mh']))
+        except queue.Full:
+            stats['queue_drop'] += 1
+
+
+def idle():
+    if os.statvfs('/data').f_bavail * os.statvfs('/data').f_frsize < (2 << 30):
+        return False
+    conn = http.client.HTTPConnection('127.0.0.1',8711,timeout=1)
+    try:
+        conn.request('GET','/health')
+        r = conn.getresponse()
+        return r.status == 200 and json.loads(r.read())['queue'] == 0
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
+def one(h, key):
+    x = probe.test(h,key,'field',time.time())
+    stats['checked'] += 1
+    if x.get('status') in (401,403,429):
+        stats['blocked'] += 1
+        watch.halt.set()
+        return
+    if not x.get('verified') or not x.get('image'):
+        return
+    kind = x['kind']
+    if kind == 'raw_token_ipfs':
+        meta = probe.rawcid(key)
+    elif kind == 'pb_token_ipfs':
+        import base64
+        meta = 'b' + base64.b32encode(bytes([1,112])+bytes.fromhex(key)).decode().lower().rstrip('=')
+    else:
+        return
+    try:
+        service.f.direct_warm(os.environ['ACCELERATOR_SOCKET'],os.environ['IPFS_API'],
+                              meta,service.f.MAX_META_BYTES,6)
+        stats['meta_warmed'] += 1
+    except (OSError, ValueError, http.client.HTTPException):
+        stats['miss'] += 1
+
+
+def run():
+    watch.log = event
+    h = http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=3)
+    while not watch.halt.is_set():
+        observer = threading.Thread(target=watch.run,args=(300,),daemon=True)
+        observer.start()
+        while observer.is_alive() and not watch.halt.is_set():
+            try:
+                at, keys = pages.get(timeout=1)
+            except queue.Empty:
+                continue
+            # Try a second hash on small pages only while budget and freshness allow.
+            for key in random.sample(keys, min(len(keys), 2 if len(keys)<20 else 1)):
+                if time.monotonic()-at > 5 or not idle() or watch.halt.is_set():
+                    stats['skip'] += 1
+                    break
+                one(h,key)
+                if watch.halt.wait(1):
+                    break
+        print('advertisements',dict(stats),flush=True)
+        watch.halt.wait(5)
+    h.close()
+
+
+if __name__ == '__main__':
+    run()

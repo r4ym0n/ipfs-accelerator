@@ -1,0 +1,93 @@
+"""Bounded public raw-block sampling. No arbitrary redirects, no URL fetching, no bodies logged."""
+import base64,http.client,time,json,sys,random
+from pathlib import Path
+import service
+f=service.f
+def fields(b):
+    pos=0
+    while pos<len(b):
+        tag,pos=f.read_varint(b,pos)
+        if tag&7==0:v,pos=f.read_varint(b,pos)
+        elif tag&7==2:
+            n,pos=f.read_varint(b,pos)
+            if pos+n>len(b):raise ValueError()
+            v=b[pos:pos+n];pos+=n
+        else:raise ValueError()
+        yield tag>>3,v
+def inline(b):
+    data=None
+    for field,value in fields(b):
+        if field==2:return None
+        if field==1:data=value
+    props=dict(fields(data))
+    if props.get(1) not in (0,2):raise ValueError()
+    return props.get(2)
+def classify(b):
+    pb=False
+    if not b.lstrip().startswith(b'{') and not f.looks_like_image(b):
+        try:b=inline(b)
+        except (TypeError,ValueError,IndexError,OverflowError):return 'other',None
+        if not b:return 'not_inline',None
+        pb=True
+    prefix='pb_' if pb else 'raw_'
+    if f.looks_like_image(b):return prefix+'image',None
+    try:o=json.loads(b)
+    except (ValueError,TypeError,RecursionError):return 'other',None
+    if isinstance(o,dict) and all(isinstance(o.get(k),str) and o[k].strip() for k in ('name','symbol','image')):
+        c=service.root(o['image'])
+        return prefix+('token_ipfs' if c else 'token_other'),c or None
+    return 'other',None
+def rawcid(key):
+    mh=bytes.fromhex(key)
+    if len(mh)!=34 or mh[:2]!=b'\x12\x20':raise ValueError()
+    return 'b'+base64.b32encode(b'\x01\x55'+mh).decode().lower().rstrip('=')
+def test(h,key,group,ts):
+    t=time.time()
+    x=dict(mh=key,group=group,t=t,age=round(t-ts,3))
+    try:
+        c=rawcid(key)
+        h.request('GET','/ipfs/'+c+'?format=raw',headers={'Accept':'application/vnd.ipld.raw','User-Agent':'ipfs-accelerator-lab/1','Range':'bytes=0-4095'})
+        r=h.getresponse()
+        x['status']=r.status
+        if r.status not in (200,206):h.close();return x
+        b=r.read(4096); x['read']=len(b)
+        if not r.isclosed():h.close()
+        if f.verify_block(f.decode_cid(c),b):
+            x['verified']=True
+            x['kind'],im=classify(b)
+            if im:x['image']=im
+        else:x['kind']='unverified_prefix_image' if f.looks_like_image(b) else 'unverified'
+    except Exception as e:
+        h.close()
+        x['error']=type(e).__name__
+    finally:x['ms']=round((time.time()-t)*1000,2)
+    return x
+def live(path):
+    rand=random.Random(129)
+    seen=set()
+    start=time.time()
+    with path.open() as src:
+        src.seek(0,2)
+        while len(seen)<80 and time.time()-start<112:
+            pos=src.tell();line=src.readline()
+            if not line.endswith('\n'):src.seek(pos);time.sleep(.1);continue
+            r=json.loads(line)
+            if r['kind']=='end':break
+            if r['kind']!='page' or len(r['mh'])<80 or time.time()-r['t']>4:continue
+            order=[(rand.randrange(40),'first40'),(rand.randrange(40,len(r['mh'])),'rest')]
+            rand.shuffle(order)
+            for i,g in order:
+                k=r['mh'][i]
+                if k not in seen and len(seen)<80:
+                    seen.add(k)
+                    yield k,g,r['t']
+def run(seq):
+    h=http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=3)
+    try:
+        for key,g,ts in seq:
+            r=test(h,key,g,ts)
+            print(json.dumps(r),flush=True)
+            if r.get('status') in (401,403,429):break
+            time.sleep(.45)
+    finally:h.close()
+if __name__=='__main__':run(live(Path('ads.jsonl')))

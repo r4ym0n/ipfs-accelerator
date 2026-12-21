@@ -1,0 +1,100 @@
+package engine
+
+import (
+	"context"
+	dag "github.com/ipfs/boxo/ipld/merkledag"
+	"github.com/ipfs/boxo/ipld/unixfs"
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestRPCBoundaries(t *testing.T) {
+	for _, addr := range []string{"http://example.com:5001", "http://0.0.0.0:5001", "unix://relative", "http://127.0.0.1:5001/other"} {
+		if _, err := Handler(nil, addr); err == nil {
+			t.Errorf("unexpected target %s", addr)
+		}
+	}
+	h, err := Handler(nil, "unix:///test/node.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"api":"unix:///other.sock","limit":1,"cid":"wrong"}`, `{"api":"unix:///test/node.sock","limit":1,"cid":"wrong"}`, strings.Repeat("a", 3000)} {
+		r := httptest.NewRequest("POST", "/v1/warm", strings.NewReader(body))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != 400 {
+			t.Fatal(w.Code)
+		}
+	}
+}
+
+func TestFlights(t *testing.T) {
+	p := flights{active: map[cid.Cid]*flight{}}
+	release := make(chan struct{})
+	defer close(release)
+	run := func(f *flight) { <-release }
+	key := func(i byte) cid.Cid { return dag.NewRawNode([]byte{i}).Cid() }
+	f, state := p.start(key(0), false, false, run)
+	if state != "start" {
+		t.Fatal(state)
+	}
+	for i := 1; i < 4; i++ {
+		p.start(key(byte(i)), false, false, run)
+	}
+	if _, s := p.start(key(4), false, false, run); s != "busy" {
+		t.Fatal(s)
+	}
+	for i := 4; i < 6; i++ {
+		if _, s := p.start(key(byte(i)), true, false, run); s != "start" {
+			t.Fatal(s)
+		}
+	}
+	if _, s := p.start(key(6), true, false, run); s != "busy" {
+		t.Fatal(s)
+	}
+	if _, s := p.start(key(6), true, true, run); s != "local_root" {
+		t.Fatal(s)
+	}
+	for range 32 {
+		if same, s := p.start(key(0), true, true, run); s != "join_warm" || same != f {
+			t.Fatal(s)
+		}
+		if _, s := p.start(key(5), true, false, run); s != "join_demand" {
+			t.Fatal(s)
+		}
+	}
+}
+func TestFlightEviction(t *testing.T) {
+	p := flights{active: map[cid.Cid]*flight{}}
+	c := dag.NewRawNode([]byte("one")).Cid()
+	for range 2 {
+		f, s := p.start(c, true, false, func(f *flight) { f.err = context.DeadlineExceeded })
+		if s != "start" {
+			t.Fatal(s)
+		}
+		<-f.done
+		if f.err != context.DeadlineExceeded {
+			t.Fatal(f.err)
+		}
+	}
+}
+
+func TestLogoRoot(t *testing.T) {
+	ref := dag.NewRawNode([]byte("img")).Cid()
+	for _, prefix := range []string{"ipfs://", "https://example.org/ipfs/"} {
+		body := []byte(`{"image":"` + prefix + ref.String() + `"}`)
+		for _, b := range []blocks.Block{dag.NewRawNode(body), dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))} {
+			if !logoRoot(b).Equals(ref) {
+				t.Fatal("missing image")
+			}
+		}
+	}
+	for _, bad := range []string{"ipfs://" + ref.String() + "/other", "file:///tmp", "https://example.org/logo.png"} {
+		if logoRoot(dag.NewRawNode([]byte(`{"image":"` + bad + `"}`))).Defined() {
+			t.Fatal(bad)
+		}
+	}
+}

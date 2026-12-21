@@ -1,0 +1,160 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	blocks "github.com/ipfs/go-block-format"
+	"net"
+	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/ipfs/go-cid"
+)
+
+func Handler(n *Network, api string) (http.Handler, error) {
+	tr := &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
+	base := strings.TrimSuffix(api, "/")
+	if path, yes := strings.CutPrefix(base, "unix://"); yes && filepath.IsAbs(path) {
+		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", path)
+		}
+		base = "http://localhost"
+	} else {
+		u, e := url.Parse(base)
+		if e != nil || u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback() || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, errors.New("Kubo must be a private unix socket or HTTP loopback IP:port")
+		}
+	}
+	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	pool := &flights{active: make(map[cid.Cid]*flight)}
+	var download func(cid.Cid, int, bool) func(*flight)
+	download = func(c cid.Cid, limit int, metadata bool) func(*flight) {
+		return func(f *flight) {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			bs, peer, e := n.Fetch(ctx, c, limit, func(b blocks.Block) error {
+				if metadata && c.Equals(b.Cid()) {
+					if image := logoRoot(b); image.Defined() {
+						pool.launch(image, "early", false, download(image, maxBytes, false))
+					}
+				}
+				t := time.Now()
+				if e := put(ctx, cl, base, b); e != nil {
+					return e
+				}
+				f.writing += time.Since(t)
+				f.bytes.Add(int64(len(b.RawData())))
+				return nil
+			})
+			f.err = e
+			f.count = len(bs)
+			f.peer = peer
+			f.elapsed = time.Since(f.started)
+		}
+	}
+	mux := http.NewServeMux()
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			CID, API      string
+			Limit         int
+			Hot, Metadata bool
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048)).Decode(&req) != nil || req.API != api || req.Limit < 1 || len(req.CID) > 128 {
+			http.Error(w, "invalid request", 400)
+			return
+		}
+		c, err := cid.Decode(req.CID)
+		if err != nil || !supported(c) {
+			http.Error(w, "CID", 400)
+			return
+		}
+		demand := r.URL.Path == "/v1/demand"
+		limit := min(req.Limit, maxBytes)
+		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata))
+		w.Header().Set("Content-Type", "application/json")
+		if demand {
+			m := map[string]any{"state": state}
+			if f != nil {
+				m["age_ms"] = time.Since(f.started).Milliseconds()
+				m["written"] = f.bytes.Load()
+			}
+			json.NewEncoder(w).Encode(m)
+			return
+		}
+		if f == nil {
+			http.Error(w, state, 503)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-f.done:
+		}
+		if f.err != nil || f.bytes.Load() > int64(limit) {
+			http.Error(w, "direct miss", 502)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": (f.elapsed - f.writing).Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state})
+	}
+	mux.HandleFunc("POST /v1/warm", handler)
+	mux.HandleFunc("POST /v1/demand", handler)
+	return mux, nil
+}
+
+func supported(c cid.Cid) bool {
+	p := c.Prefix()
+	return p.MhType == 0x12 && p.MhLength == 32 && (c.Type() == cid.Raw || c.Type() == cid.DagProtobuf)
+}
+
+type flights struct {
+	sync.Mutex
+	active map[cid.Cid]*flight
+}
+type flight struct {
+	done             chan struct{}
+	started          time.Time
+	bytes            atomic.Int64
+	count            int
+	err              error
+	peer, origin     string
+	elapsed, writing time.Duration
+}
+
+// A disconnected caller must not cancel work that another reader needs.
+func (p *flights) start(c cid.Cid, demand, hot bool, run func(*flight)) (*flight, string) {
+	origin := "warm"
+	if demand {
+		origin = "demand"
+	}
+	return p.launch(c, origin, hot, run)
+}
+func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) (*flight, string) {
+	demand := origin == "demand"
+	p.Lock()
+	defer p.Unlock()
+	if f := p.active[c]; f != nil {
+		return f, "join_" + f.origin
+	}
+	if demand && hot {
+		return nil, "local_root"
+	}
+	if len(p.active) >= 6 || (!demand && len(p.active) >= 4) {
+		return nil, "busy"
+	}
+	f := &flight{done: make(chan struct{}), started: time.Now(), origin: origin}
+	p.active[c] = f
+	go func() {
+		run(f)
+		p.Lock()
+		delete(p.active, c)
+		close(f.done)
+		p.Unlock()
+	}()
+	return f, "start"
+}

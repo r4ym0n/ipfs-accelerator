@@ -1,0 +1,246 @@
+// Package engine competes direct Bitswap peers for each requested block.
+// The transport accepts replies on inbound streams, as in the original probe.
+package engine
+
+import (
+	"context"
+	"encoding/pem"
+	"errors"
+	"os/exec"
+	"sync"
+	"time"
+
+	msg "github.com/ipfs/boxo/bitswap/message"
+	"github.com/ipfs/boxo/bitswap/message/pb"
+	dag "github.com/ipfs/boxo/ipld/merkledag"
+	unixfs "github.com/ipfs/boxo/ipld/unixfs"
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
+	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+const protocolID = "/ipfs/bitswap/1.2.0"
+
+type source struct {
+	addr    peer.AddrInfo
+	mu      sync.Mutex
+	waiting map[cid.Cid]map[chan blocks.Block]bool
+}
+type Network struct {
+	h       host.Host
+	sources map[peer.ID]*source
+}
+
+func Open(addresses []string) (*Network, error) {
+	// One ephemeral identity for this process. Never persist it.
+	raw, err := exec.Command("openssl", "genrsa", "-traditional", "2048").Output()
+	if err != nil {
+		return nil, err
+	}
+	p, _ := pem.Decode(raw)
+	if p == nil {
+		return nil, errors.New("identity unavailable")
+	}
+	key, err := crypto.UnmarshalRsaPrivateKey(p.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	n := &Network{sources: map[peer.ID]*source{}}
+	for _, address := range addresses {
+		a, err := peer.AddrInfoFromString(address)
+		if err != nil {
+			return nil, err
+		}
+		n.sources[a.ID] = &source{addr: *a, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
+	}
+	if len(n.sources) == 0 {
+		return nil, errors.New("no peers")
+	}
+	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay())
+	if err != nil {
+		return nil, err
+	}
+	n.h.SetStreamHandler(protocolID, n.receive)
+	return n, nil
+}
+func (n *Network) Close() error { return n.h.Close() }
+func (n *Network) receive(s network.Stream) {
+	defer s.Close()
+	src := n.sources[s.Conn().RemotePeer()]
+	if src == nil {
+		return
+	}
+	for {
+		s.SetReadDeadline(time.Now().Add(2 * time.Minute))
+		m, _, err := msg.FromNet(s)
+		if err != nil {
+			return
+		}
+		for _, b := range m.Blocks() {
+			src.deliver(b.Cid(), b)
+		}
+		for _, c := range m.DontHaves() {
+			src.deliver(c, nil)
+		}
+	}
+}
+func (s *source) deliver(c cid.Cid, b blocks.Block) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.waiting[c] {
+		select {
+		case ch <- b:
+		default:
+		}
+	}
+}
+func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+	ch := make(chan blocks.Block, 1)
+	s.mu.Lock()
+	if s.waiting[c] == nil {
+		s.waiting[c] = make(map[chan blocks.Block]bool)
+	}
+	s.waiting[c][ch] = true
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		delete(s.waiting[c], ch)
+		if len(s.waiting[c]) == 0 {
+			delete(s.waiting, c)
+		}
+	}()
+	if n.h.Connect(ctx, s.addr) != nil {
+		return nil
+	}
+	st, e := n.h.NewStream(ctx, s.addr.ID, protocolID)
+	if e != nil {
+		return nil
+	}
+	defer st.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		st.SetWriteDeadline(deadline)
+	}
+	m := msg.New(false)
+	m.AddEntry(c, 1, pb.Message_Wantlist_Block, true)
+	if m.ToNetV1(st) != nil {
+		return nil
+	}
+	st.CloseWrite()
+	select {
+	case <-ctx.Done():
+		return nil
+	case b := <-ch:
+		return b
+	}
+}
+
+type result struct {
+	block blocks.Block
+	id    peer.ID
+}
+
+func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
+	p := c.Prefix()
+	if p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
+		return result{}, errors.New("unsupported CID")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	answers := make(chan result, len(n.sources))
+	for id, s := range n.sources {
+		go func() { answers <- result{n.ask(ctx, s, c), id} }()
+	}
+	for range n.sources {
+		select {
+		case <-ctx.Done():
+			return result{}, ctx.Err()
+		case r := <-answers:
+			if r.block == nil || len(r.block.RawData()) > maxBytes {
+				continue
+			}
+			got, e := p.Sum(r.block.RawData())
+			if e == nil && got.Equals(c) {
+				return r, nil
+			}
+		}
+	}
+	return result{}, errors.New("no direct peer supplied verified block")
+}
+
+// Fetch visits only UnixFS files. Process one bounded wave of siblings at a time.
+func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	todo := []cid.Cid{root}
+	seen := map[cid.Cid]bool{root: true}
+	found := make(map[cid.Cid]blocks.Block)
+	total := 0
+	var winner string
+	for depth := 0; len(todo) > 0; depth++ {
+		if depth > 8 {
+			return nil, "", errors.New("depth")
+		}
+		var next []cid.Cid
+		for start := 0; start < len(todo); start += 4 {
+			part := todo[start:min(start+4, len(todo))]
+			type response struct {
+				c   cid.Cid
+				r   result
+				err error
+			}
+			ready := make(chan response, len(part))
+			for _, c := range part {
+				go func() { r, e := n.block(ctx, c); ready <- response{c, r, e} }()
+			}
+			for range part {
+				x := <-ready
+				if x.err != nil {
+					return nil, "", x.err
+				}
+				c, b := x.c, x.r.block
+				if c.Equals(root) {
+					winner = x.r.id.String()
+				}
+				total += len(b.RawData())
+				if total > limit {
+					return nil, "", errors.New("size")
+				}
+				found[c] = b
+				if c.Type() == cid.DagProtobuf {
+					nd, e := dag.DecodeProtobuf(b.RawData())
+					if e != nil {
+						return nil, "", e
+					}
+					f, e := unixfs.FSNodeFromBytes(nd.Data())
+					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
+						return nil, "", errors.New("unsupported file")
+					}
+					if len(nd.Links()) > 64 {
+						return nil, "", errors.New("too many links")
+					}
+					for _, l := range nd.Links() {
+						if !supported(l.Cid) || depth == 8 {
+							return nil, "", errors.New("unsupported child")
+						}
+						if !seen[l.Cid] {
+							seen[l.Cid] = true
+							next = append(next, l.Cid)
+						}
+					}
+					if len(seen) > 64 {
+						return nil, "", errors.New("too many blocks")
+					}
+				}
+				if e := publish(b); e != nil {
+					return nil, "", e
+				}
+			}
+		}
+		todo = next
+	}
+	ordered, err := validate(root, found)
+	return ordered, winner, err
+}
