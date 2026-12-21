@@ -1,0 +1,35 @@
+type probeKey struct{}
+var sample93=[]string{
+"Qmd4Dmac6NnZdAWkCp3VUnHuQsrWKHppLCoZ9NedaijjA3",
+"QmQyU5dcgm8QYpgxY2jvVdwoqBaEjhfLjDUqSftP2f6Dty",
+"bafkreiawsjnnmtpqeclywomccuatdia6w57csfkqa55oo5cmqu4qtcflqy",
+"QmcE6GZJcsUHJeox5qheWhDQ7vS441p9YNn2TyHto1CX9d",
+"QmbUhjxhj46TE73eXDvCswTfPrPDbQrtevXaauRg6LTZLh",
+}
+func (p *route92) monitor(ctx context.Context){
+    for round:=0;ctx.Err()==nil;round++{
+        scope,stop:=context.WithTimeout(ctx,3*time.Second)
+        src:=p.n.sources[p.id]
+        us:=int64(0)
+        conn,ip:="",""
+        if p.n.h.Connect(scope,src.addr)==nil{
+            cs:=p.n.h.Network().ConnsToPeer(p.id)
+            if len(cs)==1{
+                conn,ip=cs[0].ID(),cs[0].RemoteMultiaddr().String()
+                if !strings.HasPrefix(p.id.String(),"Qmdv6"){stop();return}
+                c,err:=cid.Decode(sample93[round%len(sample93)])
+                if err!=nil{panic(err)}
+                t:=time.Now()
+                b:=p.n.ask(context.WithValue(scope,probeKey{},true),src,c)
+                if b!=nil && len(b.RawData())<=8192{
+                    got,e:=c.Prefix().Sum(b.RawData())
+                    if e==nil && got.Equals(c){us=time.Since(t).Microseconds()}
+                }
+            }
+        }
+        stop()
+        p.rtt.Store(us)
+        json.NewEncoder(trace85).Encode(map[string]any{"sample":us,"round":round,"slot":p.n.slot,"peer":p.id.String(),"conn":conn,"ip":ip,"at":time.Now().UnixMicro()})
+        select{case <-ctx.Done():return;case <-time.After(20*time.Second):}
+    }
+}

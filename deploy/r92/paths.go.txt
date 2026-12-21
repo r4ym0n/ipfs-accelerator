@@ -1,0 +1,60 @@
+type route92 struct{
+    n *Network
+    id peer.ID
+    rtt atomic.Int64
+}
+func (p *route92) monitor(ctx context.Context){
+    for ctx.Err()==nil{
+        scope,stop:=context.WithTimeout(ctx,4*time.Second)
+        addr:=p.n.sources[p.id].addr
+        us:=int64(0)
+        cid,ip:="",""
+        if p.n.h.Connect(scope,addr)==nil{
+            conns:=p.n.h.Network().ConnsToPeer(p.id)
+            if len(conns)==1{
+                cid,ip=conns[0].ID(),conns[0].RemoteMultiaddr().String()
+                ch:=ping.Ping(scope,p.n.h,p.id)
+                select{
+                case v,ok:=<-ch: if ok && v.Error==nil {us=v.RTT.Microseconds()}
+                case <-scope.Done():
+                }
+            }
+        }
+        stop()
+        p.rtt.Store(us)
+        json.NewEncoder(trace85).Encode(map[string]any{"ping":us,"slot":p.n.slot,"peer":p.id.String(),"conn":cid,"ip":ip,"at":time.Now().UnixMicro()})
+        select{case <-ctx.Done():return;case <-time.After(15*time.Second):}
+    }
+}
+func (n *Network) prepare92(addrs []string) error{
+    ctx,cancel:=context.WithCancel(context.Background())
+    n.shutdown=cancel
+    for _,a:=range addrs{
+        pi,e:=peer.AddrInfoFromString(a);if e!=nil{return e}
+        k:=1
+        if _,e:=os.Stat("pool"); e==nil && strings.Contains(a,"bitswap-v3.pinata.cloud"){k=3}
+        for i:=0;i<k;i++{
+            child:=n
+            if i!=0{
+                child,e=Open([]string{a});if e!=nil{return e}
+                child.slot=i
+            }
+            p:=&route92{n:child,id:pi.ID}
+            n.routes=append(n.routes,p)
+        }
+    }
+    for _,p:=range n.routes{go p.monitor(ctx)}
+    return nil
+}
+func (n *Network) select92(id peer.ID)*Network{
+    chosen:=n
+    var best int64
+    for _,p:=range n.routes{
+        if p.id!=id {continue}
+        v:=p.rtt.Load()
+        if v>0 && (best==0 || v<best) && p.n.h.Network().Connectedness(id)==network.Connected{
+            chosen,best=p.n,v
+        }
+    }
+    return chosen
+}

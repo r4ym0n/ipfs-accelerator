@@ -1,0 +1,73 @@
+"""Observe the one fixed public Pinata publisher. Do not fetch advertised user files."""
+import time,json,base64,re,sys,http.client,threading,concurrent.futures as cf
+import service
+host='production-epr-ipfs-ads.s3.us-east-1.amazonaws.com'
+peer='Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
+local=threading.local()
+halt=threading.Event()
+lock=threading.Lock()
+def log(kind,**row):
+    with lock:print(json.dumps(dict(kind=kind,t=time.time(),**row)),flush=True)
+def get(key):
+    if halt.is_set():raise RuntimeError('halt')
+    if key!='head' and not re.fullmatch('baguqeera[a-z2-7]{52}',key):raise ValueError('link')
+    if not hasattr(local,'c'):local.c=http.client.HTTPSConnection(host,timeout=4)
+    h=local.c
+    try:
+        h.request('GET','/'+key,headers={'User-Agent':'ipfs-accelerator-lab/1'})
+        r=h.getresponse()
+        if r.status in (401,403,429):halt.set()
+        if r.status!=200:raise ValueError(str(r.status))
+        data=r.read(1048577)
+        if len(data)>1048576:raise ValueError('size')
+        if key!='head' and not service.f.verify_block(service.f.decode_cid(key),data):raise ValueError('cid')
+        return json.loads(data),len(data)
+    except Exception:
+        h.close()
+        raise
+def error(e):
+    return str(e) if type(e)==ValueError and str(e) in ('cid','link','size','401','403','404','429') else type(e).__name__
+def entries(ad,key):
+    for page in range(8):
+        try:
+            obj,n=get(key)
+            hashes=[base64.b64decode(x['/']['bytes']+'===') for x in obj['Entries']]
+            nxt=(obj.get('Next') or {}).get('/')
+            log('page',ad=ad,key=key,n=n,page=page,more=bool(nxt),mh=[h.hex() for h in hashes])
+            if not nxt:return
+            key=nxt
+        except Exception as e:
+            log('page_error',ad=ad,reason=error(e))
+            return
+    log('page_cap',ad=ad)
+def run(sec):
+    seen=set()
+    end=time.monotonic()+sec
+    log('start',seconds=sec)
+    with cf.ThreadPoolExecutor(2) as pool:
+        while time.monotonic()<end and not halt.is_set():
+            t=time.monotonic()
+            try:
+                doc,n=get('head')
+                key=doc['head']['/']
+                log('head',key=key,n=n)
+                first=not seen
+                for depth in range(8):
+                    if not key or key in seen:break
+                    a,n=get(key)
+                    if a.get('Provider')!=peer:raise ValueError('provider')
+                    prev=(a.get('PreviousID') or {}).get('/')
+                    remove=a.get('IsRm') is not False
+                    log('ad',key=key,n=n,prev=prev,depth=depth,remove=remove)
+                    seen.add(key)
+                    if not remove:pool.submit(entries,key,a['Entries']['/'])
+                    if first:break
+                    key=prev
+                else:
+                    if key and key not in seen:log('gap',key=key)
+            except Exception as e:
+                log('error',reason=error(e))
+                halt.wait(2)
+            halt.wait(max(0,1.2-(time.monotonic()-t)))
+    log('end',stopped=halt.is_set())
+if __name__=='__main__':run(int(sys.argv[1]))

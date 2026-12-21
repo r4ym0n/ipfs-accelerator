@@ -1,0 +1,43 @@
+package main
+import (
+ "bufio"
+ "context"
+ "encoding/json"
+ "os"
+ "sync"
+ "time"
+ "github.com/ipfs/go-cid"
+ dht "github.com/libp2p/go-libp2p-kad-dht"
+ "github.com/libp2p/go-libp2p/core/host"
+)
+func discover(h host.Host,args []string) {
+ ctx,cancel:=context.WithTimeout(context.Background(),180*time.Second);defer cancel()
+ d,e:=dht.New(ctx,h,dht.Mode(dht.ModeClient),dht.BootstrapPeers(dht.GetDefaultBootstrapPeerAddrInfos()...));if e!=nil{panic(e)}
+ defer d.Close()
+ if e=d.Bootstrap(ctx);e!=nil{panic(e)}
+ time.Sleep(10*time.Second)
+ json.NewEncoder(os.Stdout).Encode(map[string]any{"routing":d.RoutingTable().Size()})
+ var wg sync.WaitGroup
+ sem:=make(chan struct{},5)
+ s:=bufio.NewScanner(os.Stdin)
+ for s.Scan(){
+  var in struct{Root string;At int64}
+  if json.Unmarshal(s.Bytes(),&in)!=nil{continue}
+  c,e:=cid.Decode(in.Root);if e!=nil{continue}
+  for _,delay:=range []int{0,10,30}{
+    wg.Add(1)
+    go func(){
+     defer wg.Done()
+     target:=time.UnixMicro(in.At).Add(time.Duration(delay)*time.Second)
+     select{case <-ctx.Done():return;case <-time.After(time.Until(target)):}
+     sem<-struct{}{};defer func(){<-sem}()
+     start:=time.Now()
+     q,stop:=context.WithTimeout(ctx,3*time.Second);defer stop()
+     found:=map[string]int64{}
+     for p:=range d.FindProvidersAsync(q,c,20){found[p.ID.String()]=time.Now().UnixMicro()}
+     json.NewEncoder(os.Stdout).Encode(map[string]any{"cid":in.Root,"at":in.At,"delay":delay,"start":start.UnixMicro(),"found":found,"timeout":q.Err()!=nil})
+    }()
+  }
+ }
+ wg.Wait()
+}

@@ -78,3 +78,7 @@ node_modules/
 /docs/lab/*.html
 /docs/lab/host211-check/*.html
 /docs/lab/host211-check/metrics.txt
+
+# Release artifacts and packaging output
+dist/
+build/

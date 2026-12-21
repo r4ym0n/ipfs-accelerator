@@ -1,0 +1,59 @@
+services:
+  fetchd:
+    container_name: memecoin-image-fetchd
+    image: memecoin-image-fetchd:0.1.0
+    build: .
+    restart: unless-stopped
+    # Kubo 是外部独立实例；跑在宿主机上时用 host.docker.internal 访问
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - fetchd-data:/data
+    environment:
+      IPFS_API: ${IPFS_API:?set IPFS_API to your Kubo RPC, e.g. http://host.docker.internal:5001}
+      IPFS_GATEWAY: ${IPFS_GATEWAY:?set IPFS_GATEWAY to your Kubo gateway, e.g. http://host.docker.internal:8080}
+      PUBLIC_GATEWAY: ${PUBLIC_GATEWAY:-http://127.0.0.1:8080}
+      STATE_DB: /data/memecoin-image-fetchd.sqlite
+      PORT: "8711"
+      WORKERS: ${WORKERS:-4}
+      QUEUE_SIZE: ${QUEUE_SIZE:-500}
+      RETRY_MAX: ${RETRY_MAX:-2}
+      RETRY_DELAY: ${RETRY_DELAY:-15}
+      RETRY_FAST: ${RETRY_FAST-0.5,1,2,4,8}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      LOG_HEARTBEAT_INTERVAL: ${LOG_HEARTBEAT_INTERVAL:-60}
+      FETCH_TIMEOUT: ${FETCH_TIMEOUT:-20}
+      RACE_TIMEOUT: ${RACE_TIMEOUT:-25}
+      META_TIMEOUT: ${META_TIMEOUT:-5}
+      PIN_WAIT: ${PIN_WAIT:-45}
+      PIN_RESCUE_WAIT: ${PIN_RESCUE_WAIT:-3}
+      IPFS_FALLBACK_GATEWAYS: ${IPFS_FALLBACK_GATEWAYS-https://ipfs.filebase.io,https://gateway.pinata.cloud}
+
+      ENABLE_BSC: ${ENABLE_BSC:-1}
+      ENABLE_SOLANA: ${ENABLE_SOLANA:-1}
+      ENABLE_ROBINHOOD: ${ENABLE_ROBINHOOD:-1}
+      ENABLE_FOURMEME: ${ENABLE_FOURMEME:-0}
+
+      SHRINE_BNB_WS: ${SHRINE_BNB_WS-wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP}
+      BSC_RPC: ${BSC_RPC:-https://bsc-rpc.publicnode.com}
+      BSC_WSS: ${BSC_WSS:-}
+      BSC_LOOKBACK: ${BSC_LOOKBACK:-1200}
+      FOURMEME_API_BASE: ${FOURMEME_API_BASE:-https://four.meme/meme-api/v1}
+      FOURMEME_INTERVAL: ${FOURMEME_INTERVAL:-15}
+
+      PUMPPORTAL_WS: ${PUMPPORTAL_WS:-}
+      SOLANA_CHORD_POLL: ${SOLANA_CHORD_POLL:-1}
+      SOLANA_INTERVAL: ${SOLANA_INTERVAL:-10}
+      ROBINHOOD_INTERVAL: ${ROBINHOOD_INTERVAL:-60}
+      ROBINHOOD_TAGS: ${ROBINHOOD_TAGS-meme}
+      CHORD_BASE_URL: ${CHORD_BASE_URL:-https://api.getchord.xyz}
+    ports:
+      - "127.0.0.1:8711:8711"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8711/health', timeout=5).read()"]
+      interval: 60s
+      timeout: 8s
+      retries: 3
+
+volumes:
+  fetchd-data:

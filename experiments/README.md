@@ -1,0 +1,144 @@
+# 实验入口
+
+命令从项目根运行。普通脚本使用 .venv/bin/python，驱动浏览器的子进程使用 .browser-env/bin/python。最新实验结果和限制见 [研究总报告](../docs/REPORT.md)。此目录保留原路径以兼容脚本间的导入和历史命令。
+
+| 研究问题 | 采集或验证脚本 | 复算脚本 |
+|---|---|---|
+| 用户按链上事件首访 | ws_user.py、pump_chain.py | ws_metrics.py、p0_metrics.py |
+| 在途复用与二次访问 | overlap.py | overlap_metrics.py |
+| 来源领先与 HTTPS 合并 | source_probe.py、http_overlap.py | source_metrics.py、http_metrics.py |
+| WS 提前调度 | ws_user.py、hint_loop.py | hint_metrics.py |
+| 图片根直接发现 | logo_sources.py、logo_page.py | logo_metrics.py |
+| 公开页面消息 | nats_page.py、nats_match.py | stream_metrics.py |
+| 多平台同窗对照 | platform_round.py、bsc_round.py、public_pages.py | page_metrics.py |
+| 列表数据核验 | check_list.py | list_metrics.py |
+| Raydium 成对取图 | ray_live.py | ray_metrics.py |
+
+## 只读复算示例
+
+以下命令只读取已有数据，不启动新节点或订阅。
+
+```sh
+.venv/bin/python experiments/overlap_metrics.py runs/overlap-4_y3hicj/events.jsonl
+.venv/bin/python experiments/ray_metrics.py runs/ray-live-gjourm_u/events.jsonl
+```
+
+[原 Linux 单机说明](README-linux.md) 对应早期独立发布目录。当前项目的构建流程以 [根 README](../README.md) 为准。
+
+### GMGN 公开市场观察
+
+在测试 VM 并行运行 `.browser-env/bin/python experiments/gmgn_observe.py` 与 `.venv/bin/python experiments/logo_sources.py 51`。前者在独立临时 Firefox 中打开 Solana 首页并选择 Trenches，只汇总公开页面可见的行情和图片。后者建立独立的事件和 Kubo 基准。用 `python3 experiments/gmgn_compare.py <浏览器结果目录> <链上结果目录>` 复算。当前版本对应 R25，早期轮次有不同的观测时长和字段。DOM 表示页面上有布局的代币链接，不能据此断言来自 New 列。仅匹配 pump 后缀样本，缺少同对象字段的结果不用于确定图片归属。
+
+### New 列直接观察
+
+R26 使用 .browser-env/bin/python experiments/market_view.py 测量公开页面布局和状态。R27、R28 并行运行 .browser-env/bin/python experiments/new_column.py 与 .venv/bin/python experiments/logo_sources.py 78，按各自打印的目录运行 python3 experiments/column_compare.py <列观察目录> <链上目录>。时差输出依次为分母、负值个数、P50、P95，单位毫秒。exact 基于完整地址摘要，short 仅供检查。R27 没有细分来源和图片响应摘要，相关字段仅 R28 有效。页面布局与 R26 不一致时须重新核对采样位置。
+
+### PumpDev 单源受控实验与 GMGN 行更新观察
+
+R29、R31 用 LAB_P0=1 LAB_HINT=1 .venv/bin/python experiments/ws_user.py 95 --pumpdev-only --demand-control。加 --swap 反向启动。--demand-control 保留同版按需加速器，跳过 base 的预热队列。仅限隔离实验，两个新增参数默认关闭。不要并行开启多份实时订阅。结束后运行 python3 experiments/pump_ab.py <实验目录>，再运行 python3 experiments/ws_metrics.py <实验目录>/events.jsonl 检查完整性。
+
+R32 在 R31 启动 12 秒后运行 .browser-env/bin/python experiments/new_column.py --render。python3 experiments/render_metrics.py <列观察目录> <实验目录> 用相同链上窗口复算。仅计一次请求、一个链接地址摘要、可取得响应体的图片路径，排除窗口外事件。ready 为完整地址与图片响应体同时可用的最早观测时刻，负值表示浏览器更早。
+
+R34 运行 .venv/bin/python experiments/nats_match.py，复算 python3 experiments/nats_compare.py <stream-match 目录> runs/logo-keep-y15qlokn。仅观察页面默认订阅。
+
+### 已知图片根的并发取图实验 R43–R50
+
+R43 由 explore_live.py 在默认公开页面记录增量候选，只在单一地址和单一根时输出候选。访问受限立即结束。历史候选数据在 runs/projected-r44/public.jsonl，脱敏后没有 HAR 原帧、请求参数或会话。丢弃了重复记录，不能当作请求频率统计。
+
+- .venv/bin/python experiments/image_ab.py 用 49 个历史样本实际读取，--reverse 交换两个节点的启动顺序和逐对角色。仅适合隔离测试环境。
+- .venv/bin/python experiments/ray_demand.py 在 VM 用当前页面真实图片请求触发双根读取，--queue 让最多 3 对同时读取，--reverse 反向分组。全程计入排队时延。启动后等待程序自动关闭临时节点。
+- python3 experiments/image_metrics.py runs/某轮目录 统计单轮。行 1 为顺序，行 2 为分配并行策略的全部请求，包含未取得预热名额的请求。
+- python3 experiments/verify_image_runs.py runs/第一轮目录 runs/第二轮目录 核验 T0、请求配对和完整性。配对时差为并行减顺序。只在两个用户均成功时比较摘要和时差，所有用户保留在时限分母。
+
+## R51–R60 隔离研究
+
+在 VM 项目根目录操作。下面实验依赖原始运行目录，复算前先核对 runs/logs/r编号.log 首行路径。重新采集使用独立日志，保留原始路径以复核当轮结果。
+
+- trace51/build.sh 构建附加计时二进制。profile51.py 回放，research_metrics.py 汇总分段和供块节点。
+- cohort52.py 采集独立 processed 创建事件。cohort_metrics.py 统计累计 mint、完整读图和重复图片。
+- http55.py 比较连接复用。before56.py 和 nats_page.py 的 --match-mint 需要与 cohort52.py 同窗。add56.py 验证本地重新 add。signal_metrics.py 复算。
+- reserve58.py 回放并发压力。final60.py 运行前确保 R52 采集仍在写入，检查 T0 覆盖。pair_metrics.py 以对照在前、实验在后输出，差值为实验减对照，单位毫秒。
+- region59.py 的 prepare 仅生成一次固定清单。按 R59 文档运行，跨地域复测保留两份独立结果。
+
+diagnose60.py 复算 R60 覆盖、阶段差、在途年龄与双根首次子集。需完整的 R52 与 R60 事件文件。
+
+## 图片直取
+
+- R61 的 greeting61.py 只读匿名 WebSocket 问候，sources61.py 使用 .browser-env，公开浏览器观察与 logo_sources.py 120 同窗。bindings61.py 在本轮完成后增加忽略查询和片段内嵌路径的限制。direct61.py 运行 67 组历史实读，模拟图片根可用时间。复算 python3 experiments/direct_metrics.py runs/direct61-htdbsaw_。
+- index61.py 在新一轮独立订阅前固定 R52 映射，只对命中者分流取图。direct_metrics.py 接收完整运行目录，输出对照、直接、配对差及冲突。两项实验都只在隔离环境运行。
+
+R63 的 race63.py live / replay 分别做实时与历史提示对照，pipe63.py 核验独立进程重启，metrics63.py 按运行目录复算。运行条件与路径见 docs/rounds/R63.md。
+
+## R64–R65 与研究树
+
+R64 用 .venv/bin/python experiments/relay64.py 启动独立提示观测，python3 experiments/metrics64.py 复算。R65 依赖 R51 计时构建，再用 sh experiments/window65/build.sh 构建独立窗口实验版，.venv/bin/python experiments/window65/run.py 交换角色复测，python3 experiments/window65/metrics.py 汇总。原始数据目录与运行日志见两轮报告。
+
+维护 experiments/research_tree.py 中的分支和证据后，执行 python3 experiments/research_tree.py 生成 docs/RESEARCH_TREE.md 与 docs/research-tree.html，执行 .browser-env/bin/python experiments/check_tree.py 检查交互与链接。
+
+## R66–R68 旁路与同窗压力对照
+
+- R66 使用 .venv/bin/python experiments/relay66.py，复算 python3 experiments/metrics66.py。发现与用户节点独立，两组的初始索引均源自 R52。
+- R67、R68 共享一次三组试验，不重复计样本。先构建 R51、R65，再执行 sh experiments/mixed68/build.sh 生成实验版。用 .venv/bin/python experiments/mixed68/run.py 运行两轮，首行和第二行分别为两轮目录。原始日志 runs/logs/r67-68.log。复算 python3 experiments/mixed68/metrics.py 和 python3 experiments/mixed68/audit.py。仅在两轮均结束后汇总，切勿覆盖原始日志。实验程序需要历史清单与原始数据。
+
+## R59 双出口复现
+
+VM 项目根与香港独立目录各自需要 bin/checknode、bin/acceleratord、runs、Python 3.10 以上、OpenSSL 3 和同一个公开样本清单。香港目录下的 input.json 对应 docs/results/r59-input.json。两侧确认二进制与清单 SHA-256、系统时钟。使用同一个未来 Unix 秒 T，在各自目录运行 python3 experiments/portable59.py T，若脚本放在目录根则用 python3 portable59.py T。每 12 秒一组，首轮后自动退出。节点只绑定回环和私有 Unix socket。结果合并时只需取回 events.jsonl，运行 python3 experiments/paired59_metrics.py VM结果目录 香港结果目录 配对.csv。历史单端预检使用的是 region59.py，不能混入同步结果。
+
+R69 使用 sh experiments/admission69/build.sh 生成实验二进制，.venv/bin/python experiments/admission69/run.py 做混合回放，python3 experiments/admission69/metrics.py 汇总。R70 完整预热服务和同机对照见 deploy/r70/README.md，用户基准依赖独立 processed 订阅。
+
+R75 见 [无浏览器客户端与公开源](../docs/rounds/R75.md)，入口 direct75.py、public75.py 与 mode75.py。
+
+- [R76](../docs/rounds/R76.md) 使用 deploy/r76/paired.py 和 stats.py 对比受控提前量下的 metadata 竞速。
+- [R77](../docs/rounds/R77.md) 使用 stream77.py、board77.py、match77.py 验证公开新币流。
+- [R78](../docs/rounds/R78.md) 使用 assist78.py、reader78.py 对照真实首访，stats78.py 统计，view78.py 和 check78.py 生成并验证离线报告。
+
+- [R79](../docs/rounds/R79.md) 真实提前量和按需对照见 deploy/r79。
+- [R80](../docs/rounds/R80.md) 用 timing80.py 在原件所在地计算公开交易消息与图片流时间差。
+
+- [R81](../docs/rounds/R81.md) 用 har81.py 离线解析用户 HAR，live81.py 和 stats81.py 做前瞻绑定验证。
+
+- [R82](../docs/rounds/R82.md) deploy/r82/combo.py 做三组前瞻验证，stats.py、combined.py、view.py 与 check.py 负责统计及可视化。
+- [R83](../docs/rounds/R83.md) early83.py 在本地复查更早图根。[R84](../docs/rounds/R84.md) deploy/r82/retry84.py 定向复核香港超时样本。
+- [R85](../docs/rounds/R85.md) 和 [R86](../docs/rounds/R86.md) 使用 deploy/r85/build.sh 单独编译实验旁路，trial.py 的 ab 与 join 分别测短间隔重试和在途复用。stats.py 与 detail.py 读取每个窗口目录。
+- [R87](../docs/rounds/R87.md) deploy/r87/build.sh 与 run.py 负责独立编译和进度触发。[R88](../docs/rounds/R88.md) cross.py 生成互换实验，stats.py 和 audit.py 核对用户结果与块时序。[R89](../docs/rounds/R89.md)、[R90](../docs/rounds/R90.md) 用 network.py 复算两个对端的实际回复和阶段耗时。[R91](../docs/rounds/R91.md) 为 live 实时窗口。
+
+- [R92](../docs/rounds/R92.md) deploy/r92/build.sh 建独立连接，stats.py 做连接关联。[R93](../docs/rounds/R93.md) deploy/r93/build.sh 增加小块探测。[R94](../docs/rounds/R94.md) 与 [R95](../docs/rounds/R95.md) 用 run3.py 和 summary.py 比较三路。
+- [R96](../docs/rounds/R96.md) deploy/r96/race.py 实现分阶段请求，loop.py 记录连续窗口，summary.py 与 audit.py 区分完整度、启动邻居及探测重叠。
+- [R97](../docs/rounds/R97.md) deploy/r97/run.py、third.sh、stats.py、late.py 负责 Filebase 实时对照和晚到匹配。[R98](../docs/rounds/R98.md) discover.py 与 index_stats.py 反查 IPNI。[R99](../docs/rounds/R99.md) transport.py 与 transport_stats.py 对照三种传输。
+
+- [R100](../docs/rounds/R100.md) deploy/r100/bounded.py、build.sh、discover.py、watch.py 实现 DHT 采集。[R101](../docs/rounds/R101.md) profile.py 与 [R102](../docs/rounds/R102.md) pinpath.py 复算历史数据。[R103](../docs/rounds/R103.md) shortlist.py、verify.py、stats.py 验证留出根。[R104](../docs/rounds/R104.md) select_peer.py 生成实验入口。[R105](../docs/rounds/R105.md) deploy/r105/compare.py、inspect_win.py 核对第三路。
+
+- [R106](../docs/rounds/R106.md) deploy/r106/quic.sh、compare.py、pairs.py 核对两种传输。[R107](../docs/rounds/R107.md) deploy/r107/build.sh 生成独立 HTTP 竞速版本，test.sh 验证 CID 校验和限流。[R108](../docs/rounds/R108.md) deploy/r108/build.py 和 build.sh 并行观测 DHT。[R109](../docs/rounds/R109.md) deploy/r109/build.py、cost.py、view.py、check.py 与 repeat.py 管理实时对照和复测。
+
+- [R110](../docs/rounds/R110.md) deploy/r110/check.py、complete.py 单 CID 诊断。[R111](../docs/rounds/R111.md) deploy/r111/goal.py、export.py、test_goal.py 核对完整加载。[R112](../docs/rounds/R112.md) deploy/r112/build.py、gaps.py 区分 URI 覆盖与两阶段等待。
+
+- [R113](../docs/rounds/R113.md) deploy/r113/classify.py 分类。[R114](../docs/rounds/R114.md) deploy/r114/accept.py 将失败计入分位数，httpsleg.py 复用 HTTPS 连接。
+
+- [R115](../docs/rounds/R115.md) deploy/r115/report.py、tail.py 和 test_report.py 导出并验证全量分位数、首次图片与失败分类。
+
+- [R116](../docs/rounds/R116.md) deploy/r116/stages.py 计算两阶段预算。[R117](../docs/rounds/R117.md) deploy/r117/launch.sh 启动一次独立预热服务。[R118](../docs/rounds/R118.md) deploy/r118/push.py、measure.py、report.py 分析相同取块程序下的预取。
+
+- [R119](../docs/rounds/R119.md) deploy/r119/slotwatch.py、analyze.py、report.py 核对时间与全量结果。[R120](../docs/rounds/R120.md) deploy/r120/path.py 复算赢家分组。[R121](../docs/rounds/R121.md) deploy/r121/build.py、paired.py、test_tls.py 核验 TLS 提前建连。
+
+- [R122](../docs/rounds/R122.md) deploy/r122/pair.py 和 stats.py 核对根块握手耗时。[R123](../docs/rounds/R123.md) deploy/r123/lookup.py 核对公开 mint 接口。
+
+- [R124](../docs/rounds/R124.md) deploy/r124/watch.py 与 stats.py 追踪广告。[R125](../docs/rounds/R125.md) deploy/r125/join.py 关联同窗事件。[R126](../docs/rounds/R126.md) deploy/r126/publish.py、lag.py、report.py 比对发布端时间并生成报告。
+
+- [R127](../docs/rounds/R127.md) deploy/r127/position.py 回放位置过滤。[R128](../docs/rounds/R128.md) deploy/r128/build.py 独立验证。[R129](../docs/rounds/R129.md) deploy/r129/probe.py、small.py 受限抽样。[R130](../docs/rounds/R130.md) deploy/r130/known.py 正样本核验。[R131](../docs/rounds/R131.md) deploy/r131/live.py、outcome.py、report.py、check.py 独立预取、关联与离线报表。
+
+- [R132](../docs/rounds/R132.md) deploy/r132/follow.py 与 check.py 核对窗口后到达的 PumpDev 提示、真实原图和链上创建事件。
+
+- [R133](../docs/rounds/R133.md) [分时运行](../deploy/r133/README.md)，deploy/r133/loop.py 和 summarize.py 采样及延迟匹配。
+- [R134](../docs/rounds/R134.md) 广告页长与预过滤，共用 ad_replay.py。
+- [R135](../docs/rounds/R135.md) Pinata 广告批次与顺序，共用 ad_replay.py。
+- [R136](../docs/rounds/R136.md) 原图哈希与 metadata 时间关联，共用 ad_replay.py。
+- [R137](../docs/rounds/R137.md)、[R138](../docs/rounds/R138.md)、[R139](../docs/rounds/R139.md) [广告预热与独立节点验收循环](../deploy/r137/README.md)。
+- [R140](../docs/rounds/R140.md) [抽样位置留窗复核](../deploy/r137/holdout.py)。
+- R141–R147 覆盖广告、HTTPS 与现场验证，见 [发布说明](../deploy/field/README.md) 及 [R147](../docs/rounds/R147.md)。
+- [R148](../docs/rounds/R148.md) 外接 Kubo、日志与 SQLite 交替回放。
+- [R149](../docs/rounds/R149.md) Compose 首次启动及模板一致性。
+- [R150](../docs/rounds/R150.md) 外部 Kubo 引导节点追加与去重。
+- [R151](../docs/rounds/R151.md) 加速器自主预连及三源供块统计。
+- [R152](../docs/rounds/R152.md) 外接 Kubo 同事件对照，deploy/r152/pilot.sh 和 report.py。
+- [R153](../docs/rounds/R153.md) 第三路供块及完整请求复算，experiments/r153_peer.py。
+- [R154](../docs/rounds/R154.md) 在线及离线在途读取，deploy/r154/check.py 和 stats.py。

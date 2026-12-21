@@ -1,0 +1,20 @@
+package engine
+
+import (
+    "testing"
+    "github.com/ipfs/go-cid"
+)
+
+func TestReserve68(t *testing.T) {
+    defer pending68.Store(0)
+    for _, tc := range []struct{ used, left, want int }{
+        {0, 12, 8}, {4, 10, 8}, {6, 12, 6}, {8, 8, 4}, {11, 8, 2},
+        {12, 7, 2}, {14, 1, 1}, {0, 3, 3},
+    } {
+        pending68.Store(int64(tc.used))
+        got:=reserve68(cid.Undef,tc.left)
+        if got!=tc.want || pending68.Load()!=int64(tc.used+got) {
+            t.Fatalf("used=%d left=%d got=%d",tc.used,tc.left,got)
+        }
+    }
+}

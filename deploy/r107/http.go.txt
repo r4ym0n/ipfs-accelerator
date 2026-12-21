@@ -1,0 +1,36 @@
+
+var halt107 atomic.Bool
+var slots107=make(chan struct{},3)
+var client107=&http.Client{
+    Transport:&http.Transport{ForceAttemptHTTP2:true,MaxConnsPerHost:3,MaxIdleConnsPerHost:3,IdleConnTimeout:60*time.Second,DisableCompression:true},
+    Timeout:2500*time.Millisecond,
+    CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse},
+}
+func fetch107(ctx context.Context,c cid.Cid)result{
+    t:=time.Now()
+    outcome:="error";code:=0;size:=0
+    defer func(){
+        if outcome=="error" && ctx.Err()!=nil{outcome="canceled"}
+        json.NewEncoder(trace85).Encode(map[string]any{"http":outcome,"code":code,"size":size,"key":c.String(),"at":t.UnixMicro(),"us":time.Since(t).Microseconds()})
+    }()
+    req,e:=http.NewRequestWithContext(ctx,"GET","https://gateway-v3.pinata.cloud/ipfs/"+c.String()+"?format=raw",nil)
+    if e!=nil{return result{}}
+    req.Header.Set("Accept","application/vnd.ipld.raw")
+    req.Header.Set("User-Agent","ipfs-accelerator-lab/1")
+    res,e:=client107.Do(req)
+    if e!=nil{return result{}}
+    defer res.Body.Close()
+    code=res.StatusCode
+    if code==401||code==403||code==429{halt107.Store(true)}
+    if code!=200{outcome="status";io.Copy(io.Discard,io.LimitReader(res.Body,4096));return result{}}
+    raw,e:=io.ReadAll(io.LimitReader(res.Body,maxBytes+1));size=len(raw)
+    if e!=nil||size>maxBytes{return result{}}
+    got,e:=c.Prefix().Sum(raw)
+    if e!=nil||!got.Equals(c){outcome="invalid";return result{}}
+    b,e:=blocks.NewBlockWithCid(raw,c)
+    if e!=nil{return result{}}
+    id,e:=peer.Decode("QmaSDHYKwuUKTvnsGwqutEZWg5jrpzLJhDHaYRQ9VvrDyZ")
+    if e!=nil{return result{}}
+    outcome="verified"
+    return result{b,id}
+}

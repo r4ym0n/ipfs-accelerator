@@ -1,0 +1,29 @@
+[Unit]
+Description=IPFS Accelerator isolated Pump.fun preheater
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+DynamicUser=yes
+StateDirectory=ipfs-preheat70
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/ipfs-preheat70
+ExecStart=/opt/ipfs-preheat70/venv/bin/python /opt/ipfs-preheat70/service.py /var/lib/ipfs-preheat70 18710
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+KillMode=mixed
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+TasksMax=512
+MemoryMax=1800M
+Environment=PYTHONDONTWRITEBYTECODE=1
+
+[Install]
+WantedBy=multi-user.target

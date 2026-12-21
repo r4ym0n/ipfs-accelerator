@@ -1,0 +1,25 @@
+package engine
+import (
+ "context"
+ "io"
+ "net/http"
+ "strings"
+ "testing"
+ blocks "github.com/ipfs/go-block-format"
+)
+type fake107 func(*http.Request)(*http.Response,error)
+func(f fake107) RoundTrip(r *http.Request)(*http.Response,error){return f(r)}
+func TestHTTP107(t *testing.T){
+ old:=client107
+ defer func(){client107=old;halt107.Store(false)}()
+ b:=blocks.NewBlock([]byte("expected"))
+ for _,tc:=range []struct{status int;body string;ok,halt bool}{{200,"expected",true,false},{200,"wrong",false,false},{404,"expected",false,false},{429,"expected",false,true}}{
+  halt107.Store(false)
+  client107=&http.Client{Transport:fake107(func(req *http.Request)(*http.Response,error){
+   if req.URL.Host!="gateway-v3.pinata.cloud" || req.URL.Query().Get("format")!="raw"{t.Fatal("url")}
+   return &http.Response{StatusCode:tc.status,Body:io.NopCloser(strings.NewReader(tc.body)),Header:http.Header{}},nil
+  })}
+  out:=fetch107(context.Background(),b.Cid())
+  if (out.block!=nil)!=tc.ok || halt107.Load()!=tc.halt{t.Fatal(tc.status,tc.body)}
+ }
+}

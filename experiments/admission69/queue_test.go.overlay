@@ -1,0 +1,33 @@
+package engine
+import (
+    "testing"
+    "time"
+    dag "github.com/ipfs/boxo/ipld/merkledag"
+    "github.com/ipfs/go-cid"
+)
+func TestQueue69(t *testing.T){
+    p:=flights{active:map[cid.Cid]*flight{},retry:true}
+    key:=func(i byte)cid.Cid{return dag.NewRawNode([]byte{i}).Cid()}
+    release:=make(chan struct{})
+    hit:=make(chan int,8)
+    for i:=byte(0);i<6;i++{p.start(key(i),true,false,func(*flight){<-release})}
+    for i:=byte(6);i<12;i++{
+        if _,s:=p.start(key(i),true,false,func(*flight){hit<-int(i)});s!="queued"{t.Fatal(s)}
+    }
+    if _,s:=p.start(key(7),true,false,nil);s!="join_queue"{t.Fatal(s)}
+    if _,s:=p.start(key(12),true,false,nil);s!="busy"{t.Fatal(s)}
+    if _,s:=p.start(key(13),false,false,nil);s!="busy"{t.Fatal(s)}
+    p.Lock()
+    p.pending[0].at=time.Now().Add(-3*time.Second)
+    p.Unlock()
+    close(release)
+    for range 5 {
+        select {
+        case i:=<-hit:if i==6{t.Fatal("expired task")}
+        case <-time.After(time.Second):t.Fatal("queue did not drain")
+        }
+    }
+    p.Lock()
+    defer p.Unlock()
+    if len(p.pending)>0 || len(p.active)>6{t.Fatal("invalid capacity")}
+}

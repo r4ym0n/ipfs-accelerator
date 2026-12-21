@@ -1,0 +1,22 @@
+<!doctype html><html lang=zh><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>香港 · 新币图片加载实验</title>
+<style>
+*{box-sizing:border-box}body{background:#f5f6f3;color:#182d35;margin:0;font:15px/1.6 system-ui}main{max-width:960px;margin:auto;padding:4vw 18px}small{letter-spacing:.12em;color:#16695a}h1{font-size:clamp(24px,4vw,36px);margin:8px 0}p{color:#4d6469}button,select{background:white;border:1px solid #c6d3d0;color:inherit;border-radius:6px;padding:9px;margin:4px 4px 4px 0;font:inherit}button{cursor:pointer}button.on{background:#153e46;color:white}article{background:white;border-radius:10px;padding:16px 20px;margin:14px 0}.card{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px}.card b{display:block;font-size:21px}.card div{min-width:135px;color:#425b60}.card div b{color:#163b46}#bars{display:grid;grid-template-columns:98px 1fr 70px;gap:5px;font-size:13px;align-items:center}i{display:block;height:10px;border-radius:2px}i.a{background:#80939b}i.b{background:#118473}details{border-bottom:1px solid #e0e7e5;padding:9px 0;font-variant-numeric:tabular-nums}summary{cursor:pointer;display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;text-align:right}summary span:first-child{text-align:left}details div{overflow-wrap:anywhere;font-size:13px;color:#4b666b}.faster{color:#007461}.slower{color:#a54d24}#rows{font-size:14px}@media(max-width:500px){article{padding:12px}#rows{font-size:12px}}
+</style><main><small>IPFS ACCELERATOR　/　香港　·　2026.12.21</small><h1>新币事件到原图读完</h1><p>对照组使用 Pinata WSS 和既有 DHT 对端的 TCP 连接。各轮使用不同新币，只在同一轮内比较。时间单位为毫秒。</p>
+<nav><button data-id="107">R107　增加 HTTP</button><button data-id="109">R109　叠加预热</button><button data-id="106">R106　改用 QUIC</button></nav><p id=note></p>
+<select id=win><option value="">合并两窗</option><option value="std">正序启动</option><option value="rev">反序启动</option></select>
+<select id=filter><option value="">全部根事件</option><option value="newc">首次 metadata 根</option><option value="newi">首次已知图片根</option></select>
+<article class=card id=cards></article><article><b>截止时间内完成的请求</b><p>灰色为对照，绿色为实验。失败保留在分母，P50 和 P95 只计成功。首次出现按该轮全窗口判断。</p><div id=bars></div></article>
+<article><b>逐币对照</b><p>展开查看 mint 和 CID。差值为实验减对照，负值表示实验更快。</p><summary><span>Mint</span><span>对照</span><span>实验</span><span>差值</span></summary><div id=rows></div></article></main>
+<script>/**source: 用户要求研究新币原图加速，summary: 本地筛选同批新币加载时间**/
+const data=@@DATA@@,el=id=>document.getElementById(id);let current='107';
+const fmt=v=>v==null?'—':v.toFixed(1),text=v=>String(v).replaceAll('&','&amp;').replaceAll('<','&lt;');
+function stats(xs){let a=xs.filter(x=>x!=null).sort((a,b)=>a-b),n=a.length;return {n,med:n?(a[(n-1)>>1]+a[n>>1])/2:null,p95:a[Math.ceil(.95*n)-1]}}
+function render(){
+ document.querySelectorAll('button').forEach(b=>b.classList.toggle('on',b.dataset.id===current));
+ el('note').textContent={106:'只把 DHT 对端的 TCP 换为 QUIC，保留 Pinata WSS。',107:'两个 Bitswap 对端与 Pinata HTTP 原始块并行，校验 CID 后写入。',109:'常驻预热与带 HTTP 的独立定向节点分阶段竞速。warm 为常驻，pool 为独立节点。'}[current];
+ let d=data[current].filter(x=>x.w.startsWith(el('win').value)&&(!el('filter').value||x[el('filter').value])),a=stats(d.map(x=>x.a)),b=stats(d.map(x=>x.b)),p=d.filter(x=>x.a!=null&&x.b!=null),delta=stats(p.map(x=>x.b-x.a));
+ el('cards').innerHTML=[['事件 / 成功配对',d.length+' / '+p.length],['P50',fmt(a.med)+' → '+fmt(b.med)],['P95',fmt(a.p95)+' → '+fmt(b.p95)],['配对中位差',fmt(delta.med)]].map(x=>'<div>'+x[0]+'<b>'+x[1]+'</b></div>').join('');
+ el('bars').innerHTML=[200,500,1000,3000,10000].flatMap(t=>['a','b'].map(k=>{let n=d.filter(x=>x[k]!=null&&x[k]<=t).length;return '<span>'+(k=='a'?t+' ms':'')+'</span><div><i class="'+k+'" style="width:'+100*n/(d.length||1)+'%"></i></div><span>'+n+' / '+d.length+'</span>'})).join('');
+ el('rows').innerHTML=d.map(x=>{let v=x.a==null||x.b==null?null:x.b-x.a;return '<details><summary><span>＋ '+text(x.m.slice(0,9))+'</span><span>'+fmt(x.a)+'</span><span>'+fmt(x.b)+'</span><span class="'+(v<0?'faster':v>0?'slower':'')+'">'+fmt(v)+'</span></summary><div>'+text([x.w,x.route,x.err].join(' '))+'<br>mint　'+text(x.m)+'<br>metadata　'+text(x.c)+'<br>image　'+text(x.i)+'</div></details>'}).join('')
+}
+document.querySelectorAll('button').forEach(b=>b.onclick=()=>{current=b.dataset.id;render()});el('win').onchange=el('filter').onchange=render;render()</script></html>
