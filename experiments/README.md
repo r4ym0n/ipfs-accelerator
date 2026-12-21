@@ -4,6 +4,7 @@
 
 | 研究问题 | 采集或验证脚本 | 复算脚本 |
 |---|---|---|
+| R177–179 首次 499 | deploy/r177 下的 ipni.py、single.go、pair.py、match.py、raw.py、fallback.py、race.py | stats.py、table.py |
 | R175–176 长尾无图和同机兜底 | deploy/r175/fixture.py、replay.py | deploy/r175/tail.py、size.py、analyze.py |
 | 用户按链上事件首访 | ws_user.py、pump_chain.py | ws_metrics.py、p0_metrics.py |
 | 在途复用与二次访问 | overlap.py | overlap_metrics.py |
