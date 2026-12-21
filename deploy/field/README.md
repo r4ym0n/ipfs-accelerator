@@ -132,3 +132,18 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
 停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.2 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+
+## 同源 A/B 测速
+
+先确认已有加速网关启用 ENABLE_GATEWAY=1，GATEWAY_PORT 和 IPFS_GATEWAY 与运行中的配置一致。更新代码后在仓库根目录执行以下命令。build 更新本机镜像，不重启运行中的服务。若使用已包含 ab.py 的离线镜像，可跳过 build。
+
+```sh
+docker compose build accelerator
+docker compose --profile ab run --rm --no-deps ab
+```
+
+默认订阅 BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），最多 4 对并发，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对本机网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码。
+
+A 使用 IPFS_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
+
+最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。A、B 的 success_pct 以 tested 为分母，p50_ms、p95_ms 只统计各自成功样本。matched 为两跳摘要均一致的成功对。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。a_only 和 b_only 分别记录单边成功，failed_both 为双方失败。若 complete=false、没有有效样本、两边均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。

@@ -6,6 +6,8 @@
 
 ## v0.3.0-rc.2 隔离试点
 
+同源 A/B 测速见[部署说明](deploy/field/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
+
 同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
 
 可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 4，可设为 1–16 MiB，超限自动走 Kubo 流式响应。IPFS_GATEWAY 仍指向原 Kubo。详见[范围和回退](deploy/field/README.md)。
@@ -36,7 +38,7 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 版本库保留 Go 和 Python 源码、构建脚本、实验模板、依赖清单与手写报告。本地工具链、数据库、抓包、运行数据和生成附件不入库。克隆后在仓库根目录执行 `python3 experiments/research_tree.py` 生成两版研究树。[实验附件](docs/results/README.md) 中的结果链接需要对应实验数据。提交前可用 `git add --dry-run .` 检查范围。
 
 ## 接手与查阅
- 
+
 - [研究树](docs/RESEARCH_TREE.md) 与[交互版](docs/research-tree.html)按研究问题串联协议证据、实验分支和待验证事项。
 
 - [AGENTS.md](AGENTS.md) 说明当前状态、工作边界和验证方式。

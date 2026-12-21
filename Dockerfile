@@ -12,6 +12,6 @@ WORKDIR /app
 COPY deploy/field/requirements.lock /tmp/
 RUN command -v openssl && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.lock && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
 COPY --from=builder --chown=10001:10001 /out/acceleratord /app/
-COPY --chown=10001:10001 deploy/field/bsc.py deploy/field/service.py deploy/field/start.py deploy/field/settings.py deploy/field/telemetry.py deploy/field/ads.py deploy/field/health.py fetchd/src/fetchd.py deploy/r128/watch.py deploy/r129/probe.py /app/
+COPY --chown=10001:10001 deploy/field/ab.py deploy/field/bsc.py deploy/field/service.py deploy/field/start.py deploy/field/settings.py deploy/field/telemetry.py deploy/field/ads.py deploy/field/health.py fetchd/src/fetchd.py deploy/r128/watch.py deploy/r129/probe.py /app/
 USER 10001:10001
 ENTRYPOINT ["python","start.py"]

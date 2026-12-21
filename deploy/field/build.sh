@@ -11,7 +11,7 @@ go build -mod=readonly -trimpath -ldflags="-s -w" -o "$stage/acceleratord" ./cmd
 py=${PYTHON:-python3}
 if [ -x .venv/bin/python ]; then py=.venv/bin/python; fi
 "$py" -m pip download --only-binary=:all: --no-deps --platform manylinux2014_x86_64 --python-version 3.12 --implementation cp --abi cp312 --require-hashes -r deploy/field/requirements.lock -d "$stage"
-cp compose.yaml .env.example VERSION deploy/field/Dockerfile deploy/field/bsc.py deploy/field/service.py deploy/field/start.py deploy/field/health.py deploy/field/ads.py deploy/field/settings.py deploy/field/telemetry.py fetchd/src/fetchd.py deploy/r128/watch.py deploy/r129/probe.py "$stage/"
+cp compose.yaml .env.example VERSION deploy/field/Dockerfile deploy/field/ab.py deploy/field/bsc.py deploy/field/service.py deploy/field/start.py deploy/field/health.py deploy/field/ads.py deploy/field/settings.py deploy/field/telemetry.py fetchd/src/fetchd.py deploy/r128/watch.py deploy/r129/probe.py "$stage/"
 cp deploy/field/check.py deploy/field/README.md "$stage/"
-printf '%s\n' '**' '!*.whl' '!acceleratord' '!start.py' '!bsc.py' '!service.py' '!health.py' '!ads.py' '!telemetry.py' '!settings.py' '!fetchd.py' '!watch.py' '!probe.py' >"$stage/.dockerignore"
+printf '%s\n' '**' '!*.whl' '!acceleratord' '!start.py' '!ab.py' '!bsc.py' '!service.py' '!health.py' '!ads.py' '!telemetry.py' '!settings.py' '!fetchd.py' '!watch.py' '!probe.py' >"$stage/.dockerignore"
 echo "$stage"

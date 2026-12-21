@@ -56,5 +56,26 @@ services:
       options:
         max-size: "${LOG_MAX_SIZE:-10m}"
         max-file: "${LOG_MAX_FILES:-3}"
+  ab:
+    profiles: ["ab"]
+    image: ipfs-accelerator:0.3.0-rc.2
+    pull_policy: never
+    network_mode: host
+    entrypoint: ["python", "ab.py"]
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 512m
+    environment:
+      IPFS_ALLOW_DOCKER0: "${IPFS_ALLOW_DOCKER0:-0}"
+      IPFS_GATEWAY: "${IPFS_GATEWAY:-http://127.0.0.1:8080}"
+      GATEWAY_PORT: "${GATEWAY_PORT:-18080}"
+      BSC_WSS: "${BSC_WSS:-wss://bsc-rpc.publicnode.com}"
+      AB_BASELINE: "${AB_BASELINE:-}"
+      AB_SECONDS: "${AB_SECONDS:-120}"
+      AB_TIMEOUT: "${AB_TIMEOUT:-5}"
 volumes:
   state: {}
