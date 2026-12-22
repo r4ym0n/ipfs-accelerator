@@ -213,7 +213,7 @@ async def listen(seconds,api,max_cids):
 
 def main(seconds=300,max_cids=16,outpath='runs/r245/routing-live.jsonl'):
     os.makedirs('runs/r245',exist_ok=True)
-    name='r245-dht';api=None
+    name='r245-dht-'+str(os.getpid());api=None
     try:
         api=start_node(name,45801)
         with open(outpath,'w') as out:
