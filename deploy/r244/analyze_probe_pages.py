@@ -21,7 +21,7 @@ def main(path):
       'probed_unique':len(probes),
       'classification':collections.Counter(r.get('block_kind') or r.get('kind','missing') for r in probes),
       'verified':sum(bool(r.get('verified')) for r in probes),
-      'status':collections.Counter(r.get('status') for r in probes),
+      'status':collections.Counter(str(r.get('status')) for r in probes),
       'probe_ms':q([r['ms'] for r in probes if 'ms' in r]),
       'pages':len(pages),
       'entries':len(entries),
