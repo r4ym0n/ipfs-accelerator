@@ -744,4 +744,4 @@ VM 复现并修复图片提示受 metadata 等待和代币去重阻塞的问题�
 
 ## [R243 · IPNI 已验证 Metadata 的图片 CID 快路](rounds/R243.md)
 
-VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，并把解析出的 image CID 立即以低优先级并行预热，不再等待引擎重复下载 metadata。35 秒广告观察 361 个去重哈希，90 个随机探测只有 1 个 token metadata，覆盖率仍是主要限制。两次冷节点完整链路 metadata 约 37–61 ms 可读、图片约 146–172 ms 可读；同一对 CID 的小样本冷节点 A/B 总耗时 P50 130.79 → 108.97 ms，收益集中在一个 metadata 慢样本。139 项 Python 测试和 Go 测试通过，未测真实新币 5 秒无图率。
+VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，并把解析出的 image CID 立即以低优先级并行预热，不再等待引擎重复下载 metadata。35 秒广告观察 361 个去重哈希，90 个随机探测只有 1 个 token metadata，覆盖率仍是主要限制。两次冷节点完整链路 metadata 约 37–61 ms 可读、图片约 146–172 ms 可读；同一对 CID 的小样本冷节点 A/B 总耗时 P50 130.79 → 108.97 ms，收益集中在一个 metadata 慢样本。140 项 Python 测试和 Go 测试通过，未测真实新币 5 秒无图率。
