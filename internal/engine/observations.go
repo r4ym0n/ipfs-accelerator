@@ -60,7 +60,7 @@ func (o *observations) observe(next http.Handler) http.Handler {
 		}
 		state := w.Header().Get("X-Accelerator-Flight")
 		switch state {
-		case "new", "join", "hit", "start", "join_early", "join_demand", "join_warm", "join_background", "join_speculative", "kubo_first", "busy", "local_root":
+		case "recent_http", "recent", "new", "join", "hit", "start", "join_early", "join_demand", "join_warm", "join_background", "join_speculative", "kubo_first", "busy", "local_root":
 		default:
 			state = "other"
 		}

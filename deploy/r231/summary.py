@@ -5,7 +5,8 @@ import math
 import statistics
 from pathlib import Path
 
-base=Path('runs/r231')
+import os
+base=Path('runs')/os.getenv('LAB_ROUND','r231')
 
 def rows(file):
     for line in (base/file).read_text().splitlines():
@@ -23,10 +24,13 @@ def report(times, paired=False):
 history=[r for r in rows('replay.log') if 'kind' in r]
 assert len({r['cid'] for r in history})==len(history)==50
 print('history',Counter(r['kind'] for r in history),Counter(r.get('status') for r in history),Counter(r.get('winner') for r in history))
+repeats=[r['repeat'] for r in history if 'repeat' in r]
+if repeats:
+    print('replay', Counter((r['flight'],r['matched']) for r in repeats),report([r['ms'] if r['matched'] else math.inf for r in repeats]))
 for prefix in ('','Qm','bafk','bafy'):
     print(prefix,report([r['ms'] if r['kind'] not in ('json','failed') else math.inf for r in history if r['cid'].startswith(prefix)]))
 if (base/'without-pin.log').exists(): print('preflight',Counter((r.get('reason'),r.get('ok')) for r in rows('without-pin.log') if r.get('event')=='preheat'))
-if (base/'live.log').exists():
+if (base/'live.log').exists() and (base/'full.log').exists():
     pairs=[r for r in rows('live.log') if r.get('event')=='ab_pair']
     for arm in ['A','B']:
         print(arm,report([r[arm]['ms'] if r[arm].get('decoded') and not r[arm].get('error') else math.inf for r in pairs],paired=True))

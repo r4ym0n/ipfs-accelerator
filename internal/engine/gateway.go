@@ -23,6 +23,8 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
+	verified        []verifiedFile
+	verifiedBytes   int
 	paths           *pathReader
 	limit           int
 	mu              sync.Mutex
@@ -339,15 +341,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	out.winner = "none"
 	out.direct = "not_started"
 	out.status = 502
-	native := make(chan gatewayReply)
-	go func() {
-		r := g.native(ctx, c)
-		select {
-		case native <- r:
-		case <-ctx.Done():
-			r.stream.discard()
-		}
-	}()
+	if body := g.cachedFile(c, time.Now()); body != nil {
+		out.gatewayReply = gatewayReply{status: 200, data: body}
+		out.state = "recent_http"
+		out.winner = "cache"
+		return
+	}
 	var peer <-chan struct{}
 	var f *flight
 	var grace, delay <-chan time.Time
@@ -377,6 +376,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			if e == nil {
 				out.gatewayReply = gatewayReply{data: body, status: 200}
 				out.winner = "bitswap"
+				if f.peer == "filebase_http" {
+					out.winner = "filebase"
+				}
+				if out.state == "recent" {
+					out.winner = "cache"
+				}
 				return true
 			}
 			out.direct = "assembly_failed"
@@ -385,6 +390,18 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		return false
 	}
 	launch(true)
+	if out.state == "recent" && f != nil && directReady() {
+		return
+	}
+	native := make(chan gatewayReply)
+	go func() {
+		r := g.native(ctx, c)
+		select {
+		case native <- r:
+		case <-ctx.Done():
+			r.stream.discard()
+		}
+	}()
 	var pinDelay <-chan time.Time
 	var pinResult <-chan []byte
 	if g.pinata != nil && !g.pinata.stopped.Load() && ctx.Value(previewRequest{}) != true {
@@ -394,8 +411,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		pinDelay = nil
 		ch := make(chan []byte, 1)
 		pinResult = ch
+		var pinPlan *flatPlan
+		if f != nil && g.pinata.whole {
+			pinPlan = f.planFile(c, g.limit)
+		}
 		go func() {
-			data, reason := g.pinata.get(ctx, c)
+			data, reason := g.pinata.read(ctx, c, pinPlan)
 			g.log.Info("gateway_pinata_raw", "cid", c.String(), "result", reason, "elapsed_ms", time.Since(started).Milliseconds())
 			ch <- data
 		}()
@@ -429,7 +450,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		fallback = ch
 		go func() {
 			t := time.Now()
-			data, reason := g.fallback.read(ctx, target, plan)
+			data, reason := g.fallback.readQueued(ctx, target, plan, 350*time.Millisecond)
 			received := len(data)
 			if data != nil && partial != nil {
 				data = assembleLeafLimit(c, target, partial, data, g.limit)

@@ -226,3 +226,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R230 真实 CID 接管回放](../docs/rounds/R230.md) · deploy/r229/
 
 - [R231](../docs/rounds/R231.md) 与 [R232](../docs/rounds/R232.md) 使用 [replay.py](../deploy/r231/replay.py) 和 [summary.py](../deploy/r231/summary.py) 复测慢 CID、隔离双节点解码、广播接入。
+
+- [R233](../docs/rounds/R233.md) 使用 deploy/r231/replay.py 的 LAB_ROUND、LAB_SECONDS 和 LAB_REPEAT 开关。[R234](../docs/rounds/R234.md) 与 [R235](../docs/rounds/R235.md) 为香港 Pinata 原图对照，[R236](../docs/rounds/R236.md) 为两地原图重读回归。

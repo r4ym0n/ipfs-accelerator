@@ -12,16 +12,17 @@ import (
 )
 
 type rawFallback struct {
-	host    string
-	reserve func(context.Context) bool
-	whole   bool
-	leaf    bool
-	log     *slog.Logger
-	client  *http.Client
-	slots   chan struct{}
-	stopped atomic.Bool
-	store   func(context.Context, blocks.Block) error
-	delay   time.Duration
+	host       string
+	reserve    func(context.Context) bool
+	whole      bool
+	wholeLimit int
+	leaf       bool
+	log        *slog.Logger
+	client     *http.Client
+	slots      chan struct{}
+	stopped    atomic.Bool
+	store      func(context.Context, blocks.Block) error
+	delay      time.Duration
 }
 
 func newFallback() *rawFallback {
@@ -58,13 +59,31 @@ func (f *rawFallback) get(ctx context.Context, c cid.Cid) ([]byte, string) {
 	return f.read(ctx, c, nil)
 }
 func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]byte, string) {
+	return f.readQueued(ctx, c, plan, 0)
+}
+func (f *rawFallback) readQueued(ctx context.Context, c cid.Cid, plan *flatPlan, wait time.Duration) ([]byte, string) {
 	if f.stopped.Load() {
 		return nil, "disabled"
 	}
 	select {
 	case f.slots <- struct{}{}:
 	default:
-		return nil, "busy"
+		if wait <= 0 {
+			return nil, "busy"
+		}
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil, "canceled"
+		case <-timer.C:
+			return nil, "busy"
+		case f.slots <- struct{}{}:
+		}
+		if f.stopped.Load() || ctx.Err() != nil {
+			<-f.slots
+			return nil, "disabled"
+		}
 	}
 	release := true
 	defer func() {
@@ -72,6 +91,61 @@ func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]by
 			<-f.slots
 		}
 	}()
+	data, reason := f.download(ctx, c, plan)
+	if reason != "" {
+		return nil, reason
+	}
+	if plan != nil {
+		if !plan.verify(data) {
+			return nil, "file_invalid"
+		}
+		return data, "file_verified"
+	}
+	body, b := singleFile(c, data)
+	if b == nil {
+		if f.whole && f.wholeLimit > 0 && c.Type() == cid.DagProtobuf && len(data) <= maxBytes && supported(c) {
+			// A raw root alone is never delivered as an image. planFile validates
+			// its hash, size, link types and lengths before any second GET.
+			root, err := blocks.NewBlockWithCid(data, c)
+			if err == nil {
+				temp := flight{progress: []blocks.Block{root}}
+				if flat := temp.planFile(c, f.wholeLimit); flat != nil {
+					file, why := f.download(ctx, c, flat)
+					if why != "" {
+						return nil, why
+					}
+					if !flat.verify(file) {
+						return nil, "file_invalid"
+					}
+					return file, "root_and_file_verified"
+				}
+			}
+		}
+		return nil, "invalid_or_multiblock"
+	}
+	if f.store != nil {
+		release = false
+		go func() {
+			defer func() { <-f.slots }()
+			write, stop := context.WithTimeout(context.Background(), time.Second)
+			defer stop()
+			if err := f.store(write, b); err != nil {
+				f.log.Warn("fallback_write_failed", "cid", c.String())
+			}
+		}()
+	}
+	return body, "ok"
+}
+
+// The caller holds exactly one admission slot, even when a verified root
+// permits a second request for its file. Every paid request reserves separately.
+func (f *rawFallback) download(ctx context.Context, c cid.Cid, plan *flatPlan) ([]byte, string) {
+	if ctx.Err() != nil {
+		return nil, "canceled"
+	}
+	if f.stopped.Load() {
+		return nil, "disabled"
+	}
 	url := "https://ipfs.filebase.io/ipfs/" + c.String()
 	if f.host != "" {
 		if f.reserve == nil || !f.reserve(ctx) {
@@ -95,6 +169,9 @@ func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]by
 	req.Header.Set("User-Agent", "ipfs-accelerator/0.4")
 	res, err := f.client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "canceled"
+		}
 		return nil, "transport"
 	}
 	defer res.Body.Close()
@@ -113,26 +190,5 @@ func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]by
 	if err != nil || res.Trailer.Get("X-Stream-Error") != "" {
 		return nil, "read"
 	}
-	if plan != nil {
-		if !plan.verify(data) {
-			return nil, "file_invalid"
-		}
-		return data, "file_verified"
-	}
-	body, b := singleFile(c, data)
-	if b == nil {
-		return nil, "invalid_or_multiblock"
-	}
-	if f.store != nil {
-		release = false
-		go func() {
-			defer func() { <-f.slots }()
-			write, stop := context.WithTimeout(context.Background(), time.Second)
-			defer stop()
-			if err := f.store(write, b); err != nil {
-				f.log.Warn("fallback_write_failed", "cid", c.String())
-			}
-		}()
-	}
-	return body, "ok"
+	return data, ""
 }

@@ -47,7 +47,7 @@ func (f *flight) planFile(root cid.Cid, limit int) *flatPlan {
 		return nil
 	}
 	for i, l := range nd.Links() {
-		if l.Cid.Type() != cid.Raw || !supported(l.Cid) || p.sizes[i] > uint64(remaining) {
+		if !supported(l.Cid) || p.sizes[i] > uint64(remaining) {
 			return nil
 		}
 		remaining -= int(p.sizes[i])
@@ -66,11 +66,20 @@ func (p *flatPlan) verify(data []byte) bool {
 	offset := len(p.prefix)
 	for i, c := range p.ids {
 		end := offset + int(p.sizes[i])
-		got, e := c.Prefix().Sum(data[offset:end])
+		got, e := c.Prefix().Sum(leafBytes(c, data[offset:end]))
 		if e != nil || !got.Equals(c) {
 			return false
 		}
 		offset = end
 	}
 	return offset == len(data)
+}
+
+// A classic UnixFS leaf hashes the encoded protobuf, not its payload.
+// Noncanonical or nested children cannot match and fail closed.
+func leafBytes(c cid.Cid, data []byte) []byte {
+	if c.Type() == cid.DagProtobuf {
+		return dag.NodeWithData(unixfs.FilePBData(data, uint64(len(data)))).RawData()
+	}
+	return data
 }

@@ -10,7 +10,7 @@ import (
 
 // Recover only a verified flat DAG after a direct warm miss. Reuse the original
 // deadline, Filebase admission limit and halt state. Never store the HTTP body
-// under the root CID: emit just the missing raw leaves to the normal writer.
+// under the root CID: emit just the missing verified leaves to the normal writer.
 func (f *flight) recoverFlat(ctx context.Context, fb *rawFallback, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, error) {
 	plan := f.planFile(root, limit)
 	if plan == nil || ctx.Err() != nil {
@@ -32,7 +32,7 @@ func (f *flight) recoverFlat(ctx context.Context, fb *rawFallback, root cid.Cid,
 	for i, c := range plan.ids {
 		end := offset + int(plan.sizes[i])
 		if found[c] == nil {
-			b, e := blocks.NewBlockWithCid(body[offset:end], c)
+			b, e := blocks.NewBlockWithCid(leafBytes(c, body[offset:end]), c)
 			if e != nil {
 				return nil, e
 			}

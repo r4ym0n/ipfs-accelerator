@@ -188,6 +188,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = fallback
 		public.fallback.log = public.log
+		public.fallback.wholeLimit = public.limit
 		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
@@ -196,6 +197,8 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		public.pinata = pinataFallback(path)
 		if public.pinata != nil {
 			public.pinata.log = public.log
+			public.pinata.whole = public.fallback != nil && public.fallback.whole
+			public.pinata.wholeLimit = public.limit
 			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 		}
 		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
@@ -214,7 +217,9 @@ func supported(c cid.Cid) bool {
 type flights struct {
 	obs *observations
 	sync.Mutex
-	active map[cid.Cid]*flight
+	active   map[cid.Cid]*flight
+	recent   []recentFlight
+	retained int64
 }
 type flight struct {
 	priority           priority
@@ -262,6 +267,10 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		}
 		return f, "join_" + f.origin
 	}
+	if f := p.lookup(c, time.Now()); f != nil {
+		count("recent")
+		return f, "recent"
+	}
 	if demand && hot {
 		count("local_root")
 		return nil, "local_root"
@@ -293,6 +302,7 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 			}
 			p.obs.finishes.WithLabelValues(level.String(), result).Inc()
 		}
+		p.remember(c, f, time.Now())
 		delete(p.active, c)
 		close(f.done)
 		p.Unlock()
