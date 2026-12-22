@@ -208,3 +208,12 @@ Kubo 先发，请求仍在等待或先失败才启动 Pinata。只接受 1 MiB �
     docker compose logs -f logo accelerator
 
 已接受的 Solana、BSC 根 CID 自动调用 /metadata/<CID> 或 /logo/<CID>，客户端仍须读这些回环接口才能复用缩略图缓存。原 /ipfs/ 不使用此缓存。每个已接受事件可能产生付费外部调用，即便没有最终客户端。外部调用会向 Pinata 披露公开的 CID。上限按单进程最近 60 秒内两个阶段的尝试次数计算，0 为仅用本机 Kubo。检查 logo_offer、logo_feed、pin_headers、metadata 和 logo 日志。budget 表示限额跳过，pin_attempt 表示已尝试，不是实际账单。回滚时关闭 LOGO_PREHEAT 并重建 accelerator，停止 logo。
+
+## DAG-PB 原图试验开关
+
+按顺序单独启用并对照。改动需重建加速器并重新创建测试容器。
+
+- IMAGE_PREFETCH_MB 默认 4，允许 1–16，仅影响解析 metadata 时自动触发的图片预取。网关按需读取大图需另设 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
+- ENABLE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
+- ENABLE_DAG_HTTP=1 需要 ENABLE_GATEWAY=1 和 ENABLE_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 ENABLE_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
+- 回退时将两个 ENABLE_DAG 开关均设为 0，IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。

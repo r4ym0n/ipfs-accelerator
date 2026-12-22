@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/pem"
 	"errors"
+	"os"
 	"os/exec"
 	"sync"
 	"sync/atomic"
@@ -193,21 +194,35 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 	found := make(map[cid.Cid]blocks.Block)
 	total := 0
 	var winner string
+	// R208: large gateway reads already have a competing Kubo transfer.
+	// Keep the original four-wide scheduler above 4 MiB on that path.
+	batchAllowed := os.Getenv("ENABLE_DAG_BATCH") == "1"
 	for depth := 0; len(todo) > 0; depth++ {
 		if depth > 8 {
 			return nil, "", errors.New("depth")
 		}
 		var next []cid.Cid
-		for start := 0; start < len(todo); start += 4 {
-			part := todo[start:min(start+4, len(todo))]
-			type response struct {
-				c   cid.Cid
-				r   result
-				err error
+		width := 4
+		useBatch := depth == 1 && len(todo) >= 3 && batchAllowed
+		for _, c := range todo {
+			if c.Type() != cid.Raw {
+				useBatch = false
+				break
 			}
-			ready := make(chan response, len(part))
-			for _, c := range part {
-				go func() { r, e := n.block(ctx, c); ready <- response{c, r, e} }()
+		}
+		if useBatch {
+			width = 8
+		}
+		for start := 0; start < len(todo); start += width {
+			part := todo[start:min(start+width, len(todo))]
+			ready := make(chan batchReply, len(part))
+			if useBatch {
+				id, _ := peer.Decode(winner)
+				go n.batch(ctx, part, id, 180*time.Millisecond, n.requestBatch, ready)
+			} else {
+				for _, c := range part {
+					go func() { r, e := n.block(ctx, c); ready <- batchReply{c, r, e} }()
+				}
 			}
 			for range part {
 				x := <-ready
@@ -231,6 +246,9 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 					f, e := unixfs.FSNodeFromBytes(nd.Data())
 					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
 						return nil, "", errors.New("unsupported file")
+					}
+					if gateway && depth == 0 && f.FileSize() > maxBytes {
+						batchAllowed = false
 					}
 					if len(nd.Links()) > 64 {
 						return nil, "", errors.New("too many links")

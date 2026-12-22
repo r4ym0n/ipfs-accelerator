@@ -179,3 +179,7 @@ R195–197 · 读写分离测试见 internal/engine/writeback_test.go，双节�
 R198 · 已有旁路升级和 ab 复测，见 deploy/field/README.md 和 docs/rounds/R198.md。
 
 R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计见 docs/rounds/R199.md。
+
+- [R207 DAG-PB 批量取块和原图校验](../docs/rounds/R207.md) · internal/engine/dagfast_test.go
+
+- [R208 历史根回放](../docs/rounds/R208.md) · deploy/r208，原始输入及响应仅保留在 VM。

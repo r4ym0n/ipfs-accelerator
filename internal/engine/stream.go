@@ -13,13 +13,16 @@ import (
 )
 
 func gatewayLimit() (int, error) {
-	s, ok := os.LookupEnv("GATEWAY_MAX_FILE_MB")
+	return fileLimit("GATEWAY_MAX_FILE_MB", maxBytes)
+}
+func fileLimit(name string, fallback int) (int, error) {
+	s, ok := os.LookupEnv(name)
 	if !ok {
-		return maxBytes, nil
+		return fallback, nil
 	}
 	n, err := strconv.Atoi(s)
 	if err != nil || n < 1 || n > 16 || strconv.Itoa(n) != s {
-		return 0, errors.New("GATEWAY_MAX_FILE_MB must be 1..16 MiB")
+		return 0, errors.New(name + " must be 1..16 MiB")
 	}
 	return n << 20, nil
 }

@@ -63,6 +63,10 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", maxBytes)
+	if err != nil {
+		return nil, nil, err
+	}
 	pool := &flights{active: make(map[cid.Cid]*flight)}
 	var download func(cid.Cid, int, bool, bool) func(*flight)
 	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
@@ -76,7 +80,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 					}
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
-							pool.launch(image, "early", false, download(image, maxBytes, false, false))
+							pool.launch(image, "early", false, download(image, earlyLimit, false, earlyLimit > maxBytes))
 						}
 					}
 					return publish(b)
@@ -150,6 +154,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = newFallback()
 		public.fallback.log = public.log
+		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 	}

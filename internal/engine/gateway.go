@@ -354,11 +354,20 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		delay = nil
 		target := c
 		var partial []blocks.Block
-		if f != nil && f.bytes.Load() > 0 {
+		var plan *flatPlan
+		if f != nil && g.fallback.whole {
+			plan = f.planFile(c, g.limit)
+		}
+		if f != nil && (f.bytes.Load() > 0 || plan != nil) {
 			if g.fallback.leaf {
 				target, partial = f.lastLeaf(c)
 			}
-			if !g.fallback.leaf || !target.Defined() {
+			if partial != nil && target.Defined() {
+				plan = nil
+			} else if plan != nil {
+				target = c
+				partial = nil
+			} else {
 				g.log.Info("gateway_fallback", "cid", c.String(), "result", "root_present")
 				return
 			}
@@ -367,7 +376,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		fallback = ch
 		go func() {
 			t := time.Now()
-			data, reason := g.fallback.get(ctx, target)
+			data, reason := g.fallback.read(ctx, target, plan)
 			received := len(data)
 			if data != nil && partial != nil {
 				data = assembleLeafLimit(c, target, partial, data, g.limit)

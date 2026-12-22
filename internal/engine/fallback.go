@@ -12,6 +12,7 @@ import (
 )
 
 type rawFallback struct {
+	whole   bool
 	leaf    bool
 	log     *slog.Logger
 	client  *http.Client
@@ -52,6 +53,9 @@ func singleFile(c cid.Cid, data []byte) ([]byte, blocks.Block) {
 }
 
 func (f *rawFallback) get(ctx context.Context, c cid.Cid) ([]byte, string) {
+	return f.read(ctx, c, nil)
+}
+func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]byte, string) {
 	if f.stopped.Load() {
 		return nil, "disabled"
 	}
@@ -66,11 +70,20 @@ func (f *rawFallback) get(ctx context.Context, c cid.Cid) ([]byte, string) {
 			<-f.slots
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://ipfs.filebase.io/ipfs/"+c.String()+"?format=raw", nil)
+	url := "https://ipfs.filebase.io/ipfs/" + c.String()
+	limit := int64(maxBytes)
+	if plan == nil {
+		url += "?format=raw"
+	} else {
+		limit = int64(plan.size)
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, "request"
 	}
-	req.Header.Set("Accept", "application/vnd.ipld.raw")
+	if plan == nil {
+		req.Header.Set("Accept", "application/vnd.ipld.raw")
+	}
 	req.Header.Set("User-Agent", "ipfs-accelerator/0.3")
 	res, err := f.client.Do(req)
 	if err != nil {
@@ -85,12 +98,18 @@ func (f *rawFallback) get(ctx context.Context, c cid.Cid) ([]byte, string) {
 	default:
 		return nil, "miss"
 	}
-	if res.ContentLength > maxBytes || res.Header.Get("Content-Range") != "" {
+	if res.ContentLength > limit || res.Header.Get("Content-Range") != "" {
 		return nil, "invalid"
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, maxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil || res.Trailer.Get("X-Stream-Error") != "" {
 		return nil, "read"
+	}
+	if plan != nil {
+		if !plan.verify(data) {
+			return nil, "file_invalid"
+		}
+		return data, "file_verified"
 	}
 	body, b := singleFile(c, data)
 	if b == nil {
