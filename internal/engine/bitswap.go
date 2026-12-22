@@ -244,6 +244,13 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 						return nil, "", e
 					}
 					f, e := unixfs.FSNodeFromBytes(nd.Data())
+					if depth == 0 && e == nil {
+						if f.Type() == unixfs.TFile || f.Type() == unixfs.TRaw {
+							writeLog.Info("unixfs_root", "cid", root.String(), "file_bytes", f.FileSize(), "root_bytes", len(b.RawData()), "links", len(nd.Links()), "over_limit", f.FileSize() > uint64(limit))
+						} else {
+							writeLog.Info("unixfs_root", "cid", root.String(), "type", f.Type().String(), "links", len(nd.Links()))
+						}
+					}
 					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
 						return nil, "", errors.New("unsupported file")
 					}

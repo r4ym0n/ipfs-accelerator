@@ -151,6 +151,9 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
+		public.paths = newPaths(n, public)
+	}
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = newFallback()
 		public.fallback.log = public.log
