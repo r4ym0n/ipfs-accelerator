@@ -51,7 +51,7 @@ func TestPromotionAndCancellation(t *testing.T) {
 			t.Error("unexpected task parameters")
 		}
 		return run
-	})
+	}, maxBytes)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	request := httptest.NewRequestWithContext(ctx, "POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"metadata","source":"ipni","priority":"speculative"}`, key.String())))
@@ -96,6 +96,25 @@ func TestPromotionAndCancellation(t *testing.T) {
 		t.Error("cid leaked")
 	}
 }
+
+func TestImageTaskUsesConfiguredPrefetchLimit(t *testing.T) {
+	p := testPool()
+	key := dag.NewRawNode([]byte("image-limit")).Cid()
+	limit := 8 << 20
+	run := func(f *flight) { f.count = 1 }
+	handler := p.tasks(func(c cid.Cid, got int, meta, read bool) func(*flight) {
+		if c != key || got != limit || meta || !read {
+			t.Error("unexpected image task parameters")
+		}
+		return run
+	}, limit)
+	w := httptest.NewRecorder()
+	handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"image","source":"ipni","priority":"speculative"}`, key.String()))))
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
+
 func TestTaskValidation(t *testing.T) {
 	h, err := Handler(nil, "unix:///test/none.sock")
 	if err != nil {

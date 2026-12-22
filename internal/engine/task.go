@@ -80,7 +80,7 @@ type downloadFactory func(cid.Cid, int, bool, bool) func(*flight)
 
 // Local producers can submit content identifiers only. No caller-selected
 // upstream, arbitrary Peer address, Kubo endpoint or public demand priority.
-func (p *flights) tasks(download downloadFactory) http.HandlerFunc {
+func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req downloadTask
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
@@ -114,11 +114,12 @@ func (p *flights) tasks(download downloadFactory) http.HandlerFunc {
 			http.Error(w, "invalid source or priority", 400)
 			return
 		}
-		limit := maxBytes
+		limit := imageLimit
 		if req.Kind == "metadata" {
 			limit = 1 << 20
 		}
-		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", false))
+		readGateway := req.Kind == "image" && limit > maxBytes
+		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", readGateway))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)
