@@ -64,6 +64,19 @@ class TestShadow(unittest.TestCase):
         result=analyze_shadow.summarize(rows)
         self.assertEqual(result['events_image_ready_before'],1)
 
+    def test_analyze_shared_image_requires_same_codec(self):
+        meta1='1220'+hashlib.sha256(b'meta1').hexdigest()
+        meta2='1220'+hashlib.sha256(b'meta2').hexdigest()
+        image_mh='1220'+hashlib.sha256(b'image').hexdigest()
+        raw_image=m.probe.rawcid(image_mh)
+        pb_image=m.metadata_cid('pb_token_ipfs',image_mh)
+        rows=[
+            {'kind':'probe_result','mh':meta2,'validated_t':1.1,'done_t':1.2,'content_kind':'raw_token_ipfs','metadata_write':'written','image':pb_image},
+            {'kind':'image_result','meta_mh':meta1,'image':raw_image,'complete':True,'done_t':1.5},
+            {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':meta2},
+        ]
+        self.assertEqual(analyze_shadow.summarize(rows)['events_image_ready_before'],0)
+
     def test_analyze_keeps_earliest_publication(self):
         mh='1220'+hashlib.sha256(b'x').hexdigest()
         rows=[

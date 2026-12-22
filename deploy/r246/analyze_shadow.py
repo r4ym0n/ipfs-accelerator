@@ -5,9 +5,11 @@ ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'../..'))
 sys.path.insert(0,ROOT+'/fetchd/src')
 import fetchd
 
-def multihash_key(cid):
+def content_key(cid):
     parsed=fetchd.decode_cid(cid or '')
-    return (bytes([parsed[1],len(parsed[2])])+parsed[2]).hex() if parsed else ''
+    if not parsed:return ''
+    mh=(bytes([parsed[1],len(parsed[2])])+parsed[2]).hex()
+    return str(parsed[0])+':'+mh
 
 def median(xs):
     return round(statistics.median(xs),2) if xs else None
@@ -51,7 +53,7 @@ def summarize(rows):
     complete=[r for r in images.values() if r.get('complete')]
     image_by_mh={}
     for result in images.values():
-        key=multihash_key(result.get('image'))
+        key=content_key(result.get('image'))
         if key:image_by_mh[key]=result
     correlated=[]
     for c in creates:
@@ -77,7 +79,7 @@ def summarize(rows):
             if row['metadata_ready_before']:row['metadata_lead_ms']=round((c['t']-write_done)*1000,2)
         im=images.get(mh)
         if not im and p and p.get('image'):
-            im=image_by_mh.get(multihash_key(p['image']))
+            im=image_by_mh.get(content_key(p['image']))
         if im:
             row['image_attempted']=True
             row['image_done_t']=im.get('done_t')
