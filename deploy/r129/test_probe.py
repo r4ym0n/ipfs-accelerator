@@ -19,4 +19,11 @@ class Test(unittest.TestCase):
         self.assertNotIn('image',probe.test(h,key,'a',0))
         key='1220'+hashlib.sha256(data).hexdigest()
         self.assertEqual(probe.test(h,key,'b',0)['image'],cid)
+    def test_metadata_callback(self):
+        h=Mock();r=h.getresponse.return_value
+        r.status=206;r.read.return_value=data
+        key='1220'+hashlib.sha256(data).hexdigest()
+        sink=Mock()
+        self.assertEqual(probe.test(h,key,'b',0,metadata=sink)['image'],cid)
+        sink.offer.assert_called_once_with('raw_token_ipfs',bytes.fromhex(key),data)
 if __name__=='__main__':unittest.main()
