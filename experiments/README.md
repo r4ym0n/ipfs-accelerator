@@ -232,3 +232,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R237](../docs/rounds/R237.md) 复算 R233、R235 的分段延迟与 Peer 采样。
 
 - [R238](../docs/rounds/R238.md) 和 [R239](../docs/rounds/R239.md) 使用 [单实例分时测试](../deploy/r238/run.sh)，Kubo 常驻且只切换预热器。
+
+- [R240](../docs/rounds/R240.md) 使用 deploy/r240/tail.py 与 report.py 复算 R239 超时和新节点回放。
