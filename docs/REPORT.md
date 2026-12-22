@@ -748,4 +748,8 @@ VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，�
 
 ## [R244 · 图片 CID 到达机制与实时直连对照](rounds/R244.md)
 
-2026-12-22 UTC。VM 重新实测 PumpPortal/PumpDev、Pinata IPNI、预连接 Bitswap、普通 Kubo 与公共网关。IPNI entries 无语义标签，46 个命中相对事件的中位时间为晚 8.70 秒，全量页内位置无低成本规律，仍只能低优先补充。稳定单 Peer 基线中 WN6 有块时 P50 27.65 ms、Pinata 12/12 覆盖但 P50 176.34 ms；直连失败多反映短期未传播，9 个首轮失败样本几分钟后 9/9 可取。双源 5 分钟实测中 PumpDev 对 104 个唯一 metadata 全部先到，PumpPortal 滞后 P50 171.87 ms；早触发加三路竞速使 32/47 个样本在 PumpPortal 到达前解析出 image CID，10/47 在到达前完成整张图片。普通 Kubo 仍常在竞速中最快，结论是早事件源加多路竞速，而不是直连或 IPNI 单路替代。
+2026-12-22 UTC。VM 重新实测 PumpPortal/PumpDev、Pinata IPNI、预连接 Bitswap、普通 Kubo 与公共网关。IPNI entries 无语义标签，公开 `/head` 链上 46 个重现相对事件的中位时间为晚 8.70 秒，全量页内位置无低成本规律，仍只能低优先补充；R245 已更正该时差不是首次索引/可路由时间。稳定单 Peer 基线中 WN6 有块时 P50 27.65 ms、Pinata 12/12 覆盖但 P50 176.34 ms；直连失败多反映短期未传播，9 个首轮失败样本几分钟后 9/9 可取。双源 5 分钟实测中 PumpDev 对 104 个唯一 metadata 全部先到，PumpPortal 滞后 P50 171.87 ms；早触发加三路竞速使 32/47 个样本在 PumpPortal 到达前解析出 image CID，10/47 在到达前完成整张图片。普通 Kubo 仍常在竞速中最快，结论是早事件源加多路竞速，而不是直连或 IPNI 单路替代。
+
+## [R245 · DHT、Pinata 路由与 IPNI entries 提前量复核](rounds/R245.md)
+
+2026-12-22 UTC。VM 36 个唯一 PumpDev metadata CID 合并样本中，隔离 Kubo DHT `findprovs` 36/36 首次查询有 provider，P50 148.84 ms、P90 318.01 ms，25/36 直接含 Pinata；Pinata delegated routing `indexer.pinata.cloud` 34/36 成功，P50 215.50 ms、P90 263.02 ms，32/36 首次查询即成功。复核发现 R244 跟随的公开 `/head` 链不代表 cid.contact 当前扫描链：反走 500 个 `/head` 链广告后，扫描状态暴露的 15 个广告 0 个在其中，Pinata 存在多条/分片广告链。用扫描状态覆盖 84 个广告 entries 后，20 个 correlated CID 只有 4 个命中；其中 1 个早于事件 27.29 秒发布，3 个晚 4.26–14.11 秒，而对应 Pinata delegated routing 已在 163.49–939.20 ms 返回。未验证到可公开使用的 IPNI gossipsub 订阅；entries 不应作为主触发，下一步应测 metadata 首字节、image CID 解析、图片首块和完整图片四个时间点。
