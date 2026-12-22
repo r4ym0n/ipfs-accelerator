@@ -7,6 +7,7 @@ IMAGE='ipfs/kubo:v0.39.0'
 LOCK=threading.Lock()
 OUT=None
 ACTIVE=threading.Semaphore(4)
+WORKERS=[]
 
 def emit(row):
     with LOCK:
@@ -244,7 +245,9 @@ async def listen(seconds,api,control,sock,out):
                 row['kind']='measure_skip';row['reason']='active_cap'
                 emit(row);continue
             emit(row)
-            threading.Thread(target=measure,args=(dict(mint=mint,cid=cid,t0=time.monotonic()),api,control,sock),daemon=True).start()
+            worker=threading.Thread(target=measure,args=(dict(mint=mint,cid=cid,t0=time.monotonic()),api,control,sock),daemon=True)
+            with LOCK:WORKERS.append(worker)
+            worker.start()
     finally:
         for task in tasks:task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
@@ -269,9 +272,13 @@ def main(seconds):
             OUT=out
             emit({'kind':'start','t':time.time(),'seconds':seconds})
             asyncio.run(listen(seconds,api,control,sock,out))
-            deadline=time.monotonic()+10
-            while time.monotonic()<deadline and ACTIVE._value<4:
-                time.sleep(.2)
+            deadline=time.monotonic()+35
+            with LOCK:workers=list(WORKERS)
+            for worker in workers:
+                worker.join(max(0,deadline-time.monotonic()))
+            unfinished=sum(worker.is_alive() for worker in workers)
+            if unfinished:
+                emit({'kind':'warning','reason':'measurement_threads_unfinished','count':unfinished})
             emit({'kind':'end','t':time.time()})
     finally:
         for p in procs:
