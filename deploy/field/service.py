@@ -9,6 +9,8 @@ import os
 import re
 import sys
 import time
+import urllib.parse
+import urllib.request
 import websockets
 import fetchd as f
 import bsc
@@ -135,8 +137,77 @@ class Processor(f.Processor):
         finally:
             self.meta_elapsed = round((time.monotonic_ns()-start)/1e6,3)
 
+    def process_cid_path_image(self, cand, key, cid, ref, prior):
+        # A cached root, or a successful sibling, is not evidence of a local file.
+        normalized = f.image_path_ref(ref)
+        if not normalized:
+            self.finish(cand, key, "failed", cid=cid, error="unsupported_path")
+            return False
+        api = self.args.ipfs_api
+        self.t["image_via"] = "unixfs_path"
+        try:
+            request = json.dumps(dict(api=api, ref=normalized), ensure_ascii=False).encode()
+            result = json.loads(f.unix_post(self.args.accelerator_socket, "/v1/resolve-path",
+                                           request, {"Content-Type": "application/json"}, 5, 4096))
+            dirs, child = result["Directories"], result["Child"]
+            _, path = f.split_ipfs_ref(normalized)
+            if (not dirs or dirs[0] != cid or len(dirs) != path.count("/")
+                    or not all(root(x) == x for x in [*dirs, child])):
+                raise ValueError("invalid path receipt")
+            limit = int(os.getenv("IMAGE_PREFETCH_MB", "4")) << 20
+            if not 1 << 20 <= limit <= 16 << 20:
+                raise ValueError("image budget")
+            # Use the existing leaf/file warming and pin path; never recursively
+            # pin an entire directory of unrelated siblings.
+            pin_query = urllib.parse.urlencode(dict(arg=child, recursive="true", offline="true"))
+            # A completed early transfer is not necessarily pinned yet.
+            # Ask Kubo to traverse the file offline before starting another race.
+            pinned = False
+            if f.ipfs_block_size(api, child) is not None:
+                try:
+                    f.ipfs_api(api, "pin/add?" + pin_query, data=b"", timeout=4)
+                    pinned = True
+                except (OSError, ValueError):
+                    pass
+            if not pinned:
+                w = self.warm_cid(child, "", timeout=self.args.race_timeout, max_bytes=limit)
+                self.t.update(image_ms=w.fetch_ms, pin_ms=w.pin_ms, image_winner=w.winner)
+                pinned = w.ok
+            arg = "/ipfs/" + cid + urllib.parse.unquote(path, errors="strict")
+            query = urllib.parse.urlencode(dict(arg=arg, offline="true", length=limit+1))
+            target = "/api/v0/cat?" + query
+            if api.startswith("unix://"):
+                body = f.unix_post(api[7:], target, b"", {}, 5, limit)
+            else:
+                req = urllib.request.Request(api.rstrip("/") + target, data=b"", method="POST")
+                with urllib.request.urlopen(req, timeout=5) as response:
+                    body = response.read(limit+1)
+            parsed = f.decode_cid(child)
+            if (len(body) > limit or not f.looks_like_image(body[:f.MAX_IMAGE_BYTES])
+                    or (parsed[0] == f.CODEC_RAW and not f.verify_block(parsed, body))):
+                self.finish(cand,key,"failed",cid=cid,error="invalid_path_image",source_url=normalized)
+                return False
+            # The first recursive pin can fail before direct writeback finishes.
+            # Only retry after an offline read proved the complete path exists.
+            if not pinned:
+                f.ipfs_api(api, "pin/add?" + pin_query, data=b"", timeout=4)
+            for directory in dirs:
+                query = urllib.parse.urlencode(dict(arg=directory, recursive="false", offline="true"))
+                f.ipfs_api(api, "pin/add?" + query, data=b"", timeout=4)
+        except Exception as exc:
+            self.t["retryable"] = True
+            self.finish(cand,key,"failed",cid=cid,error="path_"+type(exc).__name__,source_url=normalized)
+            return False
+        self.store.incr("unixfs_path_ready")
+        self.finish(cand,key,"ok",cid=cid,nbytes=len(body),source_url=normalized)
+        return True
+
     def verified_ref(self, cand):
-        img = root(super().fetch_metadata(cand))
+        ref = super().fetch_metadata(cand)
+        path = f.image_path_ref(ref)
+        if path:
+            return path
+        img = root(ref)
         if not img:
             raise ValueError('unsupported image root')
         return 'ipfs://' + img

@@ -96,10 +96,11 @@ class Feed(threading.Thread):
         meta = bool(cand.metadata_ref)
         ref = cand.metadata_ref or cand.image_ref
         cid = self.root(ref)
-        if not cid and not (cand.source == 'fourmeme' and static_path(ref)):
+        path = f.image_path_ref(ref) if not cid and not meta else ""
+        if not cid and not path and not (cand.source == 'fourmeme' and static_path(ref)):
             self.store.incr('bsc_unsupported')
             return
-        value = 'ipfs://'+cid if cid else ref
+        value = 'ipfs://'+cid if cid else (path or ref)
         c = replace(cand, token=token, key=token, event_key=token, seen_ms=seen,
                     symbol='', received_ns=received, metadata_ref=value if meta else '',
                     image_ref='' if meta else value)

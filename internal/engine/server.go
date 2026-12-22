@@ -67,7 +67,12 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	var paths *pathReader
+	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
+		paths = newPaths(n, nil)
+	}
 	pool := &flights{active: make(map[cid.Cid]*flight)}
+	var warmPaths *pathWarmer
 	var download func(cid.Cid, int, bool, bool) func(*flight)
 	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
 		return func(f *flight) {
@@ -81,6 +86,8 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
 							pool.launch(image, "early", false, download(image, earlyLimit, false, earlyLimit > maxBytes))
+						} else if warmPaths != nil {
+							warmPaths.early(b)
 						}
 					}
 					return publish(b)
@@ -89,6 +96,12 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 	}
 	mux := http.NewServeMux()
+	if paths != nil {
+		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
+			store:  func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
+			launch: func(child cid.Cid) { pool.launch(child, "early", false, download(child, earlyLimit, false, true)) }}
+		mux.Handle("POST /v1/resolve-path", warmPaths)
+	}
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(n.peerStats())
@@ -150,6 +163,10 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	})
 	if err != nil {
 		return nil, nil, err
+	}
+	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
+		paths.load = newPaths(n, public).load
+		public.paths = paths
 	}
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = newFallback()

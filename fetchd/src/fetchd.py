@@ -802,8 +802,44 @@ class Store:
                     "candidates": self.db.execute("select count(*) from candidates").fetchone()[0]}
 
 
+def image_path_ref(ref):
+    """Normalize a named path locally. Never dial the host embedded in metadata."""
+    if os.getenv("ENABLE_UNIXFS_PATHS") != "1" or not isinstance(ref, str) or len(ref) > 4096:
+        return ""
+    try:
+        u = urllib.parse.urlsplit(ref.strip())
+        if u.username is not None or u.password is not None:
+            return ""
+        if u.scheme == "ipfs":
+            key = u.netloc + u.path
+        elif u.scheme in ("http", "https") and u.netloc and u.path.startswith("/ipfs/"):
+            key = u.path[6:]
+        elif not u.scheme and not u.netloc:
+            key = u.path.removeprefix("/ipfs/")
+        else:
+            return ""
+        cid, *names = key.split("/")
+        if not 1 <= len(names) <= 4 or len(cid) > 100:
+            return ""
+        parsed = decode_cid(cid)
+        if not parsed or parsed[:2] != (112, 18) or len(parsed[2]) != 32:
+            return ""
+        clean = []
+        for name in names:
+            name = urllib.parse.unquote(name, errors="strict")
+            if (not name or name in (".", "..") or len(name.encode()) > 255
+                    or any(c in "/\\%" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
+                return ""
+            clean.append(urllib.parse.quote(name, safe=""))
+        return "ipfs://" + cid + "/" + "/".join(clean)
+    except (ValueError, UnicodeError):
+        return ""
+
+
 def image_key(ref):
-    cid = cid_from_ref(ref)
+    cid, path = split_ipfs_ref(ref)
+    if cid and path:
+        return "path:" + hashlib.sha256((cid + path).encode()).hexdigest()
     if cid:
         return "cid:" + cid
     return "url:" + hashlib.sha256((ref or "").encode()).hexdigest()
@@ -1026,7 +1062,7 @@ class Processor:
         prior = self.store.image_row(key)
         cid, path = split_ipfs_ref(ref)
         self.t["image_cid"] = cid
-        if prior and prior[0] == "ok":
+        if not path and prior and prior[0] == "ok":
             existing_cid = cid or prior[1]
             if existing_cid and ipfs_present(self.args.ipfs_api, existing_cid):
                 self.store.incr("images_dedup_hit")

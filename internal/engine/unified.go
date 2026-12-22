@@ -28,7 +28,7 @@ func UnifiedGateway(original http.Handler, socket string, aggressive bool) http.
 		if !v2 {
 			var ok bool
 			key, ok = strings.CutPrefix(r.URL.Path, "/ipfs/")
-			if !ok || !aggressive {
+			if !ok || !aggressive || strings.Contains(key, "/") {
 				original.ServeHTTP(w, r)
 				return
 			}

@@ -39,7 +39,7 @@
     curl -sS -D - -o /dev/null "http://127.0.0.1:18080/ipfs/$CID"
     docker compose logs --tail 100 accelerator | grep gateway_read
 
-入口支持 GET、HEAD 和单文件 Range 读取。阈值内范围请求仍会读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，GATEWAY_MAX_FILE_MB 为 1–16 的整数，默认 4 MiB。超过阈值后由本机 Kubo 流式返回，日志 winner 为 kubo_stream。入口不提供目录、子路径、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
+入口支持 GET、HEAD 和单文件 Range 读取。阈值内范围请求仍会读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，GATEWAY_MAX_FILE_MB 为 1–16 的整数，默认 4 MiB。超过阈值后由本机 Kubo 流式返回，日志 winner 为 kubo_stream。可按下文开启普通目录子路径。入口不提供目录列表、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
 
 每个新的共享任务立即向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 4.5 秒，后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若 4.5 秒内还无法判断文件大小，仍可能 504。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
 
@@ -130,7 +130,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 ## 边界与运维
 
-默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
+默认只处理 PumpDev 的 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
 停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.6-dev 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
@@ -227,3 +227,11 @@ PINATA_RPM=30
 - ENABLE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
 - ENABLE_DAG_HTTP=1 需要 ENABLE_GATEWAY=1 和 ENABLE_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 ENABLE_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
 - 回退时将两个 ENABLE_DAG 开关均设为 0，IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。
+
+## 原路径图片预热
+
+更新镜像后，设置 ENABLE_UNIXFS_PATHS=1 并重新创建 accelerator。默认 0。预热只需要原有订阅、加速器内部 socket 和 Kubo，允许 ENABLE_GATEWAY=0。IPFS_GATEWAY 仍指向本机 Kubo。原始 /ipfs/ 网关如已启用也支持精确子路径，standard 与 aggressive 均返回子文件原始字节。/ipfs_v2/ 仍只处理根 CID。
+
+支持 metadata.image 的 ipfs://CID/album/logo.png 或 https://host/ipfs/CID/0。BSC 直接图片也支持 IPFS 子路径。按名字精确匹配最多四级普通 UnixFS 目录，不列目录、不猜文件、不访问引用里的主机。只保留所需目录块和文件，目录非递归固定，目标文件递归固定，注意 Kubo 容量。已有原图预热的外部候选策略会用于解析出的子 CID。
+
+预热成功看 preheat 中 ok=true 且 image_via=unixfs_path。unixfs_early 仅指目录解析及写入阶段。可在同一 Kubo 仓库用 ipfs --offline cat /ipfs/CID/album/logo.png 复核。Kubo RPC 若有白名单须允许内部调用 cat、pin/add、block/stat、block/put 等，管理端口不得公开。回退时设置 ENABLE_UNIXFS_PATHS=0 并重建容器，已有固定内容不会自动解除。
