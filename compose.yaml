@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.4.0-dev.1
+    image: ipfs-accelerator:0.4.0-rc.1
     pull_policy: never
     network_mode: host
     init: true
@@ -46,6 +46,8 @@ services:
       PINATA_RPM: "${GATEWAY_PINATA_RPM-${PINATA_RPM:-60}}"
       METADATA_DELAY_MS: "${GATEWAY_METADATA_DELAY_MS-${METADATA_DELAY_MS:-25}}"
       LOGO_DELAY_MS: "${GATEWAY_LOGO_DELAY_MS-${LOGO_DELAY_MS:-50}}"
+      ENGINE_PROVIDER_RACE: "${ENGINE_PROVIDER_RACE:-1}"
+      GATEWAY_PINATA_RAW: "${GATEWAY_PINATA_RAW:-0}"
       ACCELERATOR_PEERS: "${ENGINE_PEERS-${ACCELERATOR_PEERS:-}}"
       ACCELERATOR_EXTRA_PEERS: "${ENGINE_EXTRA_PEERS-${ACCELERATOR_EXTRA_PEERS:-}}"
       GATEWAY_MAX_FILE_MB: "${GATEWAY_MAX_FILE_MB:-8}"
@@ -76,7 +78,7 @@ services:
         max-file: "${LOG_MAX_FILES:-3}"
   ab:
     profiles: ["ab"]
-    image: ipfs-accelerator:0.4.0-dev.1
+    image: ipfs-accelerator:0.4.0-rc.1
     pull_policy: never
     network_mode: host
     entrypoint: ["python", "ab.py"]
@@ -120,7 +122,7 @@ services:
       GOMAXPROCS: "2"
       GOMEMLIMIT: 320MiB
   logo:
-    image: ipfs-accelerator-logo:0.4.0-dev.1
+    image: ipfs-accelerator-logo:0.4.0-rc.1
     pull_policy: never
     profiles: ["logo"]
     build:

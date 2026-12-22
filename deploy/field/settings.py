@@ -103,7 +103,7 @@ def config():
             seen[url] = field
     if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
-    for flag in ('ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+    for flag in ('ENGINE_PROVIDER_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
@@ -190,11 +190,11 @@ def effective_features():
     return dict(
         app_mode=os.getenv('APP_MODE', 'auto'),
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
-                     ipfs_v2=gateway, pinata_http=pinata, filebase_http=filebase,
+                     ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
         preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),
-        shared=dict(dag_batch=on('ENABLE_DAG_BATCH'), unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
+        shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", dag_batch=on('ENABLE_DAG_BATCH'), unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
         inactive=inactive)
 

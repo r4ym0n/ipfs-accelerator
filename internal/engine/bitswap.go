@@ -28,14 +28,16 @@ import (
 const protocolID = "/ipfs/bitswap/1.2.0"
 
 type source struct {
+	health                 providerHealth
 	addr                   peer.AddrInfo
 	wins, misses, attempts atomic.Uint64
 	mu                     sync.Mutex
 	waiting                map[cid.Cid]map[chan blocks.Block]bool
 }
 type Network struct {
-	h       host.Host
-	sources map[peer.ID]*source
+	adaptive bool
+	h        host.Host
+	sources  map[peer.ID]*source
 }
 
 func Open(addresses []string) (*Network, error) {
@@ -56,7 +58,7 @@ func Open(addresses []string) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &Network{sources: map[peer.ID]*source{}}
+	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", sources: map[peer.ID]*source{}}
 	for _, a := range infos {
 		n.sources[a.ID] = &source{addr: a, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}
@@ -152,28 +154,7 @@ func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 	if p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
 		return result{}, errors.New("unsupported CID")
 	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	answers := make(chan result, len(n.sources))
-	for id, s := range n.sources {
-		go func() { answers <- result{n.ask(ctx, s, c), id} }()
-	}
-	for range n.sources {
-		select {
-		case <-ctx.Done():
-			return result{}, ctx.Err()
-		case r := <-answers:
-			if r.block == nil || len(r.block.RawData()) > maxBytes {
-				continue
-			}
-			got, e := p.Sum(r.block.RawData())
-			if e == nil && got.Equals(c) {
-				n.sources[r.id].wins.Add(1)
-				return r, nil
-			}
-		}
-	}
-	return result{}, errNoBlock
+	return n.raceProviders(ctx, c, 45*time.Millisecond, n.ask)
 }
 
 // Fetch visits only UnixFS files. Process one bounded wave of siblings at a time.

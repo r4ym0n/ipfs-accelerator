@@ -29,6 +29,7 @@ type gatewayReader struct {
 	active          map[cid.Cid]*sharedRead
 	slots           chan struct{}
 	failures        map[cid.Cid]recentFailure
+	pinata          *rawFallback
 	fallback        *rawFallback
 	base            string
 	client          *http.Client
@@ -205,7 +206,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c = child
 		w.Header().Set("X-Resolved-Cid", c.String())
 	}
-	j, joined, reason := g.admit(c)
+	j, joined, reason := g.admitRead(c, r.Context().Value(previewRequest{}) == true)
 	if j == nil {
 		g.log.Info("gateway_reject", "cid", c.String(), "reason", reason)
 		w.Header().Set("Retry-After", "1")
@@ -280,6 +281,10 @@ const (
 )
 
 func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
+	return g.admitRead(c, false)
+}
+
+func (g *gatewayReader) admitRead(c cid.Cid, preview bool) (*sharedRead, bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if j := g.active[c]; j != nil {
@@ -298,6 +303,9 @@ func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
 	}
 	g.jobs++
 	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+	if preview {
+		ctx = context.WithValue(ctx, previewRequest{}, true)
+	}
 	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1}
 	g.active[c] = j
 	select {
@@ -377,6 +385,21 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		return false
 	}
 	launch(true)
+	var pinDelay <-chan time.Time
+	var pinResult <-chan []byte
+	if g.pinata != nil && !g.pinata.stopped.Load() && ctx.Value(previewRequest{}) != true {
+		pinDelay = time.After(remainingHedge(g.pinata.delay, f, time.Now()))
+	}
+	startPin := func() {
+		pinDelay = nil
+		ch := make(chan []byte, 1)
+		pinResult = ch
+		go func() {
+			data, reason := g.pinata.get(ctx, c)
+			g.log.Info("gateway_pinata_raw", "cid", c.String(), "result", reason, "elapsed_ms", time.Since(started).Milliseconds())
+			ch <- data
+		}()
+	}
 	if g.fallback != nil && !g.fallback.stopped.Load() {
 		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
@@ -423,7 +446,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			if delay != nil && ctx.Err() == nil {
 				hedge()
 			}
-			if fallback == nil {
+			if pinDelay != nil && ctx.Err() == nil {
+				startPin()
+			}
+			if fallback == nil && pinResult == nil {
 				return
 			}
 		}
@@ -463,6 +489,22 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			default:
 			}
 			hedge()
+		case <-pinDelay:
+			select {
+			case <-peer:
+				if directReady() {
+					return
+				}
+			default:
+			}
+			startPin()
+		case data := <-pinResult:
+			pinResult = nil
+			if data != nil && len(data) <= g.limit {
+				out.gatewayReply = gatewayReply{data: data, status: 200}
+				out.winner = "pinata"
+				return
+			}
 		case data := <-fallback:
 			fallback = nil
 			if data != nil && len(data) <= g.limit {

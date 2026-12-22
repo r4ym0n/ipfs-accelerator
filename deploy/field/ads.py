@@ -17,6 +17,8 @@ stats = Counter()
 
 
 def event(kind, **row):
+    if kind in ('head','ad','page','page_error','error','gap'):
+        stats[kind] += 1
     if kind == 'page' and row['mh']:
         try:
             pages.put_nowait((time.monotonic(),row['mh']))
@@ -69,7 +71,11 @@ def run():
     while not watch.halt.is_set():
         observer = threading.Thread(target=watch.run,args=(300,),daemon=True)
         observer.start()
+        next_report = time.monotonic() + 30
         while observer.is_alive() and not watch.halt.is_set():
+            if time.monotonic() >= next_report:
+                emit('advertisements',**stats)
+                next_report = time.monotonic() + 30
             try:
                 at, keys = pages.get(timeout=1)
             except queue.Empty:

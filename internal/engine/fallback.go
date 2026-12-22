@@ -12,6 +12,8 @@ import (
 )
 
 type rawFallback struct {
+	host    string
+	reserve func(context.Context) bool
 	whole   bool
 	leaf    bool
 	log     *slog.Logger
@@ -71,6 +73,12 @@ func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]by
 		}
 	}()
 	url := "https://ipfs.filebase.io/ipfs/" + c.String()
+	if f.host != "" {
+		if f.reserve == nil || !f.reserve(ctx) {
+			return nil, "budget"
+		}
+		url = "https://" + f.host + "/ipfs/" + c.String()
+	}
 	limit := int64(maxBytes)
 	if plan == nil {
 		url += "?format=raw"
@@ -84,7 +92,7 @@ func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]by
 	if plan == nil {
 		req.Header.Set("Accept", "application/vnd.ipld.raw")
 	}
-	req.Header.Set("User-Agent", "ipfs-accelerator/0.3")
+	req.Header.Set("User-Agent", "ipfs-accelerator/0.4")
 	res, err := f.client.Do(req)
 	if err != nil {
 		return nil, "transport"

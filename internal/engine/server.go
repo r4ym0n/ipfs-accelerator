@@ -193,7 +193,14 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 	}
 	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
-		mux.Handle("GET /ipfs/", public)
+		public.pinata = pinataFallback(path)
+		if public.pinata != nil {
+			public.pinata.log = public.log
+			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
+		}
+		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
+			public.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewRequest{}, true)))
+		})
 		return mux, pool.obs.observe(UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive")), nil
 	}
 	return mux, pool.obs.observe(public), nil

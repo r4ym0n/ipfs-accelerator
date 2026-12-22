@@ -457,9 +457,10 @@ def direct_warm(path, api, cid, limit, timeout, source=None):
     start = time.monotonic()
     request = json.dumps({"cid": cid, "limit": limit, "api": api, "metadata": limit == MAX_META_BYTES}).encode()
     target = "/v1/warm"
-    if source == "ipni":
+    if source in ("ipni","platform","solana","bsc","retry"):
+        priority = "background" if source == "retry" else ("confirmed" if source in ("solana","bsc") else "speculative")
         target = "/v1/tasks"
-        request = json.dumps({"cid": cid, "source": source, "kind": "metadata", "priority": "speculative"}).encode()
+        request = json.dumps({"cid": cid, "source": source, "kind": "metadata" if limit == MAX_META_BYTES else "image", "priority": priority}).encode()
     ack = json.loads(unix_post(path, target, request, {"Content-Type": "application/json"},
                                min(6.5, timeout), 4096))
     if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 64:
@@ -969,9 +970,11 @@ class Processor:
         pin = self.start_pin(cid)
         parsed = decode_cid(cid)
         accelerator = getattr(self.args, "accelerator_socket", "")
+        source = self.t.get("task_source")
         def direct():
             try:
-                result = direct_warm(accelerator, self.args.ipfs_api, cid, max_bytes, timeout)
+                result = direct_warm(accelerator, self.args.ipfs_api, cid, max_bytes, timeout,
+                                     **({"source": source} if source else {}))
             except Exception:
                 self.store.incr("direct_miss")
                 raise
@@ -1048,6 +1051,8 @@ class Processor:
 
     def process(self, cand):
         self.t = {}
+        if cand.chain in ("bsc", "solana"):
+            self.t["task_source"] = "retry" if cand.attempt else cand.chain
         self.store.incr("candidates_seen")
         ref = cand.image_ref
         if cand.metadata_ref:
@@ -1432,7 +1437,8 @@ class BscFlapWSSource(threading.Thread):
 
 class EarlyRoots:
     """Optional speculative work, independent of the persistent worker queue."""
-    def __init__(self, path, api, send=direct_warm):
+    def __init__(self, path, api, send=direct_warm, source=None):
+        self.source = source
         self.path, self.api, self.send = path, api, send
         self.lock = threading.Lock()
         self.active = set()
@@ -1448,7 +1454,8 @@ class EarlyRoots:
 
         def run():
             try:
-                self.send(self.path, self.api, cid, MAX_META_BYTES if meta else MAX_IMAGE_BYTES, 6.5)
+                self.send(self.path, self.api, cid, MAX_META_BYTES if meta else MAX_IMAGE_BYTES, 6.5,
+                          **({"source": self.source} if self.source else {}))
             except Exception:
                 # Regular fetchd still owns fallback, verification, pin and retries.
                 pass
@@ -1791,7 +1798,7 @@ def main(bsc_factory=None):
                                           base_url=args.fourmeme_base))
     if args.enable_solana:
         if args.pumpportal_ws:
-            early = EarlyRoots(args.accelerator_socket, args.ipfs_api) if args.early_ws_roots else None
+            early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
             sources.append(PumpPortalWSSource(q, store, args.pumpportal_ws, early))
         if args.solana_chord_poll or not args.pumpportal_ws:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,

@@ -32,11 +32,12 @@ def read(base, cid, deadline, meta, row):
     url = urlsplit(base)
     conn = http.client.HTTPConnection(url.hostname, url.port, timeout=max(.001, deadline-time.monotonic()))
     limit = (1 if meta else 32) << 20
+    decode = not meta and os.getenv('AB_DECODE') == '1'
     data = bytearray()
     digest = hashlib.sha256()
     size = 0
     try:
-        conn.request('GET', '/ipfs/'+cid, headers={'User-Agent':'ipfs-accelerator-ab/0.3'})
+        conn.request('GET', '/ipfs/'+cid, headers={'User-Agent':'ipfs-accelerator-ab/0.4'})
         with conn.getresponse() as res:
             for key in ('Winner','Flight','Bitswap'):
                 value = res.getheader('X-Accelerator-'+key)
@@ -57,8 +58,8 @@ def read(base, cid, deadline, meta, row):
                 if size > limit:
                     raise ValueError('too_large')
                 digest.update(chunk)
-                if meta or len(data) < 256:
-                    data.extend(chunk if meta else chunk[:256])
+                if meta or decode or len(data) < 256:
+                    data.extend(chunk if meta or decode else chunk[:256])
             if not size or length is not None and size != length:
                 raise ValueError('incomplete')
     finally:
@@ -72,6 +73,17 @@ def read(base, cid, deadline, meta, row):
         return root(obj.get('image') if isinstance(obj, dict) else None)
     if not fetchd.looks_like_image(data):
         raise ValueError('image_format')
+    if decode:
+        import io
+        from PIL import Image
+        try:
+            with Image.open(io.BytesIO(data), formats=['JPEG','PNG','WEBP','GIF']) as im:
+                if im.width * im.height > 16000000:
+                    raise ValueError('image_format')
+                im.load()
+                row['decoded'] = im.format
+        except (OSError, Image.DecompressionBombError, SyntaxError, ValueError) as exc:
+            raise ValueError('image_format') from exc
     row['bytes'] = size
 
 

@@ -81,3 +81,16 @@ def test_large_prefix_budget(tmp_path):
             await u.fetch(raw(b'another'),'pinata')
         assert len(calls)==3
     asyncio.run(test())
+
+def test_raw_and_thumbnail_share_budget(tmp_path,monkeypatch):
+    async def run():
+        worker=Unified(str(tmp_path/'missing'),'https://example.invalid',2)
+        async with TestClient(TestServer(worker.app())) as client:
+            monkeypatch.setenv('GATEWAY_PINATA_RAW','0')
+            assert (await client.post('/reserve')).status==429
+            monkeypatch.setenv('GATEWAY_PINATA_RAW','1')
+            assert worker.budget.take()
+            assert (await client.post('/reserve')).status==204
+            assert (await client.post('/reserve')).status==429
+            assert not worker.budget.take()
+    asyncio.run(run())

@@ -281,7 +281,7 @@ class SanitizedWarnings(logging.Handler):
 
 
 def bsc_sources(args, q, store):
-    early = f.EarlyRoots(args.accelerator_socket, args.ipfs_api)
+    early = f.EarlyRoots(args.accelerator_socket, args.ipfs_api, source="bsc")
     return bsc.sources(args,q,store,early,root)
 
 

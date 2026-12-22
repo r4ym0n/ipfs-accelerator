@@ -117,9 +117,16 @@ class Unified(Gateway):
         return web.Response(body=item.data, headers={'X-Content-Kind':item.kind,
                              'X-Source':src,'X-Flight':flight})
 
+    async def reserve(self,request):
+        # Same rolling minute as previews and thumbnail retries.
+        if os.getenv('GATEWAY_PINATA_RAW') != '1' or not self.budget.take():
+            return web.Response(status=429)
+        return web.Response(status=204)
+
     def app(self):
         app=web.Application()
         app.cleanup_ctx.append(self.lifecycle)
+        app.router.add_post('/reserve', self.reserve)
         app.router.add_get('/{kind:auto|metadata|logo}/{cid}',self.handle,allow_head=False)
         return app
 

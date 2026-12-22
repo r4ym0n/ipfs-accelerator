@@ -224,3 +224,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 
 - [R229 任务分级与接管](../docs/rounds/R229.md) · internal/engine/task_test.go
 - [R230 真实 CID 接管回放](../docs/rounds/R230.md) · deploy/r229/
+
+- [R231](../docs/rounds/R231.md) 与 [R232](../docs/rounds/R232.md) 使用 [replay.py](../deploy/r231/replay.py) 和 [summary.py](../deploy/r231/summary.py) 复测慢 CID、隔离双节点解码、广播接入。
