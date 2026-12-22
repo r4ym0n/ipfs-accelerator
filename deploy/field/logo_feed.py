@@ -1,0 +1,54 @@
+"""Nonblocking, bounded delivery of accepted root CIDs to the loopback sidecar."""
+import http.client
+import json
+import os
+import re
+import threading
+import time
+
+class LogoFeed:
+    def __init__(self, port):
+        self.port = int(port)
+        if not 1 <= self.port <= 65535:
+            raise ValueError('LOGO_PORT')
+        self.active = set()
+        self.lock = threading.Lock()
+
+    def offer(self, cid, meta=True):
+        if not isinstance(cid, str) or not re.fullmatch(r'Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{58}', cid):
+            return False
+        path = ('/metadata/' if meta else '/logo/') + cid
+        with self.lock:
+            if path in self.active or len(self.active) >= 4:
+                return False
+            self.active.add(path)
+        try:
+            threading.Thread(target=self._send, args=(path,),daemon=True).start()
+        except RuntimeError:
+            with self.lock:
+                self.active.discard(path)
+            return False
+        return True
+
+    def _send(self,path):
+        t=time.monotonic()
+        conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=5.5)
+        try:
+            conn.request('GET',path)
+            with conn.getresponse() as r:
+                r.read((1<<20)+1)
+                status=r.status
+        except (OSError,http.client.HTTPException) as exc:
+            status=type(exc).__name__
+        finally:
+            conn.close()
+            with self.lock:
+                self.active.discard(path)
+        _,kind,cid=path.split('/')
+        print(json.dumps(dict(event='logo_feed',kind=kind,cid=cid,status=status,
+                              ms=round((time.monotonic()-t)*1000,2))),flush=True)
+
+def configured():
+    if os.getenv('LOGO_PREHEAT','0')=='1' and os.getenv('LOGO_METADATA','0')=='1':
+        return LogoFeed(os.getenv('LOGO_PORT','30900'))
+    return None

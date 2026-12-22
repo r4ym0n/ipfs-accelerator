@@ -12,6 +12,7 @@ import time
 import websockets
 import fetchd as f
 import bsc
+import logo_feed
 
 
 def root(ref):
@@ -41,6 +42,7 @@ def parse(event):
 class FieldStore(f.Store):
     def __init__(self,path):
         super().__init__(path)
+        self.logo_feed = logo_feed.configured()
         mode = self.db.execute("pragma journal_mode=WAL").fetchone()[0]
         self.db.execute("pragma synchronous=FULL")
         emit("sqlite",journal=mode,synchronous="FULL")
@@ -81,6 +83,12 @@ class FieldStore(f.Store):
                 count('queue_dropped')
             emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
             return False
+        if self.logo_feed:
+            meta = bool(cand.metadata_ref)
+            cid = root(cand.metadata_ref if meta else cand.image_ref)
+            if cid:
+                offered = self.logo_feed.offer(cid, meta=meta)
+                emit('logo_offer', chain=cand.chain, cid=cid, metadata=meta, offered=offered)
         return True
 
 

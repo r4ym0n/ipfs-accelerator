@@ -10,3 +10,4 @@
 !deploy/r129/probe.py
 
 !cmd/ab-kubo/*.go
+!deploy/field/logo.lock

@@ -1,6 +1,6 @@
-# ipfs-accelerator v0.3.0-rc.4 外接 IPFS 试点
+# ipfs-accelerator v0.3.0-rc.5 外接 IPFS 试点
 
-运行环境为 Linux x86_64 与 Docker Compose v2。只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
+运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
 ## 一条命令
 
@@ -132,7 +132,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 默认只处理 PumpDev 的 IPFS 根 CID，HTTPS 外链和子路径未覆盖。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.4 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.5 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
 ## 已有旁路升级
 
@@ -180,3 +180,31 @@ docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-iso
 容器使用独立网络和临时存储，不发布端口，不读取现场 IPFS_API 或 IPFS_GATEWAY。测试会额外运行两个 Kubo 和一个加速器，占用 CPU、内存和公网带宽，建议在测试机上运行。日志 ab_isolation 确认不同节点身份、只在 B 存在的探测块。两边 Kubo 使用相同预连目标。A 直读，B 开启定向 Bitswap 和提前取图，无独立预热订阅和 Filebase。查看 ab_summary。两边共享物理出口，实验衡量整条加速路径的差异。原 ab profile 仍可用于比较现场入口。
 
 网关对 Bitswap 结果完成校验和组装后可直接交付，写回与下载并发。bitswap_writeback 记录 verified、write_ok、written 和 after_fetch_ms。最后一项是下载结束后等待写入的时间。预热接口仍等待确认。进程退出可能丢失未完成的写入。
+
+### 可选 Logo 试点
+
+只供同机可信应用调用。使用前在 Pinata 专属网关允许实验机出口 IP，把 .env 中 PINATA_HOST 填成专属域名（不含协议和路径）。沿用 IPFS_GATEWAY 和 IPFS_ALLOW_DOCKER0。只启动独立服务：
+
+```sh
+docker compose --profile logo up -d --build --no-deps logo
+docker compose logs -f logo
+```
+
+GET http://127.0.0.1:30900/logo/<CID>，仅支持根 CID、SHA-256、raw 或 dag-pb，按比例缩小到最长边 240，输出静态 WebP。只取首帧。响应头 X-Logo-Source 与 X-Logo-Flight 标注来源、合并和缓存。不会代理 /ipfs/ 或管理 API。不是原始内容证明，不要用缩略图替代原 CID 原图做校验。
+
+LOGO_PORT 修改回环端口，LOGO_DELAY_MS 为 Kubo 领先时间（默认 50，允许 0–300 ms）。失败或等待到期会向付费 Pinata 发送公开 CID，可能产生费用。不要直接向公网开放。内存缓存最多 1024 条和 32 MiB，重启清空。单进程最多 8 个不同 CID 同时读取，超载 503，两路失败 502。原图限 16 MiB、1600 万像素，远端变体限 512 KiB。停止用 docker compose --profile logo stop logo。
+
+### Metadata 竞速与 Logo 预取
+
+在 logo profile 内额外设置 LOGO_METADATA=1 才会启用。METADATA_DELAY_MS 默认为 25，取值 0–300。离线包的 image.tar 同时包含 accelerator 和 logo 镜像。已 docker load 的离线环境启动时省略 --build。配置好 PINATA_HOST 和 IPFS_GATEWAY 后重建 logo 即可。请求 GET /metadata/<CID> 得到未经改写的 JSON，读取 image 字段中的根 CID，再向同一服务 GET /logo/<图片CID>。检查响应头 X-Metadata-Source、X-Metadata-Flight 与 X-Logo-Source、X-Logo-Flight。标准 /ipfs/ 和原有后台预热器保持原行为。
+
+Kubo 先发，请求仍在等待或先失败才启动 Pinata。只接受 1 MiB 内的 JSON 对象，按 CID 校验 raw 或常见的单块 UnixFS File。分块、带特殊 UnixFS 元数据的 DAG 可能校验不通过，两路都失败返回 502，调用方可回原 /ipfs/。校验后只对支持的 IPFS 根图片 CID 发起一次预取，忽略外部 URL 和目录路径，不访问 metadata 指定的任意主机。图片队列繁忙时跳过主动预取。Logo 用于展示，不能证明原图内容。两类缓存独立，各限 32 MiB 和 1024 条。仅 metadata 请求也可能产生两次付费网关调用，日志的 pin_attempt 统计启动尝试，不代表计费账单。
+
+### 让订阅器自动触发预取
+
+两项开关 LOGO_METADATA=1 与 LOGO_PREHEAT=1 同时开启，并启动 logo profile，才会从 accelerator 调用回环服务。建议先在隔离机器使用。保留已有 Kubo、链和订阅配置，填写允许该机出口访问的 PINATA_HOST，使用同一个 LOGO_PORT。复现实验时设置 PINATA_RPM=30（默认 60）。默认启动不会打开此功能。
+
+    docker compose --profile logo up -d --build logo accelerator
+    docker compose logs -f logo accelerator
+
+已接受的 Solana、BSC 根 CID 自动调用 /metadata/<CID> 或 /logo/<CID>，客户端仍须读这些回环接口才能复用缩略图缓存。原 /ipfs/ 不使用此缓存。每个已接受事件可能产生付费外部调用，即便没有最终客户端。外部调用会向 Pinata 披露公开的 CID。上限按单进程最近 60 秒内两个阶段的尝试次数计算，0 为仅用本机 Kubo。检查 logo_offer、logo_feed、pin_headers、metadata 和 logo 日志。budget 表示限额跳过，pin_attempt 表示已尝试，不是实际账单。回滚时关闭 LOGO_PREHEAT 并重建 accelerator，停止 logo。

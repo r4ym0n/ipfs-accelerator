@@ -4,7 +4,9 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-rc.4 隔离试点
+## v0.3.0-rc.5 隔离试点
+
+[可选 Metadata 与 Logo 服务](deploy/field/README.md#可选-logo-试点) 提供独立的 240 px WebP 接口。见 [R200](docs/rounds/R200.md)、[R201](docs/rounds/R201.md)、[R202](docs/rounds/R202.md)。自动预热和限额见 [R206](docs/rounds/R206.md) 与[配置](deploy/field/README.md#让订阅器自动触发预取)。
 
 [独立双节点测速](deploy/field/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 
