@@ -1,4 +1,4 @@
-import hashlib,queue,unittest
+import email.utils,hashlib,queue,unittest
 import analyze_shadow,chain_check,multichain_shadow as m
 
 class TestShadow(unittest.TestCase):
@@ -62,6 +62,17 @@ class TestShadow(unittest.TestCase):
         ]
         result=analyze_shadow.summarize(rows)
         self.assertEqual(result['events_image_ready_before'],1)
+
+    def test_analyze_keeps_earliest_publication(self):
+        mh='1220'+hashlib.sha256(b'x').hexdigest()
+        rows=[
+            {'kind':'scan_page','t':4.0,'ad':'new','entries':'e','page':0,'mh':[mh],'last_modified':email.utils.formatdate(4.0)},
+            {'kind':'scan_page','t':4.5,'ad':'old','entries':'e','page':0,'mh':[mh],'last_modified':email.utils.formatdate(1.0)},
+            {'kind':'create','t':3.0,'mint':'mint','cid':'cid','mh':mh},
+        ]
+        row=analyze_shadow.summarize(rows)['correlated'][0]
+        self.assertFalse(row['entry_before_scan'])
+        self.assertTrue(row['entry_before_publish'])
 
     def test_base58_roundtrip_empty_one(self):
         self.assertEqual(chain_check.b58decode('1'),b'\0')

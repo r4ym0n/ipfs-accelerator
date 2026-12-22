@@ -36,7 +36,11 @@ def summarize(rows):
             lm=parse_http_date(r.get('last_modified',''))
             if lm:scan_lags.append((r['t']-lm)*1000)
             for i,mh in enumerate(r.get('mh') or []):
-                entries.setdefault(mh,{'scan_t':r['t'],'published_t':lm,'ad':r.get('ad'),'page':r.get('page'),'index':i,'entries':r.get('entries'),'n':r.get('n')})
+                info={'scan_t':r['t'],'published_t':lm,'ad':r.get('ad'),'page':r.get('page'),'index':i,'entries':r.get('entries'),'n':r.get('n')}
+                if mh not in entries:
+                    entries[mh]=info
+                elif lm and (not entries[mh].get('published_t') or lm<entries[mh]['published_t']):
+                    entries[mh]['published_t']=lm
         elif r.get('kind')=='probe_result' and r.get('mh'):
             probes[r['mh']]=r
         elif r.get('kind')=='image_result' and r.get('meta_mh'):
