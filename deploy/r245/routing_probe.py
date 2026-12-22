@@ -29,7 +29,11 @@ def wait_api(api,secs=10):
 
 def start_node(name,port):
     run_cmd('docker','rm','-f',name)
-    subprocess.run(['docker','run','-d','--rm','--name',name,'-p',f'127.0.0.1:{port}:5001',IMAGE],check=True,stdout=subprocess.DEVNULL)
+    binding=f'127.0.0.1:{port}:5001' if port else '127.0.0.1::5001'
+    subprocess.run(['docker','run','-d','--rm','--name',name,'-p',binding,IMAGE],check=True,stdout=subprocess.DEVNULL)
+    if not port:
+        template='{{(index (index .NetworkSettings.Ports "5001/tcp") 0).HostPort}}'
+        port=int(subprocess.check_output(['docker','inspect','-f',template,name],text=True).strip())
     api=f'http://127.0.0.1:{port}'
     if not wait_api(api):
         raise RuntimeError(name+' not ready')
@@ -223,7 +227,7 @@ def main(seconds=300,max_cids=16,outpath='runs/r245/routing-live.jsonl'):
     os.makedirs('runs/r245',exist_ok=True)
     name='r245-dht-'+str(os.getpid());api=None
     try:
-        api=start_node(name,45801)
+        api=start_node(name,0)
         with open(outpath,'w') as out:
             global OUT
             OUT=out
