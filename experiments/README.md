@@ -236,3 +236,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R240](../docs/rounds/R240.md) 使用 deploy/r240/tail.py 与 report.py 复算 R239 超时和新节点回放。
 
 - [R241](../docs/rounds/R241.md) 使用 [图片提示回归](../deploy/field/test_image_hints.py) 验证双字段和跨来源去重。
+
+- [R242](../docs/rounds/R242.md) 多 Kubo 竞速独立原型补录；脚本保留在 deploy/r194，构建和复算入口为 build.sh、live.py、feed.py、feed_report.py。
