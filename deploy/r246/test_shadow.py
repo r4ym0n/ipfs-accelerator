@@ -1,6 +1,6 @@
 import email.utils,hashlib,queue,unittest
 from unittest import mock
-import analyze_shadow,chain_check,multichain_shadow as m
+import analyze_shadow,chain_check,multichain_shadow as m,oracle_check
 
 class TestShadow(unittest.TestCase):
     def test_metadata_cid_raw(self):
@@ -86,6 +86,10 @@ class TestShadow(unittest.TestCase):
             m.scan_ad('limit',2.0,'test',state,probeq,depth=0,max_backfill=1)
         ads=[r['ad'] for r in rows if r['kind']=='scan_ad']
         self.assertEqual(ads,['limit','prev'])
+
+    def test_oracle_keeps_reused_metadata_events(self):
+        rows=[{'mh':'same','entry_before_scan':True,'mint':'a'},{'mh':'same','entry_before_scan':True,'mint':'b'}]
+        self.assertEqual([r['mint'] for r in oracle_check.selected_rows(rows)],['a','b'])
 
     def test_base58_roundtrip_empty_one(self):
         self.assertEqual(chain_check.b58decode('1'),b'\0')

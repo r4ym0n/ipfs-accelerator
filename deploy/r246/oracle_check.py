@@ -71,15 +71,16 @@ def check(row,entries,api):
 def interesting(row):
     return row.get('entry_before_scan') or row.get('entry_before_publish')
 
+def selected_rows(correlated):
+    return [row for row in correlated or [] if interesting(row)]
+
 def main(raw_path,analysis_path,outpath):
     rows=load_rows(raw_path);entries=entry_index(rows);analysis=json.load(open(analysis_path))
     name='r246-oracle-'+str(os.getpid());api=None
     try:
         api=m.start_node(name)
-        checked=[];seen=set()
-        for row in analysis.get('correlated') or []:
-            if not interesting(row) or row.get('mh') in seen:continue
-            seen.add(row.get('mh'))
+        checked=[]
+        for row in selected_rows(analysis.get('correlated')):
             checked.append(check(row,entries,api))
             time.sleep(.2)
     finally:
