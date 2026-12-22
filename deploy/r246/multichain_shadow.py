@@ -223,6 +223,7 @@ def probe_one(item,api,state,imageq):
             if kind in ('raw_token_ipfs','pb_token_ipfs'):
                 meta=metadata_cid(kind,mh);row['metadata_cid']=meta
                 row['metadata_write']=write_metadata_block(api,meta,data)
+                row['metadata_write_done_t']=time.time()
                 if image:
                     with state.lock:
                         image_mh=multihash_key(image)

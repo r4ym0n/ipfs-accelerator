@@ -35,14 +35,20 @@ class TestShadow(unittest.TestCase):
         mh='1220'+hashlib.sha256(b'x').hexdigest()
         rows=[
             {'kind':'scan_page','t':1.0,'ad':'a','entries':'e','page':0,'mh':[mh],'last_modified':''},
-            {'kind':'probe_result','t':1.1,'mh':mh,'validated_t':1.2,'done_t':1.3,'content_kind':'raw_token_ipfs','verified':True},
+            {'kind':'probe_result','t':1.1,'mh':mh,'validated_t':1.2,'done_t':1.3,'content_kind':'raw_token_ipfs','verified':True,'metadata_write':'written'},
             {'kind':'image_result','t':1.2,'meta_mh':mh,'complete':True,'done_t':1.4},
             {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':mh,'signature':'sig'},
         ]
         result=analyze_shadow.summarize(rows)
         self.assertEqual(result['events_metadata_ready_before'],1)
         self.assertEqual(result['events_image_ready_before'],1)
-        self.assertEqual(result['metadata_lead_ms_p50'],800.0)
+        self.assertEqual(result['metadata_lead_ms_p50'],700.0)
+
+    def test_analyze_failed_write_is_not_ready(self):
+        mh='1220'+hashlib.sha256(b'x').hexdigest()
+        rows=[{'kind':'probe_result','mh':mh,'validated_t':1.2,'done_t':1.3,'content_kind':'raw_token_ipfs','metadata_write':'failed'},
+              {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':mh}]
+        self.assertEqual(analyze_shadow.summarize(rows)['events_metadata_ready_before'],0)
 
     def test_base58_roundtrip_empty_one(self):
         self.assertEqual(chain_check.b58decode('1'),b'\0')

@@ -55,8 +55,10 @@ def summarize(rows):
             row['metadata_validated']=True
             row['metadata_validated_t']=p.get('validated_t')
             row['metadata_delta_ms']=round((p.get('validated_t',p.get('done_t',0))-c['t'])*1000,2)
-            row['metadata_ready_before']=p.get('validated_t',0)<c['t']
-            if row['metadata_ready_before']:row['metadata_lead_ms']=round((c['t']-p['validated_t'])*1000,2)
+            write_done=p.get('metadata_write_done_t') or p.get('done_t',0)
+            row['metadata_write_done_t']=write_done if p.get('metadata_write')=='written' else None
+            row['metadata_ready_before']=p.get('metadata_write')=='written' and write_done<c['t']
+            if row['metadata_ready_before']:row['metadata_lead_ms']=round((c['t']-write_done)*1000,2)
         im=images.get(mh)
         if im:
             row['image_attempted']=True
