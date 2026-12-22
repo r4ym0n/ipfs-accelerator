@@ -129,7 +129,7 @@ class State:
         with self.lock:
             return self.entries.get(mh),self.probes.get(mh),self.images.get(mh)
 
-def scan_ad(key,seen_at,source,state,probeq,depth=0,max_backfill=0):
+def scan_ad(key,seen_at,source,state,probeq,depth=0,max_backfill=0,stop=None):
     with state.lock:
         if key in state.ads:return
         state.ads.add(key)
@@ -141,7 +141,7 @@ def scan_ad(key,seen_at,source,state,probeq,depth=0,max_backfill=0):
               'context':decode_context(ad),'last_modified':lastmod,'entries':entry_key,
               'prev':bool(ad.get('PreviousID')),'remove':bool(ad.get('IsRm')),'depth':depth})
         for page_no in range(MAX_PAGES):
-            if not entry_key:break
+            if not entry_key or (stop and stop.is_set()):break
             page,plm=get_json(session,entry_key)
             hashes=[base64.b64decode(x['/']['bytes']+'===').hex() for x in page.get('Entries') or []]
             seen_page_t=time.time()
@@ -154,8 +154,8 @@ def scan_ad(key,seen_at,source,state,probeq,depth=0,max_backfill=0):
                 emit({'kind':'scan_truncated','t':time.time(),'ad':key,'entries':entry_key,'page':page_no})
             entry_key=nxt
         prev=(ad.get('PreviousID') or {}).get('/','')
-        if prev and depth<max_backfill:
-            scan_ad(prev,time.time(),source+'/prev',state,probeq,depth+1,max_backfill)
+        if prev and depth<max_backfill and not (stop and stop.is_set()):
+            scan_ad(prev,time.time(),source+'/prev',state,probeq,depth+1,max_backfill,stop)
     except Exception as e:
         emit({'kind':'scan_ad_error','t':seen_at,'ad':key,'error':type(e).__name__,'detail':str(e)[:100]})
 
@@ -172,7 +172,7 @@ def scan_loop(seconds,state,probeq,stop):
                 obj=r.json()
                 for key,source in collect(obj):
                     if key in seen:continue
-                    seen.add(key);pool.submit(scan_ad,key,time.time(),source,state,probeq,0,state.max_backfill)
+                    seen.add(key);pool.submit(scan_ad,key,time.time(),source,state,probeq,0,state.max_backfill,stop)
             except Exception as e:
                 emit({'kind':'status_error','t':time.time(),'error':type(e).__name__,'detail':str(e)[:100]})
             stop.wait(1)
@@ -355,11 +355,13 @@ def main(seconds=360,max_probes=240,outpath='runs/r246/multichain-shadow.jsonl',
             for w in imagers:w.start()
             try:asyncio.run(listen(seconds,state))
             finally:
-                stop.set();scan.join(timeout=8)
+                stop.set();scan.join(timeout=20)
                 for _ in workers:probeq.put(None)
-                for w in workers:w.join(timeout=5)
+                for w in workers:w.join(timeout=8)
                 for _ in imagers:imageq.put(None)
                 for w in imagers:w.join(timeout=8)
+                unfinished={'scan':scan.is_alive(),'probe_workers':sum(w.is_alive() for w in workers),'image_workers':sum(w.is_alive() for w in imagers)}
+                if any(unfinished.values()):emit({'kind':'warning','reason':'shutdown_workers_unfinished',**unfinished})
             with state.lock:counts=dict(state.counts)
             counts.update({'unique_entries':len(state.entries),'selected':len(state.selected),'probed':len(state.probes),
                            'images_finished':len(state.images),'events':len(state.mints)})
