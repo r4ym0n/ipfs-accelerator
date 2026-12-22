@@ -1,0 +1,51 @@
+import hashlib,queue,unittest
+import analyze_shadow,chain_check,multichain_shadow as m
+
+class TestShadow(unittest.TestCase):
+    def test_metadata_cid_raw(self):
+        digest=hashlib.sha256(b'x').digest()
+        mh=(b'\x12\x20'+digest).hex()
+        self.assertEqual(m.metadata_cid('raw_token_ipfs',mh),m.probe.rawcid(mh))
+
+    def test_consider_deduplicates_and_budgets(self):
+        state=m.State(1.0,1)
+        q=queue.Queue(maxsize=2)
+        key=(b'\x12\x20'+hashlib.sha256(b'x').digest()).hex()
+        info={'mh':key,'t':1,'ad':'a','entries':'e','page':0,'last_modified':''}
+        state.consider(key,info,q)
+        state.consider(key,info,q)
+        self.assertEqual(q.qsize(),1)
+        self.assertEqual(state.counts['entry_duplicates'],1)
+        other=(b'\x12\x20'+hashlib.sha256(b'y').digest()).hex()
+        state.consider(other,{**info,'mh':other},q)
+        self.assertEqual(q.qsize(),1)
+
+    def test_pre_state(self):
+        state=m.State(0,0)
+        mh='1220'+hashlib.sha256(b'x').hexdigest()
+        state.entries[mh]={'t':9.0}
+        state.probes[mh]={'validated_t':9.5,'content_kind':'raw_token_ipfs'}
+        state.images[mh]={'complete':True,'done_t':9.8}
+        row=m.pre_state(state,mh,10.0)
+        self.assertTrue(row['entry_before'])
+        self.assertEqual(row['metadata_lead_ms'],500.0)
+        self.assertEqual(row['image_lead_ms'],200.0)
+
+    def test_analyze_metadata_and_image_prehit(self):
+        mh='1220'+hashlib.sha256(b'x').hexdigest()
+        rows=[
+            {'kind':'scan_page','t':1.0,'ad':'a','entries':'e','page':0,'mh':[mh],'last_modified':''},
+            {'kind':'probe_result','t':1.1,'mh':mh,'validated_t':1.2,'done_t':1.3,'content_kind':'raw_token_ipfs','verified':True},
+            {'kind':'image_result','t':1.2,'meta_mh':mh,'complete':True,'done_t':1.4},
+            {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':mh,'signature':'sig'},
+        ]
+        result=analyze_shadow.summarize(rows)
+        self.assertEqual(result['events_metadata_ready_before'],1)
+        self.assertEqual(result['events_image_ready_before'],1)
+        self.assertEqual(result['metadata_lead_ms_p50'],800.0)
+
+    def test_base58_roundtrip_empty_one(self):
+        self.assertEqual(chain_check.b58decode('1'),b'\0')
+        self.assertEqual(chain_check.b58decode('2'),b'\x01')
+
+if __name__=='__main__':unittest.main()

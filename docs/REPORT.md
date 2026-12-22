@@ -753,3 +753,9 @@ VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，�
 ## [R245 · DHT、Pinata 路由与 IPNI entries 提前量复核](rounds/R245.md)
 
 2026-12-22 UTC。VM 36 个唯一 PumpDev metadata CID 合并样本中，隔离 Kubo DHT `findprovs` 36/36 首次查询有 provider，P50 148.84 ms、P90 318.01 ms，25/36 直接含 Pinata；Pinata delegated routing `indexer.pinata.cloud` 34/36 成功，P50 215.50 ms、P90 263.02 ms，32/36 首次查询即成功。复核发现 R244 跟随的公开 `/head` 链不代表 cid.contact 当前扫描链：反走 500 个 `/head` 链广告后，扫描状态暴露的 15 个广告 0 个在其中，Pinata 存在多条/分片广告链。用扫描状态覆盖 84 个广告 entries 后，20 个 correlated CID 只有 4 个命中；其中 1 个早于事件 27.29 秒发布，3 个晚 4.26–14.11 秒，而对应 Pinata delegated routing 已在 163.49–939.20 ms 返回。未验证到可公开使用的 IPNI gossipsub 订阅；entries 不应作为主触发，下一步应测 metadata 首字节、image CID 解析、图片首块和完整图片四个时间点。
+
+## [R246 · 多链 IPNI entries shadow prefill 实测](rounds/R246.md)
+
+2026-12-22 UTC。VM 10 分钟隔离实验扫描 556 个 Pinata 广告/entries 页，去重 6593 个哈希，5% 随机 probe 336 个；18 个验证为 token metadata，18/18 图片完整解码。PumpDev 363 个事件中 56 个的 metadata 在扫描到的 entries 中先于事件出现，领先 P50 123.76 秒；唯一 metadata 口径 54/253（21.34%）。76 个事件的链上交易均确认 mint 与 CID 一致，PumpDev 相对 blockTime 中位晚 570.82 ms。
+
+随机 shadow 有 1 个完整真实命中：metadata 比 PumpDev 早 155.50 秒验证并写入隔离 Kubo，83,948 字节 JPEG 比 PumpDev 早 153.99 秒、比秒级 blockTime 早 152.97 秒完整读取并解码。按事件分母实际命中 1/363（0.28%），成本 336 probe/命中。oracle 上界显示 54 个 scan-before 唯一 metadata 全部对应有效 token metadata 且当前可完整取图，其中 42 个 image multihash 也在事件前出现在 entries；这不证明事件前一定可下载。结论从“entries 不可用”修正为“entries 有真实提前覆盖，但当前瓶颈是候选筛选成本；只适合作低优先 shadow cache，下一步测分层/页级筛选的边际命中成本”。
