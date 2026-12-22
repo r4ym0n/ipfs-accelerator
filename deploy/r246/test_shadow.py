@@ -1,4 +1,5 @@
 import email.utils,hashlib,queue,unittest
+from unittest import mock
 import analyze_shadow,chain_check,multichain_shadow as m
 
 class TestShadow(unittest.TestCase):
@@ -73,6 +74,18 @@ class TestShadow(unittest.TestCase):
         row=analyze_shadow.summarize(rows)['correlated'][0]
         self.assertFalse(row['entry_before_scan'])
         self.assertTrue(row['entry_before_publish'])
+
+    def test_depth_limited_ad_backfills_when_rediscovered(self):
+        state=m.State(0,0);probeq=queue.Queue();rows=[]
+        objects={
+            'limit':({'PreviousID':{'/':'prev'},'Entries':{'/':''}},''),
+            'prev':({'Entries':{'/':''}},''),
+        }
+        with mock.patch.object(m,'get_json',lambda session,key:objects[key]),mock.patch.object(m,'emit',rows.append):
+            m.scan_ad('limit',1.0,'test',state,probeq,depth=1,max_backfill=1)
+            m.scan_ad('limit',2.0,'test',state,probeq,depth=0,max_backfill=1)
+        ads=[r['ad'] for r in rows if r['kind']=='scan_ad']
+        self.assertEqual(ads,['limit','prev'])
 
     def test_base58_roundtrip_empty_one(self):
         self.assertEqual(chain_check.b58decode('1'),b'\0')

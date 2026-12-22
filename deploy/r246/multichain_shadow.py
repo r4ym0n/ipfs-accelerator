@@ -103,6 +103,7 @@ class State:
         self.mints=set()
         self.counts={}
         self.ads=set()
+        self.backfilled=set()
 
     def inc(self,key,n=1):
         with self.lock:self.counts[key]=self.counts.get(key,0)+n
@@ -131,28 +132,31 @@ class State:
 
 def scan_ad(key,seen_at,source,state,probeq,depth=0,max_backfill=0,stop=None):
     with state.lock:
-        if key in state.ads:return
+        first=key not in state.ads
+        if not first and key in state.backfilled:return
         state.ads.add(key)
+        if depth<max_backfill:state.backfilled.add(key)
     session=requests.Session();session.headers.update({'User-Agent':'ipfs-accelerator-lab/1'})
     try:
         ad,lastmod=get_json(session,key)
         entry_key=(ad.get('Entries') or {}).get('/','')
-        emit({'kind':'scan_ad','t':seen_at,'ad':key,'source':source,'provider':ad.get('Provider'),
-              'context':decode_context(ad),'last_modified':lastmod,'entries':entry_key,
-              'prev':bool(ad.get('PreviousID')),'remove':bool(ad.get('IsRm')),'depth':depth})
-        for page_no in range(MAX_PAGES):
-            if not entry_key or (stop and stop.is_set()):break
-            page,plm=get_json(session,entry_key)
-            hashes=[base64.b64decode(x['/']['bytes']+'===').hex() for x in page.get('Entries') or []]
-            seen_page_t=time.time()
-            emit({'kind':'scan_page','t':seen_page_t,'ad':key,'entries':entry_key,'page':page_no,
-                  'n':len(hashes),'mh':hashes,'last_modified':plm})
-            for mh in hashes:
-                state.consider(mh,{'mh':mh,'t':seen_page_t,'ad':key,'entries':entry_key,'page':page_no,'last_modified':plm},probeq)
-            nxt=(page.get('Next') or {}).get('/')
-            if page_no==MAX_PAGES-1 and nxt:
-                emit({'kind':'scan_truncated','t':time.time(),'ad':key,'entries':entry_key,'page':page_no})
-            entry_key=nxt
+        if first:
+            emit({'kind':'scan_ad','t':seen_at,'ad':key,'source':source,'provider':ad.get('Provider'),
+                  'context':decode_context(ad),'last_modified':lastmod,'entries':entry_key,
+                  'prev':bool(ad.get('PreviousID')),'remove':bool(ad.get('IsRm')),'depth':depth})
+            for page_no in range(MAX_PAGES):
+                if not entry_key or (stop and stop.is_set()):break
+                page,plm=get_json(session,entry_key)
+                hashes=[base64.b64decode(x['/']['bytes']+'===').hex() for x in page.get('Entries') or []]
+                seen_page_t=time.time()
+                emit({'kind':'scan_page','t':seen_page_t,'ad':key,'entries':entry_key,'page':page_no,
+                      'n':len(hashes),'mh':hashes,'last_modified':plm})
+                for mh in hashes:
+                    state.consider(mh,{'mh':mh,'t':seen_page_t,'ad':key,'entries':entry_key,'page':page_no,'last_modified':plm},probeq)
+                nxt=(page.get('Next') or {}).get('/')
+                if page_no==MAX_PAGES-1 and nxt:
+                    emit({'kind':'scan_truncated','t':time.time(),'ad':key,'entries':entry_key,'page':page_no})
+                entry_key=nxt
         prev=(ad.get('PreviousID') or {}).get('/','')
         if prev and depth<max_backfill and not (stop and stop.is_set()):
             scan_ad(prev,time.time(),source+'/prev',state,probeq,depth+1,max_backfill,stop)
