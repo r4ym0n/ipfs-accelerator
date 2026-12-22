@@ -7,6 +7,9 @@ def q(xs):
     def at(p):return xs[min(len(xs)-1,int((len(xs)-1)*p))]
     return {'n':len(xs),'p50':round(at(.5),2),'p90':round(at(.9),2),'max':round(xs[-1],2)}
 
+def ready_image(r):
+    return 'image_ready_ms' in r and r.get('image_complete',True) and r.get('image_signature') is True
+
 def main(path):
     rows=[json.loads(x) for x in open(path) if x.strip()]
     paths=collections.defaultdict(dict)
@@ -22,10 +25,12 @@ def main(path):
     for path in ('engine_retry','kubo','pump_pinata'):
         rs=[p[path] for p in paths.values() if path in p]
         s={'attempted':len(rs)}
-        for metric in ('image_cid_ms','image_ready_ms'):
-            vals=[r[metric] for r in rs if metric in r]
-            s[metric]=q(vals)
-            s[metric+'_success']=len(vals)
+        vals=[r['image_cid_ms'] for r in rs if 'image_cid_ms' in r]
+        s['image_cid_ms']=q(vals)
+        s['image_cid_ms_success']=len(vals)
+        vals=[r['image_ready_ms'] for r in rs if ready_image(r)]
+        s['image_ready_ms']=q(vals)
+        s['image_ready_ms_success']=len(vals)
         s['meta_error']=collections.Counter(r.get('meta_error') for r in rs if r.get('meta_error'))
         s['attempts']=collections.Counter(r.get('attempts') for r in rs if r.get('attempts'))
         out[path]=s
@@ -40,9 +45,9 @@ def main(path):
         for prefix,path in (('engine','engine_retry'),('kubo','kubo')):
             x=p.get(path,{})
             if 'image_cid_ms' in x:rel[prefix+'_meta'].append(x['image_cid_ms']-r['lag_ms'])
-            if 'image_ready_ms' in x:rel[prefix+'_ready'].append(x['image_ready_ms']-r['lag_ms'])
+            if ready_image(x):rel[prefix+'_ready'].append(x['image_ready_ms']-r['lag_ms'])
             row[prefix+'_cid_minus_lag']=round(x.get('image_cid_ms',0)-r['lag_ms'],2) if 'image_cid_ms' in x else None
-            row[prefix+'_ready_minus_lag']=round(x.get('image_ready_ms',0)-r['lag_ms'],2) if 'image_ready_ms' in x else None
+            row[prefix+'_ready_minus_lag']=round(x.get('image_ready_ms',0)-r['lag_ms'],2) if ready_image(x) else None
         examples.append(row)
     for k,v in rel.items():
         out[k+'_minus_pumpportal_lag']=q(v)

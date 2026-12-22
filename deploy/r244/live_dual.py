@@ -60,6 +60,12 @@ def verify_raw(cid,body):
 def local_block(api,cid):
     return fetchd.ipfs_api(api,'block/get?arg='+urllib.parse.quote(cid,safe=''),timeout=2)
 
+def local_image(api,cid,timeout=8):
+    query=urllib.parse.urlencode({'arg':cid,'length':fetchd.MAX_IMAGE_BYTES+1})
+    body=fetchd.ipfs_api(api,'cat?'+query,timeout=timeout)
+    complete=len(body)<=fetchd.MAX_IMAGE_BYTES
+    return body,complete,fetchd.looks_like_image(body)
+
 def engine_path(api,sock,cid,t0,mint):
     row={'kind':'path','path':'engine_retry','mint':mint,'cid':cid,'attempts':0}
     errors=[]
@@ -91,8 +97,15 @@ def engine_path(api,sock,cid,t0,mint):
             row['image_cid_ms']=row['meta_ms']
             try:
                 iwarm=fetchd.direct_warm(sock,api,image,fetchd.MAX_IMAGE_BYTES,8,'solana')
-                row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
-                row['image_peer']=iwarm.winner
+                body,complete,signature=local_image(api,image)
+                row['image_bytes']=len(body)
+                row['image_complete']=complete
+                row['image_signature']=signature
+                if complete and signature:
+                    row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
+                    row['image_peer']=iwarm.winner
+                else:
+                    row['image_error']='incomplete_or_not_image'
             except Exception as e:
                 row['image_error']=str(e) or type(e).__name__
         else:
@@ -113,11 +126,14 @@ def control_path(api,cid,t0,mint):
             row['image_cid']=image
             row['image_cid_ms']=row['meta_ms']
             try:
-                query=urllib.parse.urlencode({'arg':image,'length':fetchd.MAX_IMAGE_BYTES+1})
-                body=fetchd.ipfs_api(api,'cat?'+query,timeout=8)
-                row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
+                body,complete,signature=local_image(api,image)
                 row['image_bytes']=len(body)
-                row['image_signature']=fetchd.looks_like_image(body[:fetchd.MAX_IMAGE_BYTES])
+                row['image_complete']=complete
+                row['image_signature']=signature
+                if complete and signature:
+                    row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
+                else:
+                    row['image_error']='incomplete_or_not_image'
             except Exception as e:
                 row['image_error']=type(e).__name__
         else:
@@ -147,9 +163,13 @@ def http_path(host,label,cid,t0,mint):
         row['image_status']=ir.status
         row['image_error']=ir.error
         if ir.status==200 and ir.body:
-            row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
             row['image_bytes']=len(ir.body)
+            row['image_complete']=not ir.error
             row['image_signature']=fetchd.looks_like_image(ir.body)
+            if row['image_signature']:
+                row['image_ready_ms']=round((time.monotonic()-t0)*1000,2)
+            elif not ir.error:
+                row['image_error']='not_image'
     except Exception as e:
         row['meta_error']=type(e).__name__
     emit(row)
