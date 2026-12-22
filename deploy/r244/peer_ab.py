@@ -17,6 +17,7 @@ def node(name,port):
  subprocess.run(['docker','run','-d','--rm','--name',name,'-p',f'127.0.0.1:{port}:5001',IMAGE],check=True,stdout=subprocess.DEVNULL)
  api=f'http://127.0.0.1:{port}';wait(api);return api
 def main():
+ os.makedirs('runs/r244',exist_ok=True)
  rows=[];procs=[]
  try:
   engines={}

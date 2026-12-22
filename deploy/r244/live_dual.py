@@ -254,6 +254,7 @@ def main(seconds):
     engine_name='r244-dual-engine';control_name='r244-dual-control'
     sock='/tmp/r244-dual.sock'
     procs=[]
+    os.makedirs('runs/r244',exist_ok=True)
     try:
         api=start_node(engine_name,base+1)
         control=start_node(control_name,base+2)
