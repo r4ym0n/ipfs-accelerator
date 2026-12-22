@@ -115,6 +115,34 @@ func TestImageTaskUsesConfiguredPrefetchLimit(t *testing.T) {
 	}
 }
 
+func TestImageTaskReceiptAllowsUnixFSOverhead(t *testing.T) {
+	key := dag.NodeWithData([]byte("root")).Cid()
+	limit := 8 << 20
+	for _, x := range []struct {
+		name    string
+		written int64
+		want    int
+	}{
+		{"within_overhead", int64(limit + 65536), 200},
+		{"over_overhead", int64(limit + 65537), 502},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			p := testPool()
+			handler := p.tasks(func(cid.Cid, int, bool, bool) func(*flight) {
+				return func(f *flight) {
+					f.count = 1
+					f.bytes.Store(x.written)
+				}
+			}, limit)
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"image","source":"ipni","priority":"speculative"}`, key.String()))))
+			if w.Code != x.want {
+				t.Fatal(w.Code)
+			}
+		})
+	}
+}
+
 func TestTaskValidation(t *testing.T) {
 	h, err := Handler(nil, "unix:///test/none.sock")
 	if err != nil {

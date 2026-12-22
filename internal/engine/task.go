@@ -133,7 +133,11 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			return
 		case <-f.done:
 		}
-		if f.err != nil || f.writeErr != nil || f.bytes.Load() > int64(limit) {
+		receiptLimit := limit
+		if readGateway && c.Type() == cid.DagProtobuf {
+			receiptLimit += 65536
+		}
+		if f.err != nil || f.writeErr != nil || f.bytes.Load() > int64(receiptLimit) {
 			http.Error(w, "direct miss", 502)
 			return
 		}
