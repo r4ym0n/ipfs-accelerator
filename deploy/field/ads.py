@@ -72,16 +72,22 @@ class MetadataSink:
     def __init__(self, api):
         self.api = api
         self.cids = []
+        self.pending = []
 
     def offer(self, kind, mh, block):
-        try:
-            cid = metadata_cid(kind, mh.hex())
-            state = write_metadata_block(self.api, cid, block)
-        except (OSError, ValueError, http.client.HTTPException):
-            state = 'failed'
-        stats['meta_block_' + state] += 1
-        if state == 'written':
-            self.cids.append(cid)
+        self.pending.append((kind, mh, block))
+
+    def flush(self):
+        pending, self.pending = self.pending, []
+        for kind, mh, block in pending:
+            try:
+                cid = metadata_cid(kind, mh.hex())
+                state = write_metadata_block(self.api, cid, block)
+            except (OSError, ValueError, http.client.HTTPException):
+                state = 'failed'
+            stats['meta_block_' + state] += 1
+            if state == 'written':
+                self.cids.append(cid)
 
 
 def image_hint_roots():
@@ -119,6 +125,7 @@ def one(h, key, images=None, image_tasks=None):
             stats['image_task_offered'] += 1
         else:
             stats['image_task_skipped'] += 1
+    sink.flush()
     if any(service.f.same_cid(meta, written) for written in sink.cids):
         stats['meta_written'] += 1
         return

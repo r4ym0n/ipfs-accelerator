@@ -82,6 +82,28 @@ def test_verified_metadata_block_written_without_engine_meta(monkeypatch):
     assert not warmed
 
 
+def test_image_offer_precedes_metadata_write(monkeypatch):
+    block = b'{"name":"fixture","symbol":"fix","image":"ipfs://'+IMAGE.encode()+b'"}'
+    mh = b'\x12\x20'+hashlib.sha256(block).digest()
+    meta = ads.probe.rawcid(mh.hex())
+    order = []
+    def put(api, path, data, headers, timeout):
+        order.append('write')
+        return json.dumps({'Key':meta}).encode()
+    class Hints:
+        def offer(self, ref, meta=False):
+            order.append('image')
+            return True
+    monkeypatch.setattr(service.f, 'ipfs_api', put)
+    monkeypatch.setenv('IPFS_API','unix:///run/acc/kubo.sock')
+    def check(*a, **kw):
+        kw['metadata'].offer('raw_token_ipfs', mh, block)
+        return dict(kind='raw_token_ipfs',image=IMAGE,verified=True)
+    monkeypatch.setattr(ads.probe,'test',check)
+    ads.one(None,mh.hex(),image_tasks=Hints())
+    assert order == ['image','write']
+
+
 def test_ad_receipt_uses_speculative_task(monkeypatch):
     import json
     def capture(path, target, data, headers, timeout, limit):
