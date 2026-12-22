@@ -662,6 +662,12 @@ def post_json(url, payload, timeout=20, headers=None):
 
 
 class Store:
+    image_hints = None
+
+    def offer_image(self, cand):
+        return bool(self.image_hints and cand.chain in ("bsc", "solana") and cand.image_ref
+                    and self.image_hints.offer(cand.image_ref, meta=False))
+
     def __init__(self, path):
         parent = os.path.dirname(path)
         if parent:
@@ -1056,6 +1062,8 @@ class Processor:
         self.store.incr("candidates_seen")
         ref = cand.image_ref
         if cand.metadata_ref:
+            if ref and getattr(self.store, "image_hints", None):
+                self.store.offer_image(cand)
             try:
                 ref = self.fetch_metadata(cand)
             except Exception as e:  # noqa: BLE001
@@ -1435,6 +1443,36 @@ class BscFlapWSSource(threading.Thread):
                     emit_candidate(self.q, self.store, "bsc-flap-ws", cand)
 
 
+def supported_root(cid):
+    parsed = decode_cid(cid) if cid and len(cid) <= 100 else None
+    return bool(parsed and parsed[0] in (85, 112) and parsed[1] == 18 and len(parsed[2]) == 32)
+
+
+def image_hint(ref):
+    if not isinstance(ref, str) or len(ref) > 4096:
+        return ""
+    cid, tail = split_ipfs_ref(ref.split("?", 1)[0].split("#", 1)[0])
+    if not supported_root(cid):
+        return ""
+    return image_path_ref(ref) if tail else "ipfs://" + cid
+
+
+def event_image(event):
+    return image_hint(event.get("image") or event.get("imageUri") or event.get("image_uri"))
+
+
+def resolve_image_path(socket, api, normalized):
+    cid, path = split_ipfs_ref(normalized)
+    request = json.dumps(dict(api=api, ref=normalized), ensure_ascii=False).encode()
+    result = json.loads(unix_post(socket, "/v1/resolve-path", request,
+                                  {"Content-Type": "application/json"}, 5, 4096))
+    dirs, child = result["Directories"], result["Child"]
+    if (not isinstance(dirs, list) or not dirs or dirs[0] != cid or len(dirs) != path.count("/")
+            or not all(isinstance(x, str) and supported_root(x) for x in [*dirs, child])):
+        raise ValueError("invalid path receipt")
+    return dirs, child
+
+
 class EarlyRoots:
     """Optional speculative work, independent of the persistent worker queue."""
     def __init__(self, path, api, send=direct_warm, source=None):
@@ -1442,31 +1480,41 @@ class EarlyRoots:
         self.path, self.api, self.send = path, api, send
         self.lock = threading.Lock()
         self.active = set()
+        self.recent = {}
 
     def offer(self, ref, meta=True):
-        cid, tail = split_ipfs_ref(ref)
-        if not self.path or not cid or tail or not decode_cid(cid):
+        normalized = ref if meta else image_hint(ref)
+        cid, tail = split_ipfs_ref(normalized)
+        if not self.path or not supported_root(cid) or (meta and tail):
             return False
+        key = (meta, decode_cid(cid), tail)
         with self.lock:
-            if cid in self.active or len(self.active) >= 4:
+            if (key in self.active or len(self.active) >= 4
+                    or self.recent.get(key, 0) > time.monotonic()):
                 return False
-            self.active.add(cid)
+            self.active.add(key)
 
         def run():
             try:
-                self.send(self.path, self.api, cid, MAX_META_BYTES if meta else MAX_IMAGE_BYTES, 6.5,
-                          **({"source": self.source} if self.source else {}))
+                target = resolve_image_path(self.path, self.api, normalized)[1] if tail else cid
+                ack = self.send(self.path, self.api, target, MAX_META_BYTES if meta else MAX_IMAGE_BYTES,
+                                6.5, **({"source": self.source} if self.source else {}))
+                if not meta and ack.status == 200:
+                    with self.lock:
+                        if len(self.recent) >= 512:
+                            self.recent.pop(next(iter(self.recent)))
+                        self.recent[key] = time.monotonic() + 30
             except Exception:
                 # Regular fetchd still owns fallback, verification, pin and retries.
                 pass
             finally:
                 with self.lock:
-                    self.active.discard(cid)
+                    self.active.discard(key)
         try:
             threading.Thread(target=run, daemon=True).start()
         except RuntimeError:
             with self.lock:
-                self.active.discard(cid)
+                self.active.discard(key)
             return False
         return True
 
@@ -1517,7 +1565,7 @@ class PumpPortalWSSource(threading.Thread):
                     continue
                 if self.early:
                     if image:
-                        self.early.offer(image, meta=False)
+                        (getattr(self.store, "image_hints", None) or self.early).offer(image, meta=False)
                     if uri:
                         self.early.offer(uri)
                 cand = Candidate("pumpportal-ws", "solana", mint, mint,
@@ -1527,17 +1575,23 @@ class PumpPortalWSSource(threading.Thread):
                 emit_candidate(self.q, self.store, "pumpportal-ws", cand)
 
 
-def shrine_candidate(ev, chain="bsc", source="shrine-bnb"):
+def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
     """Shrine launch 事件 → Candidate。只要带 IPFS metadata 的 new_launch（Flap 的 meta 字段）。"""
     if not isinstance(ev, dict) or ev.get("type") != "new_launch":
         return None
     token = (ev.get("token") or "").strip().lower()
     meta = (ev.get("meta") or ev.get("metaUri") or "").strip()
-    if not token or not cid_from_ref(meta):
+    if not token:
+        return None
+    image = event_image(ev)
+    if not cid_from_ref(meta):
+        # Only the field feed can consume an unbound, image-only notice.
+        if allow_hint and image:
+            return Candidate(source, chain, token, token, "", image_ref=image)
         return None
     protocol = (ev.get("protocol") or ev.get("launchpad") or "").upper()
     return Candidate(source, chain, token, token, ev.get("symbol") or "",
-                     metadata_ref=meta, upstream_gateway=FLAP_GATEWAY if protocol == "FLAP" else "",
+                     image_ref=image, metadata_ref=meta, upstream_gateway=FLAP_GATEWAY if protocol == "FLAP" else "",
                      event_ts=int(ev.get("timestamp") or 0), event_key=str(ev.get("txHash") or token))
 
 
@@ -1778,6 +1832,8 @@ def main(bsc_factory=None):
     log.info("starting fetchd workers=%d queue=%d", args.workers, args.queue_size)
     wait_ipfs(args.ipfs_api)
     store = Store(args.state)
+    if args.early_ws_roots and args.accelerator_socket:
+        store.image_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
     q = queue.Queue(maxsize=args.queue_size)
     started = time.time()
     for i in range(args.workers):
