@@ -41,6 +41,10 @@ def parse_cid(ref):
         return ''
     return cid
 
+def multihash_key(cid):
+    parsed=fetchd.decode_cid(cid)
+    return bytes([parsed[1],len(parsed[2])])+parsed[2] if parsed else cid.encode()
+
 def stream_dht(api,cid,timeout=5):
     query=urllib.parse.urlencode({'arg':cid,'timeout':str(timeout)+'s'})
     req=urllib.request.Request(api+'/api/v0/routing/findprovs?'+query,data=b'')
@@ -207,10 +211,11 @@ async def listen(seconds,api,max_cids):
             if not cid or not mint or mint in measured:
                 continue
             row={'kind':'create','t':time.time(),'mint':mint,'cid':cid,'source':'pumpdev','signature':event.get('signature')}
-            if cid in seen_cids:
+            mh=multihash_key(cid)
+            if mh in seen_cids:
                 row['kind']='measure_skip';row['reason']='reused_cid'
                 emit(row);continue
-            seen_cids.add(cid);measured.add(mint)
+            seen_cids.add(mh);measured.add(mint)
             emit(row)
             measure(mint,cid,api)
 
