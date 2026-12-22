@@ -1,5 +1,5 @@
 """Measure first public routing/index visibility for fresh PumpDev metadata CIDs."""
-import asyncio,json,os,signal,subprocess,sys,threading,time,urllib.error,urllib.parse,urllib.request
+import asyncio,fcntl,json,os,signal,subprocess,sys,threading,time,urllib.error,urllib.parse,urllib.request
 sys.path.insert(0,'fetchd/src')
 import fetchd,websockets
 
@@ -8,6 +8,16 @@ PINATA='Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
 LOCK=threading.Lock()
 OUT=None
 WORKERS=[]
+
+def locked_output(path):
+    out=open(path,'a+')
+    try:
+        fcntl.flock(out.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+    except BlockingIOError:
+        out.close()
+        raise SystemExit('output in use: '+path)
+    out.seek(0);out.truncate()
+    return out
 
 def emit(row):
     with LOCK:
@@ -229,7 +239,7 @@ def main(seconds=300,max_cids=16,outpath='runs/r245/routing-live.jsonl'):
     signal.signal(signal.SIGTERM,lambda signum,frame:sys.exit(128+signum))
     try:
         api=start_node(name,0)
-        with open(outpath,'w') as out:
+        with locked_output(outpath) as out:
             global OUT
             OUT=out
             emit({'kind':'start','t':time.time(),'seconds':seconds,'max_cids':max_cids})
