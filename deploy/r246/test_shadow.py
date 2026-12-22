@@ -50,6 +50,19 @@ class TestShadow(unittest.TestCase):
               {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':mh}]
         self.assertEqual(analyze_shadow.summarize(rows)['events_metadata_ready_before'],0)
 
+    def test_analyze_shared_image_alias(self):
+        meta1='1220'+hashlib.sha256(b'meta1').hexdigest()
+        meta2='1220'+hashlib.sha256(b'meta2').hexdigest()
+        image_mh='1220'+hashlib.sha256(b'image').hexdigest()
+        image_cid=m.probe.rawcid(image_mh)
+        rows=[
+            {'kind':'probe_result','mh':meta2,'validated_t':1.1,'done_t':1.2,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image_cid},
+            {'kind':'image_result','meta_mh':meta1,'image':image_cid,'complete':True,'done_t':1.5},
+            {'kind':'create','t':2.0,'mint':'mint','cid':'cid','mh':meta2},
+        ]
+        result=analyze_shadow.summarize(rows)
+        self.assertEqual(result['events_image_ready_before'],1)
+
     def test_base58_roundtrip_empty_one(self):
         self.assertEqual(chain_check.b58decode('1'),b'\0')
         self.assertEqual(chain_check.b58decode('2'),b'\x01')
