@@ -195,8 +195,9 @@ async def listen(seconds,api,max_cids):
         while time.monotonic()<end and len(measured)<max_cids:
             try:raw=await asyncio.wait_for(ws.recv(),timeout=max(1,end-time.monotonic()))
             except asyncio.TimeoutError:break
-            try:event=json.loads(raw)
+            try:data=json.loads(raw)
             except ValueError:continue
+            event=data.get('data') if isinstance(data.get('data'),dict) else data
             if event.get('txType') not in (None,'create'):
                 continue
             cid=parse_cid(event.get('uri') or event.get('metadataUri'))
