@@ -71,7 +71,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths = newPaths(n, nil)
 	}
-	pool := &flights{active: make(map[cid.Cid]*flight)}
+	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight)}
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
 	warmHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
@@ -90,8 +90,12 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 					}
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
-							pool.launch(image, "early", false, download(image, earlyLimit, false, earlyLimit > maxBytes))
-						} else if warmPaths != nil {
+							origin := "early"
+							if level := pool.current(f); level < confirmed {
+								origin = level.String()
+							}
+							pool.launch(image, origin, false, download(image, earlyLimit, false, earlyLimit > maxBytes))
+						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
 					}
@@ -107,6 +111,8 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/tasks", pool.tasks(download))
+	mux.Handle("GET /v1/metrics", pool.obs.handler)
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
 			store:  func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
@@ -182,15 +188,25 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = fallback
 		public.fallback.log = public.log
+		public.fallback.wholeLimit = public.limit
 		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 	}
 	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
-		mux.Handle("GET /ipfs/", public)
-		return mux, UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive"), nil
+		public.pinata = pinataFallback(path)
+		if public.pinata != nil {
+			public.pinata.log = public.log
+			public.pinata.whole = public.fallback != nil && public.fallback.whole
+			public.pinata.wholeLimit = public.limit
+			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
+		}
+		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
+			public.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewRequest{}, true)))
+		})
+		return mux, pool.obs.observe(UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive")), nil
 	}
-	return mux, public, nil
+	return mux, pool.obs.observe(public), nil
 }
 
 func supported(c cid.Cid) bool {
@@ -199,10 +215,14 @@ func supported(c cid.Cid) bool {
 }
 
 type flights struct {
+	obs *observations
 	sync.Mutex
-	active map[cid.Cid]*flight
+	active   map[cid.Cid]*flight
+	recent   []recentFlight
+	retained int64
 }
 type flight struct {
+	priority           priority
 	ready              chan struct{}
 	writeErr           error
 	progressMu         sync.Mutex
@@ -226,19 +246,44 @@ func (p *flights) start(c cid.Cid, demand, hot bool, run func(*flight)) (*flight
 	return p.launch(c, origin, hot, run)
 }
 func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) (*flight, string) {
-	demand := origin == "demand"
+	level := priorityFor(origin)
+	demand := level == demandPriority
+	count := func(result string) {
+		if p.obs != nil {
+			p.obs.admissions.WithLabelValues(level.String(), result).Inc()
+		}
+	}
 	p.Lock()
 	defer p.Unlock()
 	if f := p.active[c]; f != nil {
+		count("join")
+		if level > f.priority {
+			if p.obs != nil {
+				p.obs.promotions.WithLabelValues(f.priority.String(), level.String()).Inc()
+				p.obs.active.WithLabelValues(f.priority.String()).Dec()
+				p.obs.active.WithLabelValues(level.String()).Inc()
+			}
+			f.priority = level
+		}
 		return f, "join_" + f.origin
 	}
+	if f := p.lookup(c, time.Now()); f != nil {
+		count("recent")
+		return f, "recent"
+	}
 	if demand && hot {
+		count("local_root")
 		return nil, "local_root"
 	}
-	if len(p.active) >= 6 || (!demand && len(p.active) >= 4) {
+	if p.full(level) {
+		count("busy")
 		return nil, "busy"
 	}
-	f := &flight{ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin}
+	count("start")
+	if p.obs != nil {
+		p.obs.active.WithLabelValues(level.String()).Inc()
+	}
+	f := &flight{priority: level, ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin}
 	p.active[c] = f
 	go func() {
 		run(f)
@@ -249,6 +294,15 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 			close(f.ready)
 		}
 		p.Lock()
+		if p.obs != nil {
+			p.obs.active.WithLabelValues(f.priority.String()).Dec()
+			result := directResult(f.err)
+			if f.writeErr != nil && f.err == nil {
+				result = "write_failed"
+			}
+			p.obs.finishes.WithLabelValues(level.String(), result).Inc()
+		}
+		p.remember(c, f, time.Now())
 		delete(p.active, c)
 		close(f.done)
 		p.Unlock()

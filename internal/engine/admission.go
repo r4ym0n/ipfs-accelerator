@@ -81,6 +81,7 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	}
 	if g.active[c] == j {
 		delete(g.active, c)
+		g.keepFile(c, result, time.Now())
 		g.remember(c, result.status, time.Now())
 	}
 	close(j.done)

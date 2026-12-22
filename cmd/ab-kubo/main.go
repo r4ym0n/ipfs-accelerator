@@ -94,7 +94,12 @@ func main() {
 	must(err)
 
 	mux := http.NewServeMux()
-	for _, op := range []string{"id", "block/stat", "block/put"} {
+	ops := []string{"id", "block/stat", "block/put"}
+	// Disposable local integration fixture only. Keep the control arm read-only.
+	if len(os.Args) == 1 && os.Getenv("LAB_PREHEAT_RPC") == "1" {
+		ops = append(ops, "pin/add", "pin/ls", "dag/import", "add", "cat")
+	}
+	for _, op := range ops {
 		if len(os.Args) == 2 && op != "id" && op != "block/stat" {
 			continue
 		}

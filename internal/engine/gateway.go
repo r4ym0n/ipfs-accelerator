@@ -23,12 +23,15 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
+	verified        []verifiedFile
+	verifiedBytes   int
 	paths           *pathReader
 	limit           int
 	mu              sync.Mutex
 	active          map[cid.Cid]*sharedRead
 	slots           chan struct{}
 	failures        map[cid.Cid]recentFailure
+	pinata          *rawFallback
 	fallback        *rawFallback
 	base            string
 	client          *http.Client
@@ -205,7 +208,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		c = child
 		w.Header().Set("X-Resolved-Cid", c.String())
 	}
-	j, joined, reason := g.admit(c)
+	j, joined, reason := g.admitRead(c, r.Context().Value(previewRequest{}) == true)
 	if j == nil {
 		g.log.Info("gateway_reject", "cid", c.String(), "reason", reason)
 		w.Header().Set("Retry-After", "1")
@@ -280,6 +283,10 @@ const (
 )
 
 func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
+	return g.admitRead(c, false)
+}
+
+func (g *gatewayReader) admitRead(c cid.Cid, preview bool) (*sharedRead, bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if j := g.active[c]; j != nil {
@@ -298,6 +305,9 @@ func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
 	}
 	g.jobs++
 	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+	if preview {
+		ctx = context.WithValue(ctx, previewRequest{}, true)
+	}
 	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1}
 	g.active[c] = j
 	select {
@@ -331,15 +341,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	out.winner = "none"
 	out.direct = "not_started"
 	out.status = 502
-	native := make(chan gatewayReply)
-	go func() {
-		r := g.native(ctx, c)
-		select {
-		case native <- r:
-		case <-ctx.Done():
-			r.stream.discard()
-		}
-	}()
+	if body := g.cachedFile(c, time.Now()); body != nil {
+		out.gatewayReply = gatewayReply{status: 200, data: body}
+		out.state = "recent_http"
+		out.winner = "cache"
+		return
+	}
 	var peer <-chan struct{}
 	var f *flight
 	var grace, delay <-chan time.Time
@@ -361,9 +368,61 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			grace = time.After(5 * time.Millisecond)
 		}
 	}
+	directReady := func() bool {
+		peer = nil
+		out.direct = directResult(f.err)
+		if f.err == nil {
+			body, e := fileBytesLimit(c, f.blocks, g.limit)
+			if e == nil {
+				out.gatewayReply = gatewayReply{data: body, status: 200}
+				out.winner = "bitswap"
+				if f.peer == "filebase_http" {
+					out.winner = "filebase"
+				}
+				if out.state == "recent" {
+					out.winner = "cache"
+				}
+				return true
+			}
+			out.direct = "assembly_failed"
+		}
+
+		return false
+	}
 	launch(true)
+	if out.state == "recent" && f != nil && directReady() {
+		return
+	}
+	native := make(chan gatewayReply)
+	go func() {
+		r := g.native(ctx, c)
+		select {
+		case native <- r:
+		case <-ctx.Done():
+			r.stream.discard()
+		}
+	}()
+	var pinDelay <-chan time.Time
+	var pinResult <-chan []byte
+	if g.pinata != nil && !g.pinata.stopped.Load() && ctx.Value(previewRequest{}) != true {
+		pinDelay = time.After(remainingHedge(g.pinata.delay, f, time.Now()))
+	}
+	startPin := func() {
+		pinDelay = nil
+		ch := make(chan []byte, 1)
+		pinResult = ch
+		var pinPlan *flatPlan
+		if f != nil && g.pinata.whole {
+			pinPlan = f.planFile(c, g.limit)
+		}
+		go func() {
+			data, reason := g.pinata.read(ctx, c, pinPlan)
+			g.log.Info("gateway_pinata_raw", "cid", c.String(), "result", reason, "elapsed_ms", time.Since(started).Milliseconds())
+			ch <- data
+		}()
+	}
 	if g.fallback != nil && !g.fallback.stopped.Load() {
-		delay = time.After(g.fallback.delay)
+		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
 	hedge := func() {
 		delay = nil
@@ -391,7 +450,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		fallback = ch
 		go func() {
 			t := time.Now()
-			data, reason := g.fallback.read(ctx, target, plan)
+			data, reason := g.fallback.readQueued(ctx, target, plan, 350*time.Millisecond)
 			received := len(data)
 			if data != nil && partial != nil {
 				data = assembleLeafLimit(c, target, partial, data, g.limit)
@@ -408,7 +467,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			if delay != nil && ctx.Err() == nil {
 				hedge()
 			}
-			if fallback == nil {
+			if pinDelay != nil && ctx.Err() == nil {
+				startPin()
+			}
+			if fallback == nil && pinResult == nil {
 				return
 			}
 		}
@@ -435,19 +497,35 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			grace = nil
 			launch(false)
 		case <-peer:
-			peer = nil
-			out.direct = directResult(f.err)
-			if f.err == nil {
-				body, e := fileBytesLimit(c, f.blocks, g.limit)
-				if e == nil {
-					out.gatewayReply = gatewayReply{data: body, status: 200}
-					out.winner = "bitswap"
-					return
-				}
-				out.direct = "assembly_failed"
+			if directReady() {
+				return
 			}
 		case <-delay:
+			// A warm task may have verified data while the writer drains.
+			select {
+			case <-peer:
+				if directReady() {
+					return
+				}
+			default:
+			}
 			hedge()
+		case <-pinDelay:
+			select {
+			case <-peer:
+				if directReady() {
+					return
+				}
+			default:
+			}
+			startPin()
+		case data := <-pinResult:
+			pinResult = nil
+			if data != nil && len(data) <= g.limit {
+				out.gatewayReply = gatewayReply{data: data, status: 200}
+				out.winner = "pinata"
+				return
+			}
 		case data := <-fallback:
 			fallback = nil
 			if data != nil && len(data) <= g.limit {

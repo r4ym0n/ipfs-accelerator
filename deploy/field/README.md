@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.3.0-rc.6 外接 IPFS 试点
+# ipfs-accelerator v0.4.0-rc.2 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认开启实验广告采样及 Filebase 兜底，只用于公开内容。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -89,13 +89,13 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 入口支持 GET、HEAD 和单文件 Range 读取。阈值内范围请求仍会读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，GATEWAY_MAX_FILE_MB 为 1–16 的整数，默认 8 MiB。超过阈值后由本机 Kubo 流式返回，日志 winner 为 kubo_stream。可按下文开启普通目录子路径。入口不提供目录列表、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
 
-每个新的共享任务立即向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 4.5 秒，后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若 4.5 秒内还无法判断文件大小，仍可能 504。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
+先复用 30 秒内已完成校验并成功写回的引擎任务。未命中时，每个新的共享读取任务向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 4.5 秒，后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若 4.5 秒内还无法判断文件大小，仍可能 504。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
 
-新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 1.5 秒，或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。其他多块情况、目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
+新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 1.5 秒，或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，网关在原有预算内最多等候 350 ms，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。另开 GATEWAY_DAG_HTTP=1 时支持逐块验证平面文件，详见下文。目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
 
 同一 CID 在相邻失败间隔不超过 30 秒的情况下连续失败两次后，依次退避 250、500、1000、2000 ms，最多 2 秒，成功即清除。只计 404、410、429、502 和 504，最多 1024 项。等待期间快速返回 503，gateway_reject.reason 为 retry_later。等待机会上限内的恢复探测由下一次真实请求触发，不会自动反复发请求。503 仍是失败。代理不要无限重试。
 
-同一 CID 并发读取共用上游，gateway_read 的 shared 表示加入共享任务，gateway_cancel 记录客户端取消，gateway_fallback 记录兜底结果。busy、root_present 和 disabled 均未向外请求。单个客户端主动取消不等于网关返回 504。X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo、bitswap 或 filebase 提供。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。gateway_read 中 queue_ms 记录共享任务排队，fetch_ms 统计当前请求等待结果的时间。status、sent、write_failed、canceled 和 total_ms 记录服务端响应情况，不能证明客户端实际收到全部内容。
+同一 CID 并发读取共用上游，gateway_read 的 shared 表示加入共享任务，gateway_cancel 记录客户端取消，gateway_fallback 记录兜底结果。busy、root_present 和 disabled 均未向外请求。单个客户端主动取消不等于网关返回 504。X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo、bitswap、filebase、pinata 或 cache 提供。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。gateway_read 中 queue_ms 记录共享任务排队，fetch_ms 统计当前请求等待结果的时间。status、sent、write_failed、canceled 和 total_ms 记录服务端响应情况，不能证明客户端实际收到全部内容。
 
 ## IPNI 广告预热
 
@@ -183,7 +183,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。PREHEAT_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.6 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.4.0-rc.2 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
 ## 已有旁路升级
 
@@ -329,3 +329,24 @@ GATEWAY_PINATA_RPM=60
 默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖。保持默认两源。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
 
 ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍有时间时尝试 Filebase，按已验证的平面 UnixFS 根校验整文件，只写缺失的 raw 叶块。仅用于允许披露 CID 的内容，不要求开启业务网关。与 GATEWAY_DAG_HTTP 共享两个并发名额及限流熔断状态，两个开关均默认关闭。直连耗尽 6 秒预算时不追加等待。查看 warm_dag_http 和 bitswap_writeback。开启目录支持会增加按路径固定的磁盘用量。不猜文件名，增强子路径由客户端请求触发。
+
+## 引擎指标
+
+管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。
+
+## 0.4 RC.2 高级开关
+
+- ENGINE_PROVIDER_RACE 默认 1。预热和网关共享 Peer 排序。普通块先发两路，45 ms 未返回则补发其余，明确失败立即补位。默认两 Peer 时仍全发。设 0 恢复旧调度。
+- GATEWAY_PINATA_RAW 默认 0。设 1 并配置专属 Pinata 后，原始文件读取可在约 250 ms 启动 raw 单块竞速，与增强路径共用 RPM，可能产生费用。默认仅接受通过 CID 校验的单块内容，写回原始块。若出现额度耗尽或授权失败，其他路径保持可用。
+- 预热任务从低到高依次为重试、候选、链上确认、用户请求。同一 CID 可以在途升级。原始 Gateway 的 winner=pinata 指专属原始块校验成功，增强路径可能是经过转换的图片。
+- 给 ab 容器传入 -e AB_DECODE=1 可附加完整图片首帧解码检查，默认关闭。仅支持 JPEG/PNG/WebP/GIF，最多 1600 万像素。
+
+- GATEWAY_DAG_HTTP 默认 0。与 GATEWAY_FILEBASE_FALLBACK=1 同开允许验证平面 UnixFS 文件。若也开启 GATEWAY_PINATA_RAW 且专属网关可用，Pinata 同样可用该策略。已有根时按原始链接逐块验证文件。没有根时先取 raw 根，再取原文件，后者占用第二次 RPM。两次共用一个并发槽。整文件响应不会以根 CID 保存，后台共享下载可继续写回。嵌套目录与无法按标准编码还原的子块不适用。
+- recent 表示 30 秒内复用之前的成功任务。缓存按已写回块的字节数计量，单任务最多 4 MiB，总计不超过 32 MiB 或 256 条，先入先出。不缓存失败或未写回任务。命中不刷新 TTL，不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin、fetchd HTTP 或已在进行的竞速。
+- recent_http 表示复用经过验证的 Pinata 或 Filebase 原图，最多保留 30 秒、128 个文件、32 MiB。与引擎缓存合计 64 MiB 内容预算，不含服务开销。该命中只表示网关可读，不代表 Kubo 已写回或完成 pin。
+
+### 可选的公告原图预热
+
+在 PREHEAT_ADS=1 且预热模式有效时，PREHEAT_AD_IMAGES=1 允许公告探测器把单块 raw 图片直接写入本地 Kubo。默认值为 0。仍需按代币元数据里的精确 CID 读取，预热不建立代币和图片之间的绑定。
+
+开启后，现有探测的 HTTP Range 上限从 4 KiB 增至 256 KiB，先读取 4 KiB，仅对 JPEG、PNG、WebP、GIF 文件头继续读取。不会为图片再向外部发第二次请求。网关可能提前发送更多数据。完整块的 SHA-256、首帧解码、1600 万像素限制和写回 CID 均须通过。跳过分块文件、目录和 SVG。使用独立的 12 项队列、1 个本地写入线程和 3 秒排队时限。未 pin，留存时间取决于 Kubo GC。该路径直接提交已取得的原始块，不走引擎取块任务。检查 advertisements 日志中的 direct_image_written、direct_image_bytes、direct_image_failed 等计数。written 只代表写回成功，不代表命中新币。关闭此开关并重建预热服务可恢复原探测策略。

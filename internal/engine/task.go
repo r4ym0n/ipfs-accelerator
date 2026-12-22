@@ -1,0 +1,148 @@
+package engine
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"time"
+
+	"github.com/ipfs/go-cid"
+)
+
+// Numeric order is intentional. All changes to an active flight happen under
+// flights.Mutex. Its origin remains immutable for gateway headers and logging.
+type priority uint8
+
+const (
+	background priority = iota
+	speculative
+	confirmed
+	demandPriority
+)
+
+func (p priority) String() string {
+	return [...]string{"background", "speculative", "confirmed", "demand"}[p]
+}
+func priorityFor(origin string) priority {
+	switch origin {
+	case "demand":
+		return demandPriority
+	case "speculative":
+		return speculative
+	case "background":
+		return background
+	default:
+		return confirmed
+	}
+}
+
+// Limit the whole low-priority cohort, not each source independently.
+// Leave at least two slots for new demand and two more for confirmed work.
+func (p *flights) full(level priority) bool {
+	if len(p.active) >= 6 {
+		return true
+	}
+	if level == demandPriority {
+		return false
+	}
+	if len(p.active) >= 4 {
+		return true
+	}
+	if level >= confirmed {
+		return false
+	}
+	low, bg := 0, 0
+	for _, f := range p.active {
+		if f.priority <= speculative {
+			low++
+		}
+		if f.priority == background {
+			bg++
+		}
+	}
+	return low >= 2 || (level == background && bg >= 1)
+}
+
+func (p *flights) current(f *flight) priority {
+	p.Lock()
+	defer p.Unlock()
+	return f.priority
+}
+
+type downloadTask struct {
+	CID      string `json:"cid"`
+	Kind     string `json:"kind"`
+	Source   string `json:"source"`
+	Priority string `json:"priority"`
+}
+
+type downloadFactory func(cid.Cid, int, bool, bool) func(*flight)
+
+// Local producers can submit content identifiers only. No caller-selected
+// upstream, arbitrary Peer address, Kubo endpoint or public demand priority.
+func (p *flights) tasks(download downloadFactory) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req downloadTask
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+		d.DisallowUnknownFields()
+		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || len(req.CID) > 128 ||
+			(req.Kind != "metadata" && req.Kind != "image") {
+			http.Error(w, "invalid task", 400)
+			return
+		}
+		c, err := cid.Decode(req.CID)
+		if err != nil || !supported(c) {
+			http.Error(w, "unsupported CID", 400)
+			return
+		}
+		origin := ""
+		switch req.Priority {
+		case "background":
+			if req.Source == "retry" {
+				origin = "background"
+			}
+		case "speculative":
+			if req.Source == "ipni" || req.Source == "platform" {
+				origin = "speculative"
+			}
+		case "confirmed":
+			if req.Source == "solana" || req.Source == "bsc" {
+				origin = "warm"
+			}
+		}
+		if origin == "" {
+			http.Error(w, "invalid source or priority", 400)
+			return
+		}
+		limit := maxBytes
+		if req.Kind == "metadata" {
+			limit = 1 << 20
+		}
+		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", false))
+		if f == nil {
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, state, 503)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		// Wait for the writer, not only the first verified fetch. A disconnected
+		// producer never cancels shared work. Preserve the caller's own size bound.
+		select {
+		case <-r.Context().Done():
+			return
+		case <-f.done:
+		}
+		if f.err != nil || f.writeErr != nil || f.bytes.Load() > int64(limit) {
+			http.Error(w, "direct miss", 502)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds()})
+	}
+}
+
+func remainingHedge(delay time.Duration, f *flight, now time.Time) time.Duration {
+	if f == nil || f.origin == "demand" || f.started.IsZero() {
+		return delay
+	}
+	return max(0, delay-max(0, now.Sub(f.started)))
+}

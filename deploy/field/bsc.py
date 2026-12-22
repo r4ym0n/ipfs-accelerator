@@ -103,10 +103,13 @@ class Feed(threading.Thread):
         value = 'ipfs://'+cid if cid else (path or ref)
         c = replace(cand, token=token, key=token, event_key=token, seen_ms=seen,
                     symbol='', received_ns=received, metadata_ref=value if meta else '',
-                    image_ref='' if meta else value)
+                    image_ref=f.image_hint(cand.image_ref) if meta else value)
+        if c.source == 'shrine-bnb' and not meta:
+            self.store.offer_image(c)
+            return
         accepted = self.store.admit(self.q,c)
         if accepted:
-            offered = bool(cid and self.early and self.early.offer(cid,meta=meta))
+            offered = bool(meta and cid and self.early and self.early.offer(cid))
             emit('ingress',chain='bsc',source=c.source,token=token,accepted=True,
                  early_offered=offered,queue=self.q.qsize())
 
@@ -151,7 +154,7 @@ class Feed(threading.Thread):
             async for raw in ws:
                 msg = json.loads(raw)
                 if shrine:
-                    self.admit(f.shrine_candidate(msg))
+                    self.admit(f.shrine_candidate(msg, allow_hint=True))
                 elif msg.get('method') == 'eth_subscription':
                     params = msg.get('params') or {}
                     if params.get('subscription') == sub:

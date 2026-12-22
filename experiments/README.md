@@ -221,3 +221,18 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R227 · 长尾缺口复核](../docs/rounds/R227.md) · deploy/r218
 
 - [R228 · 香港 RC.6 新币 A/B](../docs/rounds/R228.md) · deploy/r218
+
+- [R229 任务分级与接管](../docs/rounds/R229.md) · internal/engine/task_test.go
+- [R230 真实 CID 接管回放](../docs/rounds/R230.md) · deploy/r229/
+
+- [R231](../docs/rounds/R231.md) 与 [R232](../docs/rounds/R232.md) 使用 [replay.py](../deploy/r231/replay.py) 和 [summary.py](../deploy/r231/summary.py) 复测慢 CID、隔离双节点解码、广播接入。
+
+- [R233](../docs/rounds/R233.md) 使用 deploy/r231/replay.py 的 LAB_ROUND、LAB_SECONDS 和 LAB_REPEAT 开关。[R234](../docs/rounds/R234.md) 与 [R235](../docs/rounds/R235.md) 为香港 Pinata 原图对照，[R236](../docs/rounds/R236.md) 为两地原图重读回归。
+
+- [R237](../docs/rounds/R237.md) 复算 R233、R235 的分段延迟与 Peer 采样。
+
+- [R238](../docs/rounds/R238.md) 和 [R239](../docs/rounds/R239.md) 使用 [单实例分时测试](../deploy/r238/run.sh)，Kubo 常驻且只切换预热器。
+
+- [R240](../docs/rounds/R240.md) 使用 deploy/r240/tail.py 与 report.py 复算 R239 超时和新节点回放。
+
+- [R241](../docs/rounds/R241.md) 使用 [图片提示回归](../deploy/field/test_image_hints.py) 验证双字段和跨来源去重。

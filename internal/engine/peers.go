@@ -38,10 +38,12 @@ func parsePeers(addresses []string) (map[peer.ID]peer.AddrInfo, error) {
 
 func (n *Network) peerStats() map[string]any {
 	rows := make([]map[string]any, 0, len(n.sources))
-	for id, s := range n.sources {
-		rows = append(rows, map[string]any{"peer": id.String(), "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load()})
+	for rank, s := range n.ranked("") {
+		id := s.addr.ID
+		cost, count := s.health.snapshot()
+		rows = append(rows, map[string]any{"rank": rank + 1, "cost_ms": cost, "observations": count, "peer": id.String(), "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load()})
 	}
-	return map[string]any{"self": n.h.ID().String(), "peers": rows}
+	return map[string]any{"adaptive": n.adaptive, "self": n.h.ID().String(), "peers": rows}
 }
 
 // MaintainPeers uses only our own host. Demand may still dial immediately.

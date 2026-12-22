@@ -41,16 +41,24 @@ def rawcid(key):
     mh=bytes.fromhex(key)
     if len(mh)!=34 or mh[:2]!=b'\x12\x20':raise ValueError()
     return 'b'+base64.b32encode(b'\x01\x55'+mh).decode().lower().rstrip('=')
-def test(h,key,group,ts):
+def test(h,key,group,ts,images=None):
     t=time.time()
     x=dict(mh=key,group=group,t=t,age=round(t-ts,3))
     try:
         c=rawcid(key)
-        h.request('GET','/ipfs/'+c+'?format=raw',headers={'Accept':'application/vnd.ipld.raw','User-Agent':'ipfs-accelerator-lab/1','Range':'bytes=0-4095'})
+        h.request('GET','/ipfs/'+c+'?format=raw',headers={'Accept':'application/vnd.ipld.raw','User-Agent':'ipfs-accelerator-lab/1','Range':'bytes=0-262143' if images is not None else 'bytes=0-4095'})
         r=h.getresponse()
         x['status']=r.status
         if r.status not in (200,206):h.close();return x
-        b=r.read(4096); x['read']=len(b)
+        b=r.read(4096)
+        # A single bounded GET. Only finish reading likely raw images.
+        if images is not None:
+            from ad_images import MAX_BLOCK, signature
+            if signature(b):
+                b += r.read(MAX_BLOCK-len(b))
+                if f.verify_block(f.decode_cid(c),b):
+                    images.offer(bytes.fromhex(key), b)
+        x['read']=len(b)
         if not r.isclosed():h.close()
         if f.verify_block(f.decode_cid(c),b):
             x['verified']=True

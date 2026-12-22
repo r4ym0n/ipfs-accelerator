@@ -1,5 +1,7 @@
 # ipfs-accelerator
 
+候选版本 0.4.0-rc.2 的共享任务接口与指标见 [v0.4](docs/V0.4.md)，回归见 [R236](docs/rounds/R236.md)，香港实时对照见 [R235](docs/rounds/R235.md)。下文 RC.6 为基线。
+
 研究优先降低 5 秒仍无正确头像的比例，兼看 3 秒、10 秒和最终失败率。见[实时双节点对照](docs/rounds/R183.md)。见[长尾基线](docs/rounds/R175.md)。
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。

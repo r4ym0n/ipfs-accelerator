@@ -23,10 +23,7 @@ def root(ref):
     cid, path = f.split_ipfs_ref(ref.split('?',1)[0].split('#',1)[0])
     if not cid or path or len(cid) > 100:
         return ''
-    parsed = f.decode_cid(cid)
-    if not parsed or parsed[0] not in (85,112) or parsed[1] != 18 or len(parsed[2]) != 32:
-        return ''
-    return cid
+    return cid if f.supported_root(cid) else ''
 
 
 def parse(event):
@@ -50,8 +47,19 @@ class FieldStore(f.Store):
         emit("sqlite",journal=mode,synchronous="FULL")
 
 
+    def offer_image(self, cand):
+        offered = super().offer_image(cand)
+        emit('image_hint', chain=cand.chain, source=cand.source, token=cand.token,
+             offered=offered, has_metadata=bool(cand.metadata_ref),
+             cid=f.cid_from_ref(f.image_hint(cand.image_ref)),
+             age_ms=round((time.monotonic_ns()-cand.received_ns)/1e6,3) if cand.received_ns else None)
+        return offered
+
     def admit(self, q, cand):
         """Admission shared by all configured sources. Persist dedup and counters in one transaction."""
+        # A hint never owns token binding, even when the token queue rejects it.
+        if cand.image_ref:
+            self.offer_image(cand)
         if q.full():
             self.incr('queue_dropped')
             emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
@@ -146,14 +154,7 @@ class Processor(f.Processor):
         api = self.args.ipfs_api
         self.t["image_via"] = "unixfs_path"
         try:
-            request = json.dumps(dict(api=api, ref=normalized), ensure_ascii=False).encode()
-            result = json.loads(f.unix_post(self.args.accelerator_socket, "/v1/resolve-path",
-                                           request, {"Content-Type": "application/json"}, 5, 4096))
-            dirs, child = result["Directories"], result["Child"]
-            _, path = f.split_ipfs_ref(normalized)
-            if (not dirs or dirs[0] != cid or len(dirs) != path.count("/")
-                    or not all(root(x) == x for x in [*dirs, child])):
-                raise ValueError("invalid path receipt")
+            dirs, child = f.resolve_image_path(self.args.accelerator_socket, api, normalized)
             limit = int(os.getenv("IMAGE_PREFETCH_MB", "4")) << 20
             if not 1 << 20 <= limit <= 16 << 20:
                 raise ValueError("image budget")
@@ -234,7 +235,8 @@ class Source(f.PumpPortalWSSource):
                 received = time.monotonic_ns()
                 now = f.now_ms()
                 try:
-                    parsed = parse(json.loads(raw))
+                    event = json.loads(raw)
+                    parsed = parse(event)
                 except (ValueError, TypeError, RecursionError):
                     self.store.incr('feed_bad')
                     continue
@@ -242,14 +244,18 @@ class Source(f.PumpPortalWSSource):
                 if not parsed:
                     continue
                 mint, meta = parsed
+                image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
+                c = f.Candidate('pumpdev','solana',mint,mint,'',image_ref=image,
+                                metadata_ref='ipfs://'+meta if meta else '',seen_ms=now,received_ns=received)
                 if not meta:
+                    if image:
+                        self.store.offer_image(c)
                     self.store.incr('feed_mints')
                     self.store.incr('feed_unsupported')
                     emit('unsupported_metadata','DEBUG',mint=mint)
                     continue
                 offered = bool(self.early and self.early.offer(meta))
                 early_ms = round((time.monotonic_ns()-received)/1e6,3)
-                c = f.Candidate('pumpdev','solana',mint,mint,'',metadata_ref='ipfs://'+meta,seen_ms=now,received_ns=received)
                 accepted = self.store.admit(self.q,c)
                 emit('ingress',chain='solana',source='pumpdev',token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
@@ -281,7 +287,7 @@ class SanitizedWarnings(logging.Handler):
 
 
 def bsc_sources(args, q, store):
-    early = f.EarlyRoots(args.accelerator_socket, args.ipfs_api)
+    early = f.EarlyRoots(args.accelerator_socket, args.ipfs_api, source="bsc")
     return bsc.sources(args,q,store,early,root)
 
 

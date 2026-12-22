@@ -7,7 +7,7 @@ import (
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 	"github.com/libp2p/go-libp2p/core/peer"
-	"sort"
+
 	"time"
 )
 
@@ -91,23 +91,7 @@ func (n *Network) batch(ctx context.Context, ids []cid.Cid, primary peer.ID, wai
 		pending[c] = true
 	}
 	replies := make(chan batchReply, len(ids)*len(n.sources))
-	var peers []*source
-	for _, s := range n.sources {
-		peers = append(peers, s)
-	}
-	// Snapshot counters before sorting, since concurrent flights update them.
-	score := map[*source]float64{}
-	for _, s := range peers {
-		w := float64(s.wins.Load())
-		score[s] = (w + 1) / (w + float64(s.misses.Load()) + 2)
-	}
-	sort.Slice(peers, func(i, j int) bool {
-		a, b := peers[i], peers[j]
-		if a.addr.ID == primary || b.addr.ID == primary {
-			return a.addr.ID == primary && b.addr.ID != primary
-		}
-		return score[a] > score[b]
-	})
+	peers := n.ranked(primary)
 	active := 0
 	launch := func() {
 		var todo []cid.Cid
