@@ -103,7 +103,7 @@ def config():
             seen[url] = field
     if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
-    for flag in ('ENGINE_PROVIDER_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+    for flag in ('ENGINE_PROVIDER_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))

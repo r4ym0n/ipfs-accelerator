@@ -344,3 +344,9 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 - GATEWAY_DAG_HTTP 默认 0。与 GATEWAY_FILEBASE_FALLBACK=1 同开允许验证平面 UnixFS 文件。若也开启 GATEWAY_PINATA_RAW 且专属网关可用，Pinata 同样可用该策略。已有根时按原始链接逐块验证文件。没有根时先取 raw 根，再取原文件，后者占用第二次 RPM。两次共用一个并发槽。整文件响应不会以根 CID 保存，后台共享下载可继续写回。嵌套目录与无法按标准编码还原的子块不适用。
 - recent 表示 30 秒内复用之前的成功任务。缓存按已写回块的字节数计量，单任务最多 4 MiB，总计不超过 32 MiB 或 256 条，先入先出。不缓存失败或未写回任务。命中不刷新 TTL，不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin、fetchd HTTP 或已在进行的竞速。
 - recent_http 表示复用经过验证的 Pinata 或 Filebase 原图，最多保留 30 秒、128 个文件、32 MiB。与引擎缓存合计 64 MiB 内容预算，不含服务开销。该命中只表示网关可读，不代表 Kubo 已写回或完成 pin。
+
+### 可选的公告原图预热
+
+在 PREHEAT_ADS=1 且预热模式有效时，PREHEAT_AD_IMAGES=1 允许公告探测器把单块 raw 图片直接写入本地 Kubo。默认值为 0。仍需按代币元数据里的精确 CID 读取，预热不建立代币和图片之间的绑定。
+
+开启后，现有探测的 HTTP Range 上限从 4 KiB 增至 256 KiB，先读取 4 KiB，仅对 JPEG、PNG、WebP、GIF 文件头继续读取。不会为图片再向外部发第二次请求。网关可能提前发送更多数据。完整块的 SHA-256、首帧解码、1600 万像素限制和写回 CID 均须通过。跳过分块文件、目录和 SVG。使用独立的 12 项队列、1 个本地写入线程和 3 秒排队时限。未 pin，留存时间取决于 Kubo GC。该路径直接提交已取得的原始块，不走引擎取块任务。检查 advertisements 日志中的 direct_image_written、direct_image_bytes、direct_image_failed 等计数。written 只代表写回成功，不代表命中新币。关闭此开关并重建预热服务可恢复原探测策略。
