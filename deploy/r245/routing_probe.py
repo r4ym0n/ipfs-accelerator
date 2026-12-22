@@ -122,13 +122,14 @@ def indexer_probe(cid,t0,mint):
                         if provider:ids.append(provider)
             except ValueError:
                 providers=0;ids=[]
-            row['first_index_ms']=round((time.monotonic()-t0)*1000,2)
-            row['query_ms']=round((time.monotonic()-started)*1000,2)
-            row['provider_count']=providers
-            row['provider_ids']=ids[:8]
-            row['pinata_indexed']=PINATA in ids
-            row['cache']=cache
-            break
+            if providers:
+                row['first_index_ms']=round((time.monotonic()-t0)*1000,2)
+                row['query_ms']=round((time.monotonic()-started)*1000,2)
+                row['provider_count']=providers
+                row['provider_ids']=ids[:8]
+                row['pinata_indexed']=PINATA in ids
+                row['cache']=cache
+                break
         if status in (401,403,429):
             row['error']='http_'+str(status)
             break
@@ -163,13 +164,14 @@ def pinata_indexer_probe(cid,t0,mint):
                 protocols=sorted({z for x in providers for z in (x.get('Protocols') or [])})
             except ValueError:
                 ids=[];protocols=[]
-            row['first_pinata_index_ms']=round((time.monotonic()-t0)*1000,2)
-            row['query_ms']=round((time.monotonic()-started)*1000,2)
-            row['provider_count']=len(ids)
-            row['provider_ids']=ids[:8]
-            row['protocols']=protocols
-            row['pinata_indexed']=PINATA in ids
-            break
+            if ids:
+                row['first_pinata_index_ms']=round((time.monotonic()-t0)*1000,2)
+                row['query_ms']=round((time.monotonic()-started)*1000,2)
+                row['provider_count']=len(ids)
+                row['provider_ids']=ids[:8]
+                row['protocols']=protocols
+                row['pinata_indexed']=PINATA in ids
+                break
         if status in (401,403,429):
             row['error']='http_'+str(status)
             break
