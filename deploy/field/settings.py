@@ -99,6 +99,21 @@ def config():
                     issues.append(dict(field=name,reason='invalid_endpoint',hint='expected '+scheme+' URL'))
         elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME')):
             issues.append(dict(field='ENABLE_BSC',reason='no_source',hint='enable at least one BSC source'))
+    if os.getenv('ENABLE_GATEWAY')=='1':
+        if os.getenv('IPFS_ACCELERATION_MODE','standard') not in ('standard','aggressive'):
+            issues.append(dict(field='IPFS_ACCELERATION_MODE',reason='use_standard_or_aggressive'))
+        for field in ('ENABLE_PINATA','LOGO_PREHEAT'):
+            if os.getenv(field,'0') not in ('0','1'):
+                issues.append(dict(field=field,reason='invalid_flag'))
+        if os.getenv('ENABLE_PINATA')=='1' and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
+            issues.append(dict(field='PINATA_HOST',reason='expected_dedicated_pinata_host'))
+        for field,low,high,default in [('LOGO_SIZE',32,512,240),('LOGO_QUALITY',1,100,80),
+                ('PINATA_RPM',0,10000,60),('METADATA_DELAY_MS',0,300,25),('LOGO_DELAY_MS',0,300,50)]:
+            try:
+                if not low<=int(os.getenv(field,str(default)))<=high:
+                    raise ValueError()
+            except ValueError:
+                issues.append(dict(field=field,reason='invalid_range',hint=f'{low}..{high}'))
     if issues:
         raise ConfigError(issues)
     return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port

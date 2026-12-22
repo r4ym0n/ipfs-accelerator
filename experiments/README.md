@@ -183,3 +183,11 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R207 DAG-PB 批量取块和原图校验](../docs/rounds/R207.md) · internal/engine/dagfast_test.go
 
 - [R208 历史根回放](../docs/rounds/R208.md) · deploy/r208，原始输入及响应仅保留在 VM。
+
+- [R209 · 单端口与自动分流功能验证](../docs/rounds/R209.md) · deploy/r209
+
+- [R210 · 香港统一入口，事件立即请求](../docs/rounds/R210.md) · deploy/r209
+
+- [R211 · 香港历史慢图直接访问](../docs/rounds/R211.md) · deploy/r209
+
+- [R212 · 大图识别与二次请求](../docs/rounds/R212.md) · deploy/r209

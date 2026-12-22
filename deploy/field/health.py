@@ -17,6 +17,9 @@ def check():
     finally:
         conn.close()
     if os.getenv('ENABLE_GATEWAY') == '1':
+        with socket.socket(socket.AF_UNIX) as worker:
+            worker.settimeout(1)
+            worker.connect('/run/acc/unified.sock')
         with socket.create_connection(('127.0.0.1',int(os.getenv('GATEWAY_PORT','18080'))),timeout=1):
             pass
     with socket.socket(socket.AF_UNIX) as sock:

@@ -4,9 +4,9 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-rc.5 隔离试点
+## v0.3.0-rc.6-dev 隔离试点
 
-[可选 Metadata 与 Logo 服务](deploy/field/README.md#可选-logo-试点) 提供独立的 240 px WebP 接口。见 [R200](docs/rounds/R200.md)、[R201](docs/rounds/R201.md)、[R202](docs/rounds/R202.md)。自动预热和限额见 [R206](docs/rounds/R206.md) 与[配置](deploy/field/README.md#让订阅器自动触发预取)。
+开启 ENABLE_GATEWAY=1 后，同一端口可用 /ipfs/{CID} 读取原始内容，或用 /ipfs_v2/{CID} 自动识别 metadata 与 Logo。Logo 专用节点可设置 IPFS_ACCELERATION_MODE=aggressive 让 /ipfs/ 也返回缩略图。默认 standard，Pinata 默认关闭。[单端口配置和回退](deploy/field/README.md#单端口增强网关)。
 
 [独立双节点测速](deploy/field/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 

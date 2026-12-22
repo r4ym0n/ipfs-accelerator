@@ -4,7 +4,14 @@ import json
 import os
 import re
 import threading
+import socket
 import time
+
+class LocalConnection(http.client.HTTPConnection):
+    def connect(self):
+        self.sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(os.environ['UNIFIED_SOCKET'])
 
 class LogoFeed:
     def __init__(self, port):
@@ -32,7 +39,8 @@ class LogoFeed:
 
     def _send(self,path):
         t=time.monotonic()
-        conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=5.5)
+        conn=(LocalConnection('unix',timeout=5.5) if os.getenv('UNIFIED_SOCKET') else
+              http.client.HTTPConnection('127.0.0.1',self.port,timeout=5.5))
         try:
             conn.request('GET',path)
             with conn.getresponse() as r:
@@ -49,6 +57,8 @@ class LogoFeed:
                               ms=round((time.monotonic()-t)*1000,2))),flush=True)
 
 def configured():
+    if os.getenv('UNIFIED_SOCKET'):
+        return LogoFeed(30900) if os.getenv('LOGO_PREHEAT')=='1' else None
     if os.getenv('LOGO_PREHEAT','0')=='1' and os.getenv('LOGO_METADATA','0')=='1':
         return LogoFeed(os.getenv('LOGO_PORT','30900'))
     return None

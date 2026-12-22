@@ -10,18 +10,18 @@ from fetchd import decode_cid, verify_block, split_ipfs_ref
 Image.MAX_IMAGE_PIXELS = 16000000
 PARAMS = '?img-width=240&img-height=240&img-fit=scale-down&img-format=webp&img-quality=80'
 
-def logo(data, remote):
+def logo(data, remote, size=240, quality=80):
     with Image.open(io.BytesIO(data), formats=['PNG','JPEG','WEBP','GIF']) as im:
         if im.width*im.height > Image.MAX_IMAGE_PIXELS:
             raise ValueError('pixels')
-        if remote and (im.format != 'WEBP' or max(im.size)>240):
+        if remote and (im.format != 'WEBP' or max(im.size)>size):
             raise ValueError('format')
         im.load()
         if remote and not getattr(im,'is_animated',False):
             return bytes(data)
-        im.thumbnail((240,240), Image.Resampling.LANCZOS)
+        im.thumbnail((size,size), Image.Resampling.LANCZOS)
         out = io.BytesIO()
-        ImageOps.exif_transpose(im).convert('RGBA').save(out,'WEBP',quality=80)
+        ImageOps.exif_transpose(im).convert('RGBA').save(out,'WEBP',quality=quality)
         return out.getvalue()
 
 def valid(cid):
@@ -70,6 +70,9 @@ class Gateway:
         return self.jobs[cid]
 
     def __init__(self,kubo,pin,delay=.05,capacity=1024,rpm=60):
+        self.size=int(os.getenv('LOGO_SIZE','240'))
+        self.quality=int(os.getenv('LOGO_QUALITY','80'))
+        self.params=PARAMS.replace('240',str(self.size)).replace('quality=80','quality='+str(self.quality))
         self.budget=PinBudget(rpm)
         if not 0 <= delay <= 0.3: raise ValueError('LOGO_DELAY_MS must be 0..300')
         self.urls={'kubo':kubo,'pinata':pin}
@@ -98,7 +101,7 @@ class Gateway:
     async def fetch(self,cid,src):
         remote=src=='pinata'
         limit=512*1024 if remote else 16*1024*1024
-        url=self.urls[src]+'/ipfs/'+cid+(PARAMS if remote else '')
+        url=self.urls[src]+'/ipfs/'+cid+(self.params if remote else '')
         buf=await self.download(url,limit)
         # Some small images are returned unchanged despite the WebP parameters.
         # Only treat a remote response as an original after raw CID verification.
@@ -108,9 +111,13 @@ class Gateway:
                 remote=False
         return await self.convert(buf,remote)
 
+    def inspect_prefix(self,url,response,buf):
+        pass
+
     async def download(self,url,limit):
         row={'t':time.monotonic()}
-        async with self.http.get(url,allow_redirects=False,trace_request_ctx=row,headers={'Accept-Encoding':'identity'}) as r:
+        client=self.origin if url.startswith('http://engine/') else self.http
+        async with client.get(url,allow_redirects=False,trace_request_ctx=row,headers={'Accept-Encoding':'identity'}) as r:
             if url.startswith('https://'):
                 print(json.dumps(dict(event='pin_headers',kind=self.event,status=r.status,
                     ms=round((time.monotonic()-row.pop('t'))*1000,2),**row)),flush=True)
@@ -119,17 +126,24 @@ class Gateway:
             buf=bytearray()
             async for chunk in r.content.iter_chunked(65536):
                 buf.extend(chunk)
+                self.inspect_prefix(url,r,buf)
                 if len(buf)>limit: raise ValueError('size')
         return bytes(buf)
 
     async def convert(self,buf,remote):
         async with self.decode:
-            task=asyncio.create_task(asyncio.to_thread(logo,buf,remote))
+            task=asyncio.create_task(asyncio.to_thread(logo,buf,remote,self.size,self.quality))
             try:
                 return await asyncio.shield(task)
             except asyncio.CancelledError:
                 await asyncio.gather(task,return_exceptions=True)
                 raise
+
+    def lead(self,cid):
+        return self.delay
+
+    def accepted(self,cid,item):
+        return self.accept(item)
 
     async def race(self,cid):
         t=time.monotonic()
@@ -140,14 +154,14 @@ class Gateway:
             tasks[asyncio.create_task(self.fetch(cid,src))]=src
         try:
             start('kubo')
-            await asyncio.wait(tasks,timeout=self.delay)
+            await asyncio.wait(tasks,timeout=self.lead(cid))
             pending=set(tasks)
             while pending:
                 for j in list(pending):
                     if not j.done(): continue
                     pending.remove(j)
                     try:
-                        data=self.accept(j.result())
+                        data=self.accepted(cid,j.result())
                     except Exception as e:
                         errors[tasks[j]]=str(e) if type(e)==ValueError and re.fullmatch('[a-z0-9_]{1,40}',str(e)) else type(e).__name__
                         continue

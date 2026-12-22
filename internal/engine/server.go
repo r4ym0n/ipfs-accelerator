@@ -158,6 +158,10 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
 		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 	}
+	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
+		mux.Handle("GET /ipfs/", public)
+		return mux, UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive"), nil
+	}
 	return mux, public, nil
 }
 
