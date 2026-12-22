@@ -74,7 +74,11 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
-				return n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
+				var flow <-chan *largeWatch
+				if readGateway && f.origin == "demand" {
+					flow = f.flow
+				}
+				return n.fetchFlow(ctx, c, limit, readGateway, flow, func(b blocks.Block) error {
 					if gateway != "" && c.Type() == cid.DagProtobuf {
 						f.noteBlock(b)
 					}
@@ -151,6 +155,9 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
+		public.paths = newPaths(n, public)
+	}
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
 		public.fallback = newFallback()
 		public.fallback.log = public.log
@@ -171,6 +178,7 @@ type flights struct {
 	active map[cid.Cid]*flight
 }
 type flight struct {
+	flow               chan *largeWatch
 	ready              chan struct{}
 	writeErr           error
 	progressMu         sync.Mutex
@@ -207,6 +215,9 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		return nil, "busy"
 	}
 	f := &flight{ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin}
+	if demand && os.Getenv("ENABLE_LARGE_FLOW") == "1" {
+		f.flow = make(chan *largeWatch, 1)
+	}
 	p.active[c] = f
 	go func() {
 		run(f)

@@ -23,6 +23,7 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
+	paths           *pathReader
 	limit           int
 	mu              sync.Mutex
 	active          map[cid.Cid]*sharedRead
@@ -111,6 +112,9 @@ type gatewayReply struct {
 }
 
 func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
+	return g.nativeTracking(ctx, c, nil)
+}
+func (g *gatewayReader) nativeTracking(ctx context.Context, c cid.Cid, watch *largeWatch) gatewayReply {
 	fail := gatewayReply{status: 502}
 	up, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stop := context.AfterFunc(ctx, cancel)
@@ -152,6 +156,9 @@ func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
 	if res.ContentLength > int64(g.limit) {
 		return transfer(nil)
 	}
+	if watch != nil {
+		res.Body = watchedBody{res.Body, watch}
+	}
 	var data []byte
 	if res.ContentLength >= 0 {
 		data = make([]byte, res.ContentLength)
@@ -181,16 +188,29 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key, ok := strings.CutPrefix(r.URL.Path, "/ipfs/")
-	if !ok || len(key) > 128 || strings.Contains(key, "/") || r.URL.RawQuery != "" || r.URL.RawPath != "" || r.ContentLength != 0 {
+	parts, valid := safeSegments(key)
+	if !ok || !valid || (len(parts) > 1 && g.paths == nil) || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.ContentLength != 0 {
 		http.NotFound(w, r)
 		return
 	}
-	c, err := cid.Decode(key)
+	c, err := cid.Decode(parts[0])
 	if err != nil || !supported(c) {
 		http.Error(w, "unsupported CID", 400)
 		return
 	}
 	t := time.Now()
+	if len(parts) > 1 {
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		child, status := g.paths.resolve(ctx, c, parts[1:])
+		cancel()
+		g.log.Info("unixfs_path", "root", c.String(), "depth", len(parts)-1, "status", status, "resolve_ms", time.Since(t).Milliseconds())
+		if status != 200 {
+			http.Error(w, http.StatusText(status), status)
+			return
+		}
+		c = child
+		w.Header().Set("X-Resolved-Cid", c.String())
+	}
 	j, joined, reason := g.admit(c)
 	if j == nil {
 		g.log.Info("gateway_reject", "cid", c.String(), "reason", reason)
@@ -233,6 +253,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(reply.status), reply.status)
 		return
 	}
+	w.Header().Set("X-UnixFS-Size", strconv.Itoa(len(reply.data)))
 	typ := http.DetectContentType(reply.data)
 	if len(reply.data) <= 1<<20 && json.Valid(reply.data) {
 		typ = "application/json"
@@ -316,9 +337,16 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	out.winner = "none"
 	out.direct = "not_started"
 	out.status = 502
+	var watch *largeWatch
+	if c.Type() == cid.DagProtobuf && os.Getenv("ENABLE_LARGE_FLOW") == "1" {
+		watch = newWatch()
+	}
 	native := make(chan gatewayReply)
 	go func() {
-		r := g.native(ctx, c)
+		r := g.nativeTracking(ctx, c, watch)
+		if watch != nil {
+			watch.done <- r.status == 200
+		}
 		select {
 		case native <- r:
 		case <-ctx.Done():
@@ -332,6 +360,12 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
+			if watch != nil && f.flow != nil && out.state == "start" {
+				select {
+				case f.flow <- watch:
+				default:
+				}
+			}
 			out.direct = "pending"
 			peer = f.ready
 			if peer == nil {

@@ -184,6 +184,9 @@ func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish fu
 // The gateway limit applies to decoded file bytes. Allow bounded DAG framing
 // and a root in addition to 64 leaves. Warm and RPC budgets count encoded bytes.
 func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bool, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	return n.fetchFlow(ctx, root, limit, gateway, nil, publish)
+}
+func (n *Network) fetchFlow(ctx context.Context, root cid.Cid, limit int, gateway bool, flow <-chan *largeWatch, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 	encodedLimit, maxNodes := limit, 64
 	if gateway && root.Type() == cid.DagProtobuf {
 		encodedLimit += 65536
@@ -194,6 +197,8 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 	found := make(map[cid.Cid]blocks.Block)
 	total := 0
 	var winner string
+	var watch *largeWatch
+	var primary peer.ID
 	// R208: large gateway reads already have a competing Kubo transfer.
 	// Keep the original four-wide scheduler above 4 MiB on that path.
 	batchAllowed := os.Getenv("ENABLE_DAG_BATCH") == "1"
@@ -214,11 +219,24 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 			width = 8
 		}
 		for start := 0; start < len(todo); start += width {
+			if watch != nil {
+				t := time.Now()
+				action := watch.beforeWave(ctx, 400*time.Millisecond)
+				writeLog.Info("large_flow", "cid", root.String(), "action", action, "wait_ms", time.Since(t).Milliseconds(), "native_bytes", watch.bytes.Load(), "accepted_bytes", total)
+				switch action {
+				case "native_complete", "canceled":
+					return nil, "", context.Canceled
+				case "native_failed":
+					watch = nil
+				}
+			}
 			part := todo[start:min(start+width, len(todo))]
 			ready := make(chan batchReply, len(part))
 			if useBatch {
 				id, _ := peer.Decode(winner)
 				go n.batch(ctx, part, id, 180*time.Millisecond, n.requestBatch, ready)
+			} else if primary != "" {
+				go n.batch(ctx, part, primary, 550*time.Millisecond, n.sendSingles, ready)
 			} else {
 				for _, c := range part {
 					go func() { r, e := n.block(ctx, c); ready <- batchReply{c, r, e} }()
@@ -244,11 +262,27 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 						return nil, "", e
 					}
 					f, e := unixfs.FSNodeFromBytes(nd.Data())
+					if depth == 0 && e == nil {
+						if f.Type() == unixfs.TFile || f.Type() == unixfs.TRaw {
+							writeLog.Info("unixfs_root", "cid", root.String(), "file_bytes", f.FileSize(), "root_bytes", len(b.RawData()), "links", len(nd.Links()), "over_limit", f.FileSize() > uint64(limit))
+						} else {
+							writeLog.Info("unixfs_root", "cid", root.String(), "type", f.Type().String(), "links", len(nd.Links()))
+						}
+					}
 					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
 						return nil, "", errors.New("unsupported file")
 					}
 					if gateway && depth == 0 && f.FileSize() > maxBytes {
 						batchAllowed = false
+						if flow != nil {
+							select {
+							case watch = <-flow:
+								primary = x.r.id
+							case <-ctx.Done():
+								return nil, "", ctx.Err()
+							case <-time.After(25 * time.Millisecond):
+							}
+						}
 					}
 					if len(nd.Links()) > 64 {
 						return nil, "", errors.New("too many links")

@@ -93,6 +93,9 @@ func (g *gatewayReader) streamKubo(w *responseStats, r *http.Request, path strin
 			w.Header().Add(k, v)
 		}
 	}
+	if res.StatusCode == http.StatusOK && res.ContentLength >= 0 && res.Header.Get("Content-Encoding") == "" {
+		w.Header().Set("X-UnixFS-Size", strconv.FormatInt(res.ContentLength, 10))
+	}
 	ctl := http.NewResponseController(w)
 	ctl.SetWriteDeadline(time.Now().Add(30 * time.Second))
 	w.WriteHeader(res.StatusCode)
