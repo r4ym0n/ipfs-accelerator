@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
-from settings import ConfigError, config, probe
+from settings import ConfigError, config, effective_features, probe
 from telemetry import emit
 
 stopping = False
@@ -29,8 +29,10 @@ def run():
     os.environ.update(IPFS_API=api,IPFS_GATEWAY=gate,PUBLIC_GATEWAY=gate,
                       BIND='127.0.0.1',PORT=str(port),STATE_DB='/data/state.sqlite',
                       ACCELERATOR_SOCKET='/run/acc/engine.sock',NO_PROXY=bypass,no_proxy=bypass)
-    emit('starting',version='0.3.0-rc.6-dev',api=api,gateway=gate,port=port,
+    emit('starting',version='0.3.0-rc.6',api=api,gateway=gate,port=port,
          feed=os.getenv('ENABLE_FEED')=='1',ads=os.getenv('ENABLE_ADS')=='1')
+    features = effective_features()
+    emit('effective_features', 'WARNING' if features['inactive'] else 'INFO', **features)
     while not stopping:
         try:
             probe(api,gate)
@@ -47,7 +49,7 @@ def run():
         os.environ['UNIFIED_SOCKET']='/run/acc/unified.sock'
         commands={'unified':[sys.executable,'unified.py'],**commands}
         emit('unified_enabled',mode=os.getenv('IPFS_ACCELERATION_MODE','standard'),
-             pinata=os.getenv('ENABLE_PINATA')=='1',preheat=os.getenv('LOGO_PREHEAT')=='1')
+             pinata=features['gateway']['pinata_http'],preheat=features['preheat']['logo_target']=='unified')
         read_port = int(os.getenv('GATEWAY_PORT','18080'))
         commands['engine'].extend(['-gateway',gate,'-gateway-port',str(read_port)])
         emit('gateway_enabled',max_file_mib=int(os.getenv('GATEWAY_MAX_FILE_MB','4')),leaf_fallback=os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',filebase_fallback=os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',bind=os.getenv('GATEWAY_BIND','127.0.0.1'),port=read_port)

@@ -25,7 +25,7 @@ def get(port, path, status=200):
 
 def check(mint):
     api = '127.0.0.1:'+str(int(os.getenv('API_PORT','18711')))
-    gw = endpoint(os.getenv('IPFS_GATEWAY','http://127.0.0.1:8080'))[7:]
+    gw = endpoint(os.getenv('KUBO_GATEWAY', os.getenv('IPFS_GATEWAY','http://127.0.0.1:8080')))[7:]
     if re.fullmatch('0x[0-9a-fA-F]{40}',mint):
         mint, chain = mint.lower(), 'bsc'
     elif re.fullmatch('[1-9A-HJ-NP-Za-km-z]{32,44}',mint):

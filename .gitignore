@@ -44,6 +44,7 @@ node_modules/
 
 # Local configuration, browser captures and machine-specific state
 !.env.example
+!.env.advanced.example
 !.env.sample
 *.pem
 *.key

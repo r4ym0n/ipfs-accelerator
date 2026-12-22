@@ -23,7 +23,7 @@ def endpoint(value):
     if not 0 < int(m[2]) <= 65535:
         raise ValueError('invalid port')
     if not addr.is_loopback:
-        if os.getenv('IPFS_ALLOW_DOCKER0') != '1' or not any(
+        if os.getenv('KUBO_ALLOW_DOCKER0', os.getenv('IPFS_ALLOW_DOCKER0')) != '1' or not any(
                 addr in ipaddress.IPv4Network(cidr)
                 for cidr in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')):
             raise ValueError('expected local endpoint')
@@ -41,7 +41,31 @@ class ConfigError(ValueError):
         super().__init__('invalid ' + ', '.join(i['field'] for i in issues))
 
 
+# Compose translates module-prefixed names to the existing child-process API.
+# Apply the same mode in start.py, the configuration check and the health probe.
+def apply_mode():
+    mode = os.getenv('APP_MODE', 'auto')
+    if mode == 'auto':
+        # Compose passes two empty switches only when neither legacy flag was set.
+        if os.getenv('ENABLE_GATEWAY') == os.getenv('ENABLE_FEED') == '':
+            mode = os.environ['APP_MODE'] = 'full'
+        else:
+            if os.getenv('ENABLE_GATEWAY') == '':
+                os.environ['ENABLE_GATEWAY'] = '0'
+            if os.getenv('ENABLE_FEED') == '':
+                os.environ['ENABLE_FEED'] = '1'
+            return
+    if mode not in ('gateway', 'preheat', 'full'):
+        raise ConfigError([dict(field='APP_MODE', reason='invalid_mode',
+                                hint='use gateway, preheat or full')])
+    os.environ['ENABLE_GATEWAY'] = '0' if mode == 'preheat' else '1'
+    os.environ['ENABLE_FEED'] = '0' if mode == 'gateway' else '1'
+    if mode == 'gateway':
+        os.environ['ENABLE_ADS'] = '0'
+
+
 def config():
+    apply_mode()
     issues = []
     endpoints = {}
     for field in ('IPFS_API', 'IPFS_GATEWAY'):
@@ -77,7 +101,9 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    for flag in ('ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
+    if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
+        issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
+    for flag in ('ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
@@ -105,7 +131,7 @@ def config():
         for field in ('ENABLE_PINATA','LOGO_PREHEAT'):
             if os.getenv(field,'0') not in ('0','1'):
                 issues.append(dict(field=field,reason='invalid_flag'))
-        if os.getenv('ENABLE_PINATA')=='1' and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
+        if os.getenv('ENABLE_PINATA')=='1' and os.getenv('PINATA_HOST') and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
             issues.append(dict(field='PINATA_HOST',reason='expected_dedicated_pinata_host'))
         for field,low,high,default in [('LOGO_SIZE',32,512,240),('LOGO_QUALITY',1,100,80),
                 ('PINATA_RPM',0,10000,60),('METADATA_DELAY_MS',0,300,25),('LOGO_DELAY_MS',0,300,50)]:
@@ -119,6 +145,60 @@ def config():
     return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port
 
 
+def effective_features():
+    """Describe configured routes without exposing endpoint values or probing services."""
+    def on(key, default='0'):
+        return os.getenv(key, default) == '1'
+
+    gateway = on('ENABLE_GATEWAY')
+    feed = on('ENABLE_FEED', '1')
+    bsc = feed and on('ENABLE_BSC')
+    sources = []
+    if feed and on('ENABLE_SOLANA', '1'):
+        sources.append('pumpdev')
+    if bsc:
+        if on('ENABLE_FLAP', '1'):
+            sources.append('flap_ws' if os.getenv('BSC_WSS', 'default') else 'flap_rpc')
+        if on('ENABLE_SHRINE'):
+            sources.append('shrine')
+        if on('ENABLE_FOURMEME'):
+            sources.append('fourmeme')
+    filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
+    pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
+    logo = 'off'
+    if on('LOGO_PREHEAT') and sources:
+        if gateway:
+            logo = 'unified'
+        elif on('LOGO_METADATA'):
+            logo = 'legacy_target'
+    inactive = {}
+    if not gateway:
+        for key in ('ENABLE_PINATA', 'ENABLE_FILEBASE_FALLBACK'):
+            if on(key):
+                inactive[key] = 'gateway_disabled'
+        if os.getenv('IPFS_ACCELERATION_MODE') == 'aggressive':
+            inactive['IPFS_ACCELERATION_MODE'] = 'gateway_disabled'
+    elif on('ENABLE_PINATA') and not pinata:
+        inactive['ENABLE_PINATA'] = 'zero_budget' if os.getenv('PINATA_HOST') else 'missing_pinata_host'
+    for key in ('ENABLE_DAG_HTTP', 'ENABLE_LEAF_FALLBACK'):
+        if on(key) and not filebase:
+            inactive[key] = 'requires_gateway_and_filebase'
+    if on('LOGO_PREHEAT') and logo == 'off':
+        inactive['LOGO_PREHEAT'] = 'no_event_source' if not sources else 'no_logo_target'
+    if not feed and on('ENABLE_BSC'):
+        inactive['ENABLE_BSC'] = 'feed_disabled'
+    return dict(
+        app_mode=os.getenv('APP_MODE', 'auto'),
+        gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
+                     ipfs_v2=gateway, pinata_http=pinata, filebase_http=filebase,
+                     leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
+                     dag_http=filebase and on('ENABLE_DAG_HTTP')),
+        preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),
+        shared=dict(dag_batch=on('ENABLE_DAG_BATCH'), unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
+                    image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
+        inactive=inactive)
+
+
 if __name__ == '__main__':
     from telemetry import emit
     try:
@@ -127,6 +207,7 @@ if __name__ == '__main__':
         for issue in exc.issues:
             emit('invalid_configuration', 'ERROR', **issue)
         raise SystemExit(2)
+    print(json.dumps(dict(event='effective_features', **effective_features())))
     print('configuration OK')
 
 

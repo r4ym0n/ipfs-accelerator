@@ -4,21 +4,25 @@
 
 [v0.3 设计草案](docs/V0.3.md) 说明网关接入边界、延迟兜底和灰度验收。
 
-## v0.3.0-rc.6-dev 隔离试点
+## v0.3.0-rc.6 隔离试点
 
-开启 ENABLE_GATEWAY=1 后，同一端口可用 /ipfs/{CID} 读取原始内容，或用 /ipfs_v2/{CID} 自动识别 metadata 与 Logo。Logo 专用节点可设置 IPFS_ACCELERATION_MODE=aggressive 让 /ipfs/ 也返回缩略图。默认 standard，Pinata 默认关闭。[单端口配置和回退](deploy/field/README.md#单端口增强网关)。
+新部署默认 full，通过 [APP_MODE](deploy/field/README.md#选择部署模式) 选择 preheat、gateway 或 full。旧 .env 无需改名。其余选项见 [.env.advanced.example](.env.advanced.example)。
+
+[配置按作用域速查](deploy/field/README.md#配置按作用域速查)列出只预热、只开网关和双链增强展示的最少改动。
+
+选择 APP_MODE=gateway 或 full 后，同一端口可用 /ipfs/{CID} 读取原始内容，或用 /ipfs_v2/{CID} 自动识别 metadata 与 Logo。Logo 专用节点可设置 GATEWAY_MODE=aggressive 让 /ipfs/ 也返回缩略图。默认 standard，专属 Pinata 开关默认开启，域名留空时跳过。[单端口配置和回退](deploy/field/README.md#单端口增强网关)。
 
 [独立双节点测速](deploy/field/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 
 同源 A/B 测速见[部署说明](deploy/field/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
 
-同一 CID 共享读取。可选 ENABLE_FILEBASE_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
+同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/field/README.md)。
 
-可选只读 Gateway。设置 `ENABLE_GATEWAY=1` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 4，可设为 1–16 MiB，超限自动走 Kubo 流式响应。IPFS_GATEWAY 仍指向原 Kubo。只读入口默认 GATEWAY_BIND=127.0.0.1，若改为 0.0.0.0，请先限制允许访问的来源。详见[范围和回退](deploy/field/README.md)。
+可选只读 Gateway。设置 `APP_MODE=gateway` 或 `APP_MODE=full` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 8，可设为 1–16 MiB，超限自动走 Kubo 流式响应。KUBO_GATEWAY 仍指向原 Kubo。只读入口默认 GATEWAY_BIND=127.0.0.1，若改为 0.0.0.0，请先限制允许访问的来源。详见[范围和回退](deploy/field/README.md)。
 
-默认启用 Solana。添加 `ENABLE_BSC=1` 即同时预热 BSC Flap，查询路径为 `/tokens/bsc/<合约地址>`。只需 BSC 时再添加 `ENABLE_SOLANA=0`。详见[部署说明](deploy/field/README.md)。
+默认启用 Solana、BSC Flap 和实验性 IPNI 广告采样（PREHEAT_ADS=1），查询路径为 `/tokens/bsc/<合约地址>`。只需 BSC 时再添加 `PREHEAT_SOLANA=0`。详见[部署说明](deploy/field/README.md)。
 
-仅连接宿主机已有 Kubo。Linux x86_64，Compose v2。默认地址为 127.0.0.1 上的 RPC 5001 和网关 8080。Kubo 如发布到宿主机 docker0，可设置 IPFS_ALLOW_DOCKER0=1 并指定对应的 RPC 和网关地址。非标准端口先按照 [.env.example](.env.example) 配置同一目录的 .env。开启后向指定节点写入内容并 pin，请先确认目标节点。
+仅连接宿主机已有 Kubo。Linux x86_64，Compose v2。默认地址为 127.0.0.1 上的 RPC 5001 和网关 8080。Kubo 如发布到宿主机 docker0，可设置 KUBO_ALLOW_DOCKER0=1 并指定对应的 RPC 和网关地址。非标准端口先按照 [.env.example](.env.example) 配置同一目录的 .env。开启后向指定节点写入内容并 pin，请先确认目标节点。
 
 ```sh
 docker compose up -d

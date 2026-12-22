@@ -125,7 +125,8 @@ class Unified(Gateway):
 
 
 if __name__=='__main__':
-    pin = 'https://'+os.environ['PINATA_HOST'] if os.getenv('ENABLE_PINATA')=='1' else ''
+    host = os.getenv('PINATA_HOST')
+    pin = 'https://'+host if host and os.getenv('ENABLE_PINATA')=='1' else ''
     worker=Unified(os.environ['ACCELERATOR_SOCKET'],pin,int(os.getenv('PINATA_RPM','60')),
                    int(os.getenv('METADATA_DELAY_MS','25'))/1000,int(os.getenv('LOGO_DELAY_MS','50'))/1000)
     web.run_app(worker.app(),path=os.environ['UNIFIED_SOCKET'],access_log=None)

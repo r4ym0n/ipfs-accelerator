@@ -1,6 +1,54 @@
-# ipfs-accelerator v0.3.0-rc.6-dev 外接 IPFS 试点
+# ipfs-accelerator v0.3.0-rc.6 外接 IPFS 试点
 
-运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认关闭实验广告采样。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
+运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认开启实验广告采样及 Filebase 兜底，只用于公开内容。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
+
+## 选择部署模式
+
+首次部署用 `cp -n .env.example .env`，设置 Kubo 地址和 APP_MODE。日常模板只有 15 项。高级参数按需从 `.env.advanced.example` 添加到同一个 .env，无需加载第二份文件。
+
+|APP_MODE|业务网关|事件订阅|IPNI|
+|---|---|---|---|
+|preheat|关|开|按 PREHEAT_ADS|
+|gateway|开|关|关|
+|full（新模板默认）|开|开|按 PREHEAT_ADS|
+
+三种模式都保留本机查询与健康检查服务。gateway 仍会按需取块、写回 Kubo，并在增强请求解析到图片后尝试提前取图。full 默认订阅 Solana 和 BSC Flap，并开启实验性 IPNI 采样。开启 PREHEAT_LOGO=1 将事件同时投递到统一增强缓存。GATEWAY_PINATA_ENABLED 默认为 1。GATEWAY_PINATA_HOST 留空时跳过专属 HTTP 竞速并记录 missing_pinata_host。GATEWAY_MODE 仅选择原图或增强展示策略，不能启动服务。
+
+升级时保留已有 .env 和 COMPOSE_PROJECT_NAME。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告、Filebase 和已有专属域名的用量。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 PREHEAT_ADS=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
+
+Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优先于旧名，显式空值也优先。容器内部仍使用原字段，日志和校验错误可能显示旧名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full PREHEAT_BSC=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的新别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
+
+## 配置按作用域速查
+
+先决定业务读哪个入口，再选是否提前抓取。下表相对 .env.example 默认值列出改动。KUBO_API 与 KUBO_GATEWAY 始终指向同一台原 Kubo。API_PORT 只用于状态和查询。
+
+|用途|需设置的变量|业务读取|
+|---|---|---|
+|只预热原图|APP_MODE=preheat，若仅需 Solana 再设 PREHEAT_BSC=0、PREHEAT_ADS=0|原 Kubo，受益于已写入的块|
+|只做按需加速|APP_MODE=gateway|加速器 GATEWAY_PORT|
+|双链预热和增强展示|APP_MODE=full、PREHEAT_SOLANA=1、PREHEAT_BSC=1、PREHEAT_LOGO=1|加速器 /ipfs_v2/{CID}|
+|Logo 专用旧客户端|上行再设 GATEWAY_MODE=aggressive|加速器 /ipfs/{CID}，根图片可变为 WebP|
+
+### 功能对照
+
+|配置或机制|按需网关|后台预热|
+|---|---|---|
+|ENGINE_PEERS、ENGINE_EXTRA_PEERS|Go 定向 Bitswap，与 Kubo 竞速|同一引擎，可共享在途任务及已写回块|
+|ENGINE_IMAGE_PREFETCH_MB、ENGINE_DAG_BATCH|Go 从 metadata 提前取图的预算、可选批量取块|同一 Go 下载路径。普通 warm 上限独立|
+|ENGINE_UNIXFS_PATHS|/ipfs/ 精确子路径，始终原字节|按原路径解析、写块并固定，网关关闭也可用|
+|GATEWAY_MAX_FILE_MB|Go 按需加速阈值，超限回退 Kubo|不调整普通预热上限|
+|GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图 fetchd 独立配置了 Filebase 候选|
+|PREHEAT_SOLANA、PREHEAT_BSC 和子源|不影响用户按需读取|决定订阅来源和原图预热|
+|PREHEAT_ADS|不参与前台竞速|独立 IPNI 采样和候选预热|
+|PREHEAT_LOGO|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
+|GATEWAY_PINATA_ENABLED、GATEWAY_PINATA_HOST、GATEWAY_PINATA_RPM、GATEWAY_METADATA_DELAY_MS、GATEWAY_LOGO_DELAY_MS|增强入口专属 HTTP 竞速|统一增强预热共享额度。原图预热和 Bitswap 预连不受此开关控制|
+|GATEWAY_LOGO_SIZE、GATEWAY_LOGO_QUALITY|增强缩略图输出|统一增强缓存同样使用，不改变写入 Kubo 的原图|
+
+原图和增强图分别保存在 Kubo 与进程内存。原 Kubo 直读不会使用增强缓存。预热和增强竞速仍可能向外部发送 CID，关闭专属 Pinata 或网关 Filebase 不等于停止所有外部访问。每个公开入口仅供受信客户端使用。
+
+启动时查看 effective_features，或先运行下文的 settings.py。gateway 显示统一入口开关，preheat.sources 显示配置的订阅来源，logo_target 为 off、unified 或 legacy_target，shared 显示共享引擎配置，inactive 给出部分开关被跳过的原因。这里反映配置，连通性和真实命中另看 feed_connected、gateway_read、unified、logo_feed。旧 logo profile 的运行状态不在主容器内探测。旧服务独立使用 GATEWAY_PINATA_HOST 与 GATEWAY_PINATA_RPM，GATEWAY_PINATA_ENABLED 只管统一入口。
+
+原图 ab 工具请求 /ipfs/ 并校验原始摘要，请用 standard 模式。增强缩略图与原图摘要会不同，比较展示速度应按 R213 分别解码并统计截止时间内的完成数。
 
 ## 一条命令
 
@@ -8,11 +56,11 @@
 
 标准地址为 RPC http://127.0.0.1:5001 和网关 http://127.0.0.1:8080。若不同，将 .env.example 复制成同目录 .env 并编辑地址，RPC 不加 /api/v0，网关不加 /ipfs。默认支持 HTTP 数字 IPv4 回环地址和 localhost，不能使用包含认证信息、路径或查询字段的 URL。已有 Kubo 在其他容器中时，请先确认其 RPC 和网关已通过宿主机回环端口或下述 docker0 地址可达。两个端点须指向同一个节点。Compose 的环境变量可覆盖 .env。
 
-    IPFS_API=http://127.0.0.1:5001
-    IPFS_GATEWAY=http://127.0.0.1:8080
+    KUBO_API=http://127.0.0.1:5001
+    KUBO_GATEWAY=http://127.0.0.1:8080
     API_PORT=18711
-    ENABLE_FEED=1
-    ENABLE_ADS=0
+    APP_MODE=full
+    PREHEAT_ADS=1
     LOG_LEVEL=INFO
     LOG_MAX_SIZE=10m
     LOG_MAX_FILES=3
@@ -26,12 +74,12 @@
 
 ## 可选只读加速入口
 
-开启后，同机应用可通过 127.0.0.1:18080 请求 /ipfs/<CID>。保留原 IPFS_GATEWAY 指向 Kubo，不能指回加速入口。原有查询 API、预热和 Kubo 端口都保持不变。GATEWAY_BIND 默认 127.0.0.1，可显式设置为 0.0.0.0 监听所有 IPv4 网卡。使用 host 网络，无需 ports 映射。入口无内置认证，启用前请用安全组或主机防火墙限制到可信客户端，避免直接暴露给公网。远端客户端使用宿主机实际地址。查询端口、私有控制 socket 以及 Kubo 上游地址不随此项改变。健康检查与同机 ab 始终使用回环。
+开启后，同机应用可通过 127.0.0.1:18080 请求 /ipfs/<CID>。保留原 KUBO_GATEWAY 指向 Kubo，不能指回加速入口。原有查询 API、预热和 Kubo 端口都保持不变。GATEWAY_BIND 默认 127.0.0.1，可显式设置为 0.0.0.0 监听所有 IPv4 网卡。使用 host 网络，无需 ports 映射。入口无内置认证，启用前请用安全组或主机防火墙限制到可信客户端，避免直接暴露给公网。远端客户端使用宿主机实际地址。查询端口、私有控制 socket 以及 Kubo 上游地址不随此项改变。健康检查与同机 ab 始终使用回环。
 
-    ENABLE_GATEWAY=1
+    APP_MODE=full
     GATEWAY_BIND=127.0.0.1
     GATEWAY_PORT=18080
-    GATEWAY_MAX_FILE_MB=4
+    GATEWAY_MAX_FILE_MB=8
 
 升级至新版本后运行以下命令。CID 应为你要查的 metadata 或图片根。
 
@@ -39,30 +87,33 @@
     curl -sS -D - -o /dev/null "http://127.0.0.1:18080/ipfs/$CID"
     docker compose logs --tail 100 accelerator | grep gateway_read
 
-入口支持 GET、HEAD 和单文件 Range 读取。阈值内范围请求仍会读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，GATEWAY_MAX_FILE_MB 为 1–16 的整数，默认 4 MiB。超过阈值后由本机 Kubo 流式返回，日志 winner 为 kubo_stream。可按下文开启普通目录子路径。入口不提供目录列表、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
+入口支持 GET、HEAD 和单文件 Range 读取。阈值内范围请求仍会读取完整文件。面向 SHA2-256 的 raw 和 UnixFS dag-pb 根 CID，GATEWAY_MAX_FILE_MB 为 1–16 的整数，默认 8 MiB。超过阈值后由本机 Kubo 流式返回，日志 winner 为 kubo_stream。可按下文开启普通目录子路径。入口不提供目录列表、查询参数、IPNS、写操作或 RPC。使用这些功能时继续访问 Kubo。只在受信应用内使用，未实现对外认证或跨域策略。服务退出后需要应用切回原 Kubo。
 
 每个新的共享任务立即向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 4.5 秒，后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若 4.5 秒内还无法判断文件大小，仍可能 504。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
 
-公开内容试点可同时配置 ENABLE_GATEWAY=1 和 ENABLE_FILEBASE_FALLBACK=1。后者默认关闭。允许时，Kubo 和定向分支均未成功且达到 1.5 秒，或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。可另开 ENABLE_LEAF_FALLBACK=1。要求同时开启 ENABLE_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。其他多块情况、目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
+新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 1.5 秒，或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。其他多块情况、目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
 
 同一 CID 在相邻失败间隔不超过 30 秒的情况下连续失败两次后，依次退避 250、500、1000、2000 ms，最多 2 秒，成功即清除。只计 404、410、429、502 和 504，最多 1024 项。等待期间快速返回 503，gateway_reject.reason 为 retry_later。等待机会上限内的恢复探测由下一次真实请求触发，不会自动反复发请求。503 仍是失败。代理不要无限重试。
 
 同一 CID 并发读取共用上游，gateway_read 的 shared 表示加入共享任务，gateway_cancel 记录客户端取消，gateway_fallback 记录兜底结果。busy、root_present 和 disabled 均未向外请求。单个客户端主动取消不等于网关返回 504。X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo、bitswap 或 filebase 提供。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。gateway_read 中 queue_ms 记录共享任务排队，fetch_ms 统计当前请求等待结果的时间。status、sent、write_failed、canceled 和 total_ms 记录服务端响应情况，不能证明客户端实际收到全部内容。
 
+## IPNI 广告预热
+
+PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样，验证后交给共享引擎。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 PREHEAT_ADS=0。
+
 ## BSC 和 Solana
 
-默认只启用 Solana。保留已有 IPFS 配置，双链只需在 .env 加 ENABLE_BSC=1。ENABLE_FEED 是订阅总开关，关闭不影响独立的 ENABLE_ADS。仅运行 BSC 时把 ENABLE_SOLANA 改为 0。
+预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。
 
-    ENABLE_FEED=1
-    ENABLE_SOLANA=1
-    ENABLE_BSC=1
-    ENABLE_FLAP=1
-    BSC_WSS=wss://bsc-rpc.publicnode.com
-    BSC_RPC=https://bsc-rpc.publicnode.com
-    ENABLE_SHRINE=0
-    ENABLE_FOURMEME=0
+    PREHEAT_SOLANA=1
+    PREHEAT_BSC=1
+    PREHEAT_FLAP=1
+    PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com
+    PREHEAT_BSC_RPC=https://bsc-rpc.publicnode.com
+    PREHEAT_SHRINE=0
+    PREHEAT_FOURMEME=0
 
-Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。仅接受 metadata 和图片均为 IPFS 根的内容。WSS 断开时自动重连，不保证补齐断线期间或重组事件。显式写 BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
+Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。默认处理根 CID，启用 ENGINE_UNIXFS_PATHS 后可处理精确图片子路径。WSS 断开时自动重连，不保证补齐断线期间或重组事件。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -75,9 +126,9 @@ Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 
 
 v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1，且已有 Kubo 的 RPC 和 Gateway 已分别发布在该地址的 7002 和 8080 端口，可用下面的 .env 设置。加速器保留 host 网络。
 
-    IPFS_ALLOW_DOCKER0=1
-    IPFS_API=http://172.17.0.1:7002
-    IPFS_GATEWAY=http://172.17.0.1:8080
+    KUBO_ALLOW_DOCKER0=1
+    KUBO_API=http://172.17.0.1:7002
+    KUBO_GATEWAY=http://172.17.0.1:8080
 
 开关默认关闭。开启后仅额外接受本机 docker0 的 RFC1918 主 IPv4 地址。容器自身地址、其他网卡和网桥内其他 IP 无效。此设置不会创建端口映射。确保其他容器无法未经授权访问 Kubo RPC。不要把管理接口发布到公网。查询端口 API_PORT 继续绑定回环。修改后先按下节检查，再启动服务。
 
@@ -87,16 +138,16 @@ v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1�
 
     docker compose run --rm --no-deps -T --entrypoint python accelerator settings.py
 
-成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。IPFS_API 和 IPFS_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。ENABLE_FEED 和 ENABLE_ADS 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
+成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。KUBO_API 和 KUBO_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。PREHEAT_ADS 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
 
 ## 加速器自己的 Bitswap 连接
 
 Go 进程启动即并行预连 Pinata WSS 和 WN6 TCP。两者使用独立的远端 Peer ID，WN6 的运营方未核实。每个块向所有配置的源并发发送 WANT_BLOCK，采用首份通过 CID 校验的块。每个源都能看到请求的 CID。建议只追加可信且有实际命中记录的源。
 
-在 .env 修改以下变量后运行 `docker compose up -d`。留空使用内置两源。ACCELERATOR_PEERS 非空时替换内置列表。ACCELERATOR_EXTRA_PEERS 追加到当前列表。以下示例加入 Filebase 作为第三个竞速源，默认关闭。
+在 .env 修改以下变量后运行 `docker compose up -d`。留空使用内置两源。ENGINE_PEERS 非空时替换内置列表。ENGINE_EXTRA_PEERS 追加到当前列表。以下示例加入 Filebase 作为第三个竞速源，默认关闭。
 
-    ACCELERATOR_PEERS=
-    ACCELERATOR_EXTRA_PEERS=/dns4/bitswap.filebase.io/tcp/443/wss/p2p/12D3KooWGtYkBAaqJMJEmywMxaCiNP7LCEFUAFiLEBASe232c2VH
+    ENGINE_PEERS=
+    ENGINE_EXTRA_PEERS=/dns4/bitswap.filebase.io/tcp/443/wss/p2p/12D3KooWGtYkBAaqJMJEmywMxaCiNP7LCEFUAFiLEBASe232c2VH
 
 用英文逗号分隔完整 multiaddr，末尾须有 /p2p/PeerID。最多 16 条地址、6 个 Peer ID。同一个 ID 的多条地址合并为一个竞速源。单次后台连接超时 5 秒，失败后从 2 秒退避至最多 60 秒，在线时每 10 秒检查一次。请求到达时仍可立即拨号。日志 accelerator_peer_connected 和 accelerator_peer_retry 包含本机与远端 ID。
 
@@ -126,17 +177,17 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 |ready_ms|预热提示至完成标记，包含重试，不代表用户链上请求延迟|
 |reason / retry_s|失败阶段及重试间隔，空值表示无计划重试|
 
-以 /tokens/solana/<mint> 获取 meta_cid 和 cid。业务仍通过已有 Gateway 访问 /ipfs/<CID>，按顺序解析 metadata 和读取完整原图。可运行 python3 check.py <已就绪mint> 做热读复核。单独执行 Python 时需向进程导出自定义 API_PORT 和 IPFS_GATEWAY。容器保持独立 SQLite 卷，日志和统计可用；没有现成节点时不会自动创建。
+以 /tokens/solana/<mint> 获取 meta_cid 和 cid。业务仍通过已有 Gateway 访问 /ipfs/<CID>，按顺序解析 metadata 和读取完整原图。可运行 python3 check.py <已就绪mint> 做热读复核。单独执行 Python 时需向进程导出自定义 API_PORT 和 KUBO_GATEWAY。容器保持独立 SQLite 卷，日志和统计可用；没有现成节点时不会自动创建。
 
 ## 边界与运维
 
-默认只处理 PumpDev 的 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。ENABLE_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
+PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。PREHEAT_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.6-dev 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.3.0-rc.6 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
 ## 已有旁路升级
 
-保留原 .env 和 Compose 项目名，确认 ENABLE_GATEWAY=1，且 AB_BASELINE 为空时 A 直连原 IPFS_GATEWAY。先构建再替换 accelerator，替换期间加速入口和订阅会短暂中断。不要执行 down。Kubo 独立运行。
+保留原 .env 和 Compose 项目名，确认 APP_MODE 为 gateway 或 full，且 AB_BASELINE 为空时 A 直连原 KUBO_GATEWAY。先构建再替换 accelerator，替换期间加速入口和订阅会短暂中断。不要执行 down。Kubo 独立运行。
 
 ```sh
 git pull --ff-only
@@ -146,16 +197,16 @@ docker compose --profile ab run --rm --no-deps -e AB_SECONDS=600 ab
 
 ## 同源 A/B 测速
 
-先确认已有加速网关启用 ENABLE_GATEWAY=1，GATEWAY_PORT 和 IPFS_GATEWAY 与运行中的配置一致。更新代码后在仓库根目录执行以下命令。build 更新本机镜像，不重启运行中的服务。若使用已包含 ab.py 的离线镜像，可跳过 build。
+先确认已有加速网关使用 APP_MODE=gateway 或 full，GATEWAY_PORT 和 KUBO_GATEWAY 与运行中的配置一致。更新代码后在仓库根目录执行以下命令。build 更新本机镜像，不重启运行中的服务。若使用已包含 ab.py 的离线镜像，可跳过 build。
 
 ```sh
 docker compose build accelerator
 docker compose --profile ab run --rm --no-deps ab
 ```
 
-默认订阅 BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），最多 4 对并发，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对本机网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码。
+默认订阅 PREHEAT_BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），最多 4 对并发，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对本机网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码。
 
-A 使用 IPFS_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
+A 使用 KUBO_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
 
 最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。A、B 的 success_pct 以 tested 为分母，p50_ms、p95_ms 只统计各自成功样本。matched 为两跳摘要均一致的成功对。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。a_only 和 b_only 分别记录单边成功，failed_both 为双方失败。若 complete=false、没有有效样本、两边均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
 
@@ -177,7 +228,7 @@ docker compose --profile ab-isolated build ab-isolated
 docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-isolated
 ```
 
-容器使用独立网络和临时存储，不发布端口，不读取现场 IPFS_API 或 IPFS_GATEWAY。测试会额外运行两个 Kubo 和一个加速器，占用 CPU、内存和公网带宽，建议在测试机上运行。日志 ab_isolation 确认不同节点身份、只在 B 存在的探测块。两边 Kubo 使用相同预连目标。A 直读，B 开启定向 Bitswap 和提前取图，无独立预热订阅和 Filebase。查看 ab_summary。两边共享物理出口，实验衡量整条加速路径的差异。原 ab profile 仍可用于比较现场入口。
+容器使用独立网络和临时存储，不发布端口，不读取现场 KUBO_API 或 KUBO_GATEWAY。测试会额外运行两个 Kubo 和一个加速器，占用 CPU、内存和公网带宽，建议在测试机上运行。日志 ab_isolation 确认不同节点身份、只在 B 存在的探测块。两边 Kubo 使用相同预连目标。A 直读，B 开启定向 Bitswap 和提前取图，无独立预热订阅和 Filebase。查看 ab_summary。两边共享物理出口，实验衡量整条加速路径的差异。原 ab profile 仍可用于比较现场入口。
 
 网关对 Bitswap 结果完成校验和组装后可直接交付，写回与下载并发。bitswap_writeback 记录 verified、write_ok、written 和 after_fetch_ms。最后一项是下载结束后等待写入的时间。预热接口仍等待确认。进程退出可能丢失未完成的写入。
 
@@ -186,52 +237,95 @@ docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-iso
 在现有 Kubo 配置基础上设置下面的环境变量。GATEWAY_PORT 保留现有值即可，示例为 7001。默认绑定回环。只在有访问控制的可信网络中使用 0.0.0.0。
 
 ```dotenv
-ENABLE_GATEWAY=1
+APP_MODE=full
 GATEWAY_PORT=7001
-IPFS_ACCELERATION_MODE=standard
-LOGO_PREHEAT=1
-LOGO_SIZE=240
-LOGO_QUALITY=80
-ENABLE_PINATA=0
-PINATA_HOST=
-PINATA_RPM=30
+GATEWAY_MODE=standard
+PREHEAT_LOGO=1
+GATEWAY_LOGO_SIZE=240
+GATEWAY_LOGO_QUALITY=80
+GATEWAY_PINATA_ENABLED=1
+GATEWAY_PINATA_HOST=
+GATEWAY_PINATA_RPM=60
 ```
 
-若要参与 Pinata 竞速，在专属网关授权当前机器出口 IP，填入不带协议、路径的 PINATA_HOST，设置 ENABLE_PINATA=1。仅用于允许向外部披露 CID 的内容，会产生用量。PINATA_RPM 为两个阶段在单进程内共享的滚动 60 秒启动尝试上限，重启重置，0 禁用。此限制不控制带宽或实际账单。默认等待本地引擎 25 ms，已识别的图片为 50 ms，可用 METADATA_DELAY_MS 和 LOGO_DELAY_MS 调整到 0–300 ms。
+若要参与 Pinata 竞速，在专属网关授权当前机器出口 IP，填入不带协议、路径的 GATEWAY_PINATA_HOST，设置 GATEWAY_PINATA_ENABLED=1。仅用于允许向外部披露 CID 的内容，会产生用量。GATEWAY_PINATA_RPM 为两个阶段在单进程内共享的滚动 60 秒启动尝试上限，重启重置，0 禁用。此限制不控制带宽或实际账单。默认等待本地引擎 25 ms，已识别的图片为 50 ms，可用 GATEWAY_METADATA_DELAY_MS 和 GATEWAY_LOGO_DELAY_MS 调整到 0–300 ms。
 
     docker compose up -d --build
     docker compose logs -f accelerator
 
-同一个 GATEWAY_PORT 提供两个只读前缀。均只支持 GET、HEAD、根 CID，无子路径和查询参数。
+同一个 GATEWAY_PORT 提供两个只读前缀。均支持 GET、HEAD、根 CID，不接受查询参数。启用 ENGINE_UNIXFS_PATHS 后，两个入口均支持精确子路径，/ipfs/ 子路径始终返回原始字节。
 
 |模式|/ipfs/{CID}|/ipfs_v2/{CID}|
 |---|---|---|
 |standard（默认）|原始字节|自动识别、预取和缩略图|
 |aggressive|自动识别、预取和缩略图|相同的增强入口|
 
-在 Logo 专用节点设置 IPFS_ACCELERATION_MODE=aggressive 即可沿用业务原来的 /ipfs/ URL。原 Kubo 的 IPFS_GATEWAY 和 RPC 不受影响。切换时请清理业务反代缓存或换缓存命名空间。增强结果不能作为原图 CID 的字节证明。混合用途的节点请保留 standard。回退时改回 standard 并重新创建 accelerator。
+在 Logo 专用节点设置 GATEWAY_MODE=aggressive 即可沿用业务原来的 /ipfs/ URL。原 Kubo 的 KUBO_GATEWAY 和 RPC 不受影响。切换时请清理业务反代缓存或换缓存命名空间。增强结果不能作为原图 CID 的字节证明。混合用途的节点请保留 standard。回退时改回 standard 并重新创建 accelerator。
 
-增强入口先查共同的内存缓存和在途任务。已识别图片优先向 Pinata 请求缩略图。首次收到未知 CID 时直接竞速读取内容，无串行 HEAD 探测，可能先取原图。Pinata 响应头标明或已读数据超过 128 KiB 且文件头确认图片格式时，中止原图并在配额允许时请求变体，额外计一次尝试。Go 引擎通过内部 Unix socket 提供原有 Kubo、Bitswap 路径，公开端口不暴露管理 API。metadata 支持 1 MiB 内的 JSON 对象、raw 或规范单块 UnixFS File，校验后按原字节返回，解析 image 字段的根 CID 并预取。客户端继续用相同前缀读取图片即可。LOGO_PREHEAT=1 额外在 Solana、BSC 事件入队时触发预取，不要求先有用户请求。
+增强入口先查共同的内存缓存和在途任务。已识别图片优先向 Pinata 请求缩略图。首次收到未知 CID 时直接竞速读取内容，无串行 HEAD 探测，可能先取原图。Pinata 响应头标明或已读数据超过 128 KiB 且文件头确认图片格式时，中止原图并在配额允许时请求变体，额外计一次尝试。Go 引擎通过内部 Unix socket 提供原有 Kubo、Bitswap 路径，公开端口不暴露管理 API。metadata 支持 1 MiB 内的 JSON 对象、raw 或规范单块 UnixFS File，校验后按原字节返回，解析 image 字段的根 CID 并预取。客户端继续用相同前缀读取图片即可。PREHEAT_LOGO=1 额外在 Solana、BSC 事件入队时触发预取，不要求先有用户请求。
 
 图片输出首帧 WebP，保留比例，最长边默认 240（32–512），质量默认 80（1–100）。本地解码支持 JPEG、PNG、GIF、WebP，原图读取限 16 MiB、1600 万像素，Pinata 未知类型限 4 MiB，变体限 512 KiB。两阶段内存缓存合计 1024 条、32 MiB。检查响应头 X-Content-Kind（metadata、logo、original）、X-Accelerator-Winner 和 X-Accelerator-Flight（new、join、hit）。增强路径 winner=kubo 表示本地 Go 引擎，可能由 Bitswap 提供，需结合 gateway_read 判断。增强结果使用独立 ETag，Range 针对实际返回的表示。无法处理时会再次尝试原始路径，可能返回原图或增加等待时间，业务应检查 Content-Type。遇到限流或原图也取不到仍可能失败。
 
 ### 兼容 RC.5 的独立入口
 
-旧的 logo profile 仅供尚未迁移的客户端使用。新部署无需单独启动，也无需设置 LOGO_PORT 和 LOGO_METADATA。若启用统一网关，订阅器优先向内置服务投递。独立 profile 的缓存、配额与统一服务分开，避免同时开启。
+旧的 logo profile 仅供尚未迁移的客户端使用。新部署无需单独启动，也无需设置 LEGACY_LOGO_PORT 和 LEGACY_LOGO_METADATA。若启用统一网关，订阅器优先向内置服务投递。独立 profile 的缓存、配额与统一服务分开，避免同时开启。
 
 ## DAG-PB 原图试验开关
 
 按顺序单独启用并对照。改动需重建加速器并重新创建测试容器。
 
-- IMAGE_PREFETCH_MB 默认 4，允许 1–16，仅影响解析 metadata 时自动触发的图片预取。网关按需读取大图需另设 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
-- ENABLE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
-- ENABLE_DAG_HTTP=1 需要 ENABLE_GATEWAY=1 和 ENABLE_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 ENABLE_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
-- 回退时将两个 ENABLE_DAG 开关均设为 0，IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。
+- ENGINE_IMAGE_PREFETCH_MB 默认 4，允许 1–16，仅影响解析 metadata 时自动触发的图片预取。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
+- ENGINE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
+- GATEWAY_DAG_HTTP=1 需要 APP_MODE=full 或 gateway，并开启 GATEWAY_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 GATEWAY_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
+- 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。
 
 ## 原路径图片预热
 
-更新镜像后，设置 ENABLE_UNIXFS_PATHS=1 并重新创建 accelerator。默认 0。预热只需要原有订阅、加速器内部 socket 和 Kubo，允许 ENABLE_GATEWAY=0。IPFS_GATEWAY 仍指向本机 Kubo。原始 /ipfs/ 网关如已启用也支持精确子路径，standard 与 aggressive 均返回子文件原始字节。/ipfs_v2/ 仍只处理根 CID。
+更新镜像后，默认启用 ENGINE_UNIXFS_PATHS=1。可设为 0 并重新创建 accelerator 关闭。预热只需要原有订阅、加速器内部 socket 和 Kubo，允许 APP_MODE=preheat。KUBO_GATEWAY 仍指向本机 Kubo。原始 /ipfs/ 网关如已启用也支持精确子路径，standard 与 aggressive 均返回子文件原始字节。/ipfs_v2/ 也可按原路径解析子 CID，复用增强缓存和缩略图处理。
 
 支持 metadata.image 的 ipfs://CID/album/logo.png 或 https://host/ipfs/CID/0。BSC 直接图片也支持 IPFS 子路径。按名字精确匹配最多四级普通 UnixFS 目录，不列目录、不猜文件、不访问引用里的主机。只保留所需目录块和文件，目录非递归固定，目标文件递归固定，注意 Kubo 容量。已有原图预热的外部候选策略会用于解析出的子 CID。
 
-预热成功看 preheat 中 ok=true 且 image_via=unixfs_path。unixfs_early 仅指目录解析及写入阶段。可在同一 Kubo 仓库用 ipfs --offline cat /ipfs/CID/album/logo.png 复核。Kubo RPC 若有白名单须允许内部调用 cat、pin/add、block/stat、block/put 等，管理端口不得公开。回退时设置 ENABLE_UNIXFS_PATHS=0 并重建容器，已有固定内容不会自动解除。
+预热成功看 preheat 中 ok=true 且 image_via=unixfs_path。unixfs_early 仅指目录解析及写入阶段。可在同一 Kubo 仓库用 ipfs --offline cat /ipfs/CID/album/logo.png 复核。Kubo RPC 若有白名单须允许内部调用 cat、pin/add、block/stat、block/put 等，管理端口不得公开。回退时设置 ENGINE_UNIXFS_PATHS=0 并重建容器，已有固定内容不会自动解除。
+
+## 旧变量速查
+
+未列出的端口、日志和 AB 等设置保持原名。旧 ENABLE_GATEWAY 和 ENABLE_FEED 由 APP_MODE 统一替代。
+
+|旧名或容器字段|新 .env 名称|
+|---|---|
+|IPFS_API|KUBO_API|
+|IPFS_GATEWAY|KUBO_GATEWAY|
+|IPFS_ALLOW_DOCKER0|KUBO_ALLOW_DOCKER0|
+|IPFS_ACCELERATION_MODE|GATEWAY_MODE|
+|ENABLE_SOLANA|PREHEAT_SOLANA|
+|ENABLE_BSC|PREHEAT_BSC|
+|ENABLE_FLAP|PREHEAT_FLAP|
+|ENABLE_SHRINE|PREHEAT_SHRINE|
+|ENABLE_FOURMEME|PREHEAT_FOURMEME|
+|BSC_RPC|PREHEAT_BSC_RPC|
+|BSC_WSS|PREHEAT_BSC_WSS|
+|LOGO_PREHEAT|PREHEAT_LOGO|
+|LOGO_SIZE|GATEWAY_LOGO_SIZE|
+|LOGO_QUALITY|GATEWAY_LOGO_QUALITY|
+|ENABLE_PINATA|GATEWAY_PINATA_ENABLED|
+|PINATA_HOST|GATEWAY_PINATA_HOST|
+|PINATA_RPM|GATEWAY_PINATA_RPM|
+|METADATA_DELAY_MS|GATEWAY_METADATA_DELAY_MS|
+|LOGO_DELAY_MS|GATEWAY_LOGO_DELAY_MS|
+|ACCELERATOR_PEERS|ENGINE_PEERS|
+|ACCELERATOR_EXTRA_PEERS|ENGINE_EXTRA_PEERS|
+|IMAGE_PREFETCH_MB|ENGINE_IMAGE_PREFETCH_MB|
+|ENABLE_DAG_BATCH|ENGINE_DAG_BATCH|
+|ENABLE_UNIXFS_PATHS|ENGINE_UNIXFS_PATHS|
+|ENABLE_FILEBASE_FALLBACK|GATEWAY_FILEBASE_FALLBACK|
+|ENABLE_LEAF_FALLBACK|GATEWAY_LEAF_FALLBACK|
+|ENABLE_DAG_HTTP|GATEWAY_DAG_HTTP|
+|ENABLE_ADS|PREHEAT_ADS|
+|LOGO_PORT|LEGACY_LOGO_PORT|
+|LOGO_METADATA|LEGACY_LOGO_METADATA|
+
+## RC.6 定向下载与补块
+
+默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖。保持默认两源。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
+
+ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍有时间时尝试 Filebase，按已验证的平面 UnixFS 根校验整文件，只写缺失的 raw 叶块。仅用于允许披露 CID 的内容，不要求开启业务网关。与 GATEWAY_DAG_HTTP 共享两个并发名额及限流熔断状态，两个开关均默认关闭。直连耗尽 6 秒预算时不追加等待。查看 warm_dag_http 和 bitswap_writeback。开启目录支持会增加按路径固定的磁盘用量。不猜文件名，增强子路径由客户端请求触发。

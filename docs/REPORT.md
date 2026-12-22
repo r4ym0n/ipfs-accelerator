@@ -646,3 +646,55 @@ VM 单个 19 叶夹具含根消息数从 20 降到 4，字节一致。批量与 
 ## [R214 · 原路径预热](rounds/R214.md)
 
 两条真实图片路径和一个多级分块夹具在关闭加速器、离线重启 Kubo 后均按原路径读回，摘要一致。默认关闭。
+
+## [R215 · 配置分组与生效检查](rounds/R215.md)
+
+43 项示例默认值和 4 个 Compose 服务配置保持一致。新增启动摘要和开关依赖提示。
+
+## [R216 · 部署模式与模块变量迁移](rounds/R216.md)
+
+三种模式的容器配置检查通过，旧配置兼容。日常模板 15 项，进阶模板 27 项。
+
+## [R217 · 新部署默认值与配置注释](rounds/R217.md)
+
+8 组配置、109 项测试、两种网关读图夹具通过。默认双链和 IPNI，专属域名留空只跳过专属 HTTP。
+
+## [R218 · 热点 Provider 地址分型](rounds/R218.md)
+
+2026-12-22 UTC。用户给出的 14 个 ID 共 102 次出现，前三名 82 次，仅代表出现次数。两地 python3 lookup.py 对 cid.contact 和 delegated-ipfs.dev 逐 ID 查询，各 28 次，每个 ID 至少取得一条地址。Qmdv6y 是 Pinata V3 Bitswap，QmaSDH 是 V3 HTTPS，QmbX 是 V1 HTTPS，Qma8 是旧 Pinata Bitswap。WQLpg 的 12 条香港结果均为中继，未证实运营方。其余 ID 只按地址分类，不推断机构。
+
+## [R219 · 双出口定向连接](rounds/R219.md)
+
+2026-12-22 UTC。两地 v2/trial.py 依次用 R177 的 50 个历史 CID 取块。私有 Unix socket 的首次 Host 填写错误，旧日志作废，v2 使用 localhost。刻意不提供写库端点，只统计 bitswap_writeback.verified 和 fetch_ms，不能解释为写入成功。Pinata V3、WN6、WPtau 两地均有连接。WLGF1 仅 VM 观察到连接，旧 Pinata 两地均未观察到。VM 另用 relay.json overlay 对 WQLpg 两条 TCP 中继尝试 10 个 CID，未观察到连接，0/10。不纳入默认直连。
+
+## [R220 · 单 Peer 取齐能力](rounds/R220.md)
+
+2026-12-22 UTC。python3 stats.py 统计 v2/s0–s4，每源每地 50 次，2 并发，6 秒引擎预算。两地 Pinata V3 48、WN6 1、WLGF1 0、WPtau 2、旧 Pinata 0。WPtau 仅命中第 7、9 条，香港 P50 19.5 ms，VM 88 ms。均在 V3 内，未发现新增独有覆盖。未提供本轮线上 CID 对应表，使用历史表，不能等同用户近期流量。
+
+## [R221 · V3 HTTP 与 Bitswap](rounds/R221.md)
+
+2026-12-22 UTC。python3 httptrial.py 依次向 gateway-v3.pinata.cloud 读取 format=raw，逐根校验 SHA-256。两端均为 48/50，另两条 404。香港成功中位 377 ms，VM 699.5 ms，含每次新建连接。Bitswap 全 DAG 成功中位分别 541、529.5 ms。HTTP 只取根，无法据此评判整文件优劣。
+
+## [R222 · 双源、三源、五源回放](rounds/R222.md)
+
+2026-12-22 UTC。python3 trial.py 在 v2 目录中运行，先单源再组合。默认两源、追加 WPtau、再加 WLGF1 和旧 Pinata。每档每地 50 条，5 秒均 48，1 秒分别 29、30、30。香港成功中位 484、459、478.5 ms，VM 488、504.5、511.5 ms。五源为配置数，未全部连通。顺序回放受缓存影响。保持两源，仅通过 ENGINE_EXTRA_PEERS 手工试点 WPtau。
+
+## [R223 · 批量调度与热点来源](rounds/R223.md)
+
+2026-12-22 UTC。v2/batch.log 同一两源，ENABLE_DAG_BATCH=1，50 条历史混合根。两地 1 秒 29，5 秒 48，成功中位均 502.5 ms。相对双源常规调度未扩大覆盖，样本并非全都符合批量条件，保持可选。
+
+## [R224 · 原图预热的整文件补块](rounds/R224.md)
+
+2026-12-22 UTC。ENGINE_WARM_DAG_HTTP=1 允许在有可验证平面根且直连失败时利用剩余时间从 Filebase 取整文件、验叶块、按 CID 去重后提交缺块。与网关共享限流熔断和并发槽，默认关闭。TestWarmFlatVerifiedOnly 验证重复叶和篡改。VM go test -overlay runs/r218/http224.json -count=1 -run TestR224Live -v ./internal/engine 使用 R208 guarded 的前 8 个符合条件的历史文件，8/8 真实 HTTP、重组后与本地已审计正文逐字节一致。未测真实写盘及延迟增益。见 http224.log。
+
+## [R225 · 增强入口目录图片](rounds/R225.md)
+
+2026-12-22 UTC。go test -race ./internal/engine 中 TestUnifiedDirectoryLogo 使用可校验目录块和私有模拟处理器。按文件名解析后用子 CID 作为增强缓存键，回传 X-Resolved-Cid，拒绝路径遍历、越级和查询参数。关闭路径开关时返回 404。R214 离线固定已有两条真实回放。本轮仅确认路由，未测线上目录收益。
+
+## [R227 · 长尾缺口复核](rounds/R227.md)
+
+2026-12-22 UTC。python3 stats.py 对齐两地 v2/*.log 与 http.log，R177 同一 50 个 CID。缺口始终为第 1、29 条 QmdY2Jw… 和 bafkreig36…，与 R211 两个 504 一致。未证明永久不可用。扩大直连来源并未消除缺口，需额外来源或更早采集。
+
+## [R228 · 香港 RC.6 新币 A/B](rounds/R228.md)
+
+2026-12-22 UTC。07:55:30–07:58:32 UTC，香港 /opt/lab167/runs/pinata-trial/logo/r228，python live.py 180 >pairs.log，python stats.py >summary.out。两个独立临时 Kubo、相同 Flap 事件，A 原图，B 增强 WebP，包含 metadata 验证和首帧解码。RC 同摘要 Go 二进制，网关 8 MiB、Filebase、单叶、路径开启，额外开启 GATEWAY_DAG_HTTP，Pinata 30 次/分钟，无常驻订阅预热。未触发 gateway_fallback。28 事件全测，21 个不同 metadata，19 个不同图。1 秒内 A/B 为 23/28、28/28，5 秒均 28/28。P50 496.14/640.25 ms，P95 3026.43/882.42 ms。B 快 10 对，配对节省中位 −22.16 ms，摘要及指向冲突 0。图片字节 4365600/149876。B 图片 18 次 Pinata、9 次缓存、1 次本地。小样本，两组表示不同，仅观察到展示长尾改善，无法证明线上 499 下降或归因于新 Peer。

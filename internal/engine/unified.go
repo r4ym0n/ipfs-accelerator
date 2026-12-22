@@ -38,14 +38,38 @@ func UnifiedGateway(original http.Handler, socket string, aggressive bool) http.
 			http.Error(w, "read only", 405)
 			return
 		}
-		if len(key) > 128 || strings.Contains(key, "/") || r.URL.RawQuery != "" || r.URL.RawPath != "" || r.ContentLength != 0 {
+		parts, valid := safeSegments(key)
+		if !valid || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" || r.ContentLength != 0 {
 			http.NotFound(w, r)
 			return
 		}
-		c, err := cid.Decode(key)
+		if len(parts) > 1 {
+			g, ok := original.(*gatewayReader)
+			if !ok || g.paths == nil {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		c, err := cid.Decode(parts[0])
 		if err != nil || !supported(c) {
 			http.Error(w, "unsupported CID", 400)
 			return
+		}
+		if len(parts) > 1 {
+			g := original.(*gatewayReader)
+			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+			child, status := g.paths.resolve(ctx, c, parts[1:])
+			cancel()
+			if status != 200 {
+				http.Error(w, http.StatusText(status), status)
+				return
+			}
+			if !supported(child) {
+				http.Error(w, "unsupported child", 400)
+				return
+			}
+			c = child
+			w.Header().Set("X-Resolved-Cid", c.String())
 		}
 		key = c.String()
 		select {

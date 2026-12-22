@@ -73,14 +73,19 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	}
 	pool := &flights{active: make(map[cid.Cid]*flight)}
 	var warmPaths *pathWarmer
+	var fallback *rawFallback
+	warmHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
+	if warmHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
+		fallback = newFallback()
+	}
 	var download func(cid.Cid, int, bool, bool) func(*flight)
 	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
-				return n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
-					if gateway != "" && c.Type() == cid.DagProtobuf {
+				bs, who, fetchErr := n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
+					if (gateway != "" || warmHTTP) && c.Type() == cid.DagProtobuf {
 						f.noteBlock(b)
 					}
 					if metadata && c.Equals(b.Cid()) {
@@ -92,6 +97,12 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 					}
 					return publish(b)
 				})
+				if fetchErr != nil && warmHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
+					if restored, e := f.recoverFlat(ctx, fallback, c, limit, publish); e == nil {
+						return restored, "filebase_http", nil
+					}
+				}
+				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 		}
 	}
@@ -169,7 +180,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		public.paths = paths
 	}
 	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
-		public.fallback = newFallback()
+		public.fallback = fallback
 		public.fallback.log = public.log
 		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"

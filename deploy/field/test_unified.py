@@ -12,7 +12,7 @@ from unified import Unified
 def raw(b):
     return 'b'+base64.b32encode(b'\1\x55\x12\x20'+hashlib.sha256(b).digest()).decode().lower().rstrip('=')
 
-@pytest.mark.parametrize("key,value",[("IPFS_ACCELERATION_MODE","bad"),("LOGO_SIZE","0"),("LOGO_QUALITY","110"),("ENABLE_PINATA","1"),("PINATA_RPM","-1")])
+@pytest.mark.parametrize("key,value",[("IPFS_ACCELERATION_MODE","bad"),("LOGO_SIZE","0"),("LOGO_QUALITY","110"),("ENABLE_PINATA","bad"),("PINATA_RPM","-1")])
 def test_settings(monkeypatch,key,value):
     monkeypatch.setenv('IPFS_API','http://127.0.0.1:5011')
     monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:8080')

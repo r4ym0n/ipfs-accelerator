@@ -1,0 +1,20 @@
+package engine
+import("os";"testing";"path/filepath";"strings";"time";"bytes";blocks "github.com/ipfs/go-block-format";"github.com/ipfs/go-cid")
+func TestR224Live(t *testing.T){
+ fb:=newFallback()
+ files,_:=filepath.Glob("../../runs/r208/guarded/*.root")
+ n,ok:=0,0
+ for _,p:=range files{
+  key:=strings.TrimSuffix(filepath.Base(p),".root");c,_:=cid.Decode(key)
+  data,_:=os.ReadFile(p);expected,e:=os.ReadFile(strings.TrimSuffix(p,".root")+".body")
+  if e!=nil||len(expected)>4<<20{continue}
+  root,e:=blocks.NewBlockWithCid(data,c);if e!=nil{continue}
+  f:=new(flight);f.noteBlock(root);if f.planFile(c,4<<20)==nil{continue}
+  n++;at:=time.Now()
+  bs,e:=f.recoverFlat(t.Context(),fb,c,4<<20,func(b blocks.Block)error{return nil})
+  if e==nil{out,err:=fileBytes(c,bs);if err!=nil||!bytes.Equal(out,expected){t.Fatal("mismatch")};ok++}
+  t.Log(n,time.Since(at).Milliseconds(),e)
+  if n==8||fb.stopped.Load(){break};time.Sleep(time.Second)
+ }
+ t.Log("verified",ok,"of",n)
+}

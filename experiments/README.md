@@ -195,3 +195,29 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R213 香港 10 分钟对照](../docs/rounds/R213.md) · deploy/r209/live.py
 
 - [R214 原路径离线预热验证](../docs/rounds/R214.md)
+
+- [R215 配置分组与生效检查](../docs/rounds/R215.md) · deploy/field/test_features.py
+
+- [R216 部署配置迁移](../docs/rounds/R216.md) · deploy/field/test_features.py
+
+- [R217 配置默认值](../docs/rounds/R217.md) · deploy/field/test_features.py
+
+- [R218 · 热点 Provider 地址分型](../docs/rounds/R218.md) · deploy/r218
+
+- [R219 · 双出口定向连接](../docs/rounds/R219.md) · deploy/r218
+
+- [R220 · 单 Peer 取齐能力](../docs/rounds/R220.md) · deploy/r218
+
+- [R221 · V3 HTTP 与 Bitswap](../docs/rounds/R221.md) · deploy/r218
+
+- [R222 · 双源、三源、五源回放](../docs/rounds/R222.md) · deploy/r218
+
+- [R223 · 批量调度与热点来源](../docs/rounds/R223.md) · deploy/r218
+
+- [R224 · 原图预热的整文件补块](../docs/rounds/R224.md) · deploy/r218
+
+- [R225 · 增强入口目录图片](../docs/rounds/R225.md) · deploy/r218
+
+- [R227 · 长尾缺口复核](../docs/rounds/R227.md) · deploy/r218
+
+- [R228 · 香港 RC.6 新币 A/B](../docs/rounds/R228.md) · deploy/r218
