@@ -221,3 +221,6 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R227 · 长尾缺口复核](../docs/rounds/R227.md) · deploy/r218
 
 - [R228 · 香港 RC.6 新币 A/B](../docs/rounds/R228.md) · deploy/r218
+
+- [R229 任务分级与接管](../docs/rounds/R229.md) · internal/engine/task_test.go
+- [R230 真实 CID 接管回放](../docs/rounds/R230.md) · deploy/r229/

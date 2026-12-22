@@ -1,6 +1,6 @@
 # Local toolchain and experiment outputs
 .tools
-.venv/
+.venv
 bin/
 runs/
 *.log

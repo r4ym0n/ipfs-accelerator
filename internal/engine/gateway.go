@@ -361,9 +361,24 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			grace = time.After(5 * time.Millisecond)
 		}
 	}
+	directReady := func() bool {
+		peer = nil
+		out.direct = directResult(f.err)
+		if f.err == nil {
+			body, e := fileBytesLimit(c, f.blocks, g.limit)
+			if e == nil {
+				out.gatewayReply = gatewayReply{data: body, status: 200}
+				out.winner = "bitswap"
+				return true
+			}
+			out.direct = "assembly_failed"
+		}
+
+		return false
+	}
 	launch(true)
 	if g.fallback != nil && !g.fallback.stopped.Load() {
-		delay = time.After(g.fallback.delay)
+		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
 	hedge := func() {
 		delay = nil
@@ -435,18 +450,18 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			grace = nil
 			launch(false)
 		case <-peer:
-			peer = nil
-			out.direct = directResult(f.err)
-			if f.err == nil {
-				body, e := fileBytesLimit(c, f.blocks, g.limit)
-				if e == nil {
-					out.gatewayReply = gatewayReply{data: body, status: 200}
-					out.winner = "bitswap"
-					return
-				}
-				out.direct = "assembly_failed"
+			if directReady() {
+				return
 			}
 		case <-delay:
+			// A warm task may have verified data while the writer drains.
+			select {
+			case <-peer:
+				if directReady() {
+					return
+				}
+			default:
+			}
 			hedge()
 		case data := <-fallback:
 			fallback = nil

@@ -57,7 +57,7 @@ def one(h, key):
         return
     try:
         service.f.direct_warm(os.environ['ACCELERATOR_SOCKET'],os.environ['IPFS_API'],
-                              meta,service.f.MAX_META_BYTES,6)
+                              meta,service.f.MAX_META_BYTES,6,'ipni')
         stats['meta_warmed'] += 1
     except (OSError, ValueError, http.client.HTTPException):
         stats['miss'] += 1

@@ -436,14 +436,14 @@ def race_verified(candidates, timeout=25, pin=None, direct=None):
     return FetchResult(max(statuses) if statuses else 0, b"", int((time.time() - t0) * 1000), summary[:160], winner="none")
 
 
-def unix_post(path, target, data, headers, timeout, limit):
+def unix_post(path, target, data, headers, timeout, limit, method="POST"):
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
         sock.connect(path)
         conn = http.client.HTTPConnection("localhost", timeout=timeout)
         conn.sock = sock
         try:
-            conn.request("POST", target, body=data, headers=headers or {})
+            conn.request(method, target, body=data, headers=headers or {})
             with conn.getresponse() as res:
                 body = res.read(limit+1)
                 if res.status != 200 or len(body) > limit:
@@ -453,10 +453,14 @@ def unix_post(path, target, data, headers, timeout, limit):
             conn.close()
 
 
-def direct_warm(path, api, cid, limit, timeout):
+def direct_warm(path, api, cid, limit, timeout, source=None):
     start = time.monotonic()
     request = json.dumps({"cid": cid, "limit": limit, "api": api, "metadata": limit == MAX_META_BYTES}).encode()
-    ack = json.loads(unix_post(path, "/v1/warm", request, {"Content-Type": "application/json"},
+    target = "/v1/warm"
+    if source == "ipni":
+        target = "/v1/tasks"
+        request = json.dumps({"cid": cid, "source": source, "kind": "metadata", "priority": "speculative"}).encode()
+    ack = json.loads(unix_post(path, target, request, {"Content-Type": "application/json"},
                                min(6.5, timeout), 4096))
     if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 64:
         raise ValueError("invalid direct receipt")
@@ -1641,6 +1645,22 @@ def make_health(args, store, q, started, sources):
 
         def do_GET(self):
             parsed = urllib.parse.urlparse(self.path)
+            if parsed.path == "/metrics/prometheus":
+                engine = os.getenv("ACCELERATOR_SOCKET")
+                if not engine or args.bind not in ("127.0.0.1", "localhost", "::1"):
+                    self.send_error(404)
+                    return
+                try:
+                    body = unix_post(engine, "/v1/metrics", None, {}, 2, 1 << 20, method="GET")
+                except (OSError, http.client.HTTPException):
+                    self.send_error(503)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if parsed.path in ("/health", "/metrics"):
                 snap = store.snapshot()
                 snap.update({

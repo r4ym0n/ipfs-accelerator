@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.3.0-rc.6
+    image: ipfs-accelerator:0.4.0-dev.1
     pull_policy: never
     network_mode: host
     init: true
@@ -76,7 +76,7 @@ services:
         max-file: "${LOG_MAX_FILES:-3}"
   ab:
     profiles: ["ab"]
-    image: ipfs-accelerator:0.3.0-rc.6
+    image: ipfs-accelerator:0.4.0-dev.1
     pull_policy: never
     network_mode: host
     entrypoint: ["python", "ab.py"]
@@ -120,7 +120,7 @@ services:
       GOMAXPROCS: "2"
       GOMEMLIMIT: 320MiB
   logo:
-    image: ipfs-accelerator-logo:0.3.0-rc.6
+    image: ipfs-accelerator-logo:0.4.0-dev.1
     pull_policy: never
     profiles: ["logo"]
     build:

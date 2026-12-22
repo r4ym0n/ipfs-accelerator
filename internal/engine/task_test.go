@@ -1,0 +1,180 @@
+package engine
+
+import (
+	"context"
+	"fmt"
+	dag "github.com/ipfs/boxo/ipld/merkledag"
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func testPool() *flights { return &flights{active: map[cid.Cid]*flight{}, obs: newObservations()} }
+func TestReservedPrioritySlots(t *testing.T) {
+	p := testPool()
+	release := make(chan struct{})
+	defer close(release)
+	run := func(*flight) { <-release }
+	for i, step := range []struct{ origin, want string }{
+		{"background", "start"}, {"background", "busy"}, {"speculative", "start"}, {"speculative", "busy"},
+		{"early", "start"}, {"warm", "start"}, {"warm", "busy"}, {"demand", "start"}, {"demand", "start"}, {"demand", "busy"},
+	} {
+		if _, got := p.launch(dag.NewRawNode([]byte{byte(i)}).Cid(), step.origin, false, run); got != step.want {
+			t.Fatalf("step %d got %s", i, got)
+		}
+	}
+}
+func TestPromotionAndCancellation(t *testing.T) {
+	p := testPool()
+	key := dag.NewRawNode([]byte("shared")).Cid()
+	var calls atomic.Int32
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	defer release()
+	started := make(chan struct{})
+	run := func(f *flight) {
+		calls.Add(1)
+		close(started)
+		<-gate
+		f.count = 1
+	}
+	handler := p.tasks(func(c cid.Cid, limit int, meta, read bool) func(*flight) {
+		if c != key || limit != 1<<20 || !meta || read {
+			t.Error("unexpected task parameters")
+		}
+		return run
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	request := httptest.NewRequestWithContext(ctx, "POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"metadata","source":"ipni","priority":"speculative"}`, key.String())))
+	returned := make(chan struct{})
+	go func() { defer close(returned); handler(httptest.NewRecorder(), request) }()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("not admitted")
+	}
+	cancel()
+	<-returned
+	f, s := p.start(key, false, false, run)
+	if s != "join_speculative" || p.current(f) != confirmed {
+		t.Fatal(s)
+	}
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Go(func() {
+			other, state := p.start(key, true, true, run)
+			if f != other || state != "join_speculative" {
+				t.Error("not joined")
+			}
+		})
+	}
+	wg.Wait()
+	p.launch(key, "background", false, run)
+	if p.current(f) != demandPriority || calls.Load() != 1 {
+		t.Fatal("duplicate or demotion")
+	}
+	release()
+	<-f.done
+	w := httptest.NewRecorder()
+	p.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
+	s = w.Body.String()
+	for _, want := range []string{`promotions_total{from="speculative",to="confirmed"} 1`, `promotions_total{from="confirmed",to="demand"} 1`, `active{priority="demand"} 0`, `tasks_total{priority="demand",result="join"} 64`} {
+		if !strings.Contains(s, want) {
+			t.Error(want)
+		}
+	}
+	if strings.Contains(s, key.String()) {
+		t.Error("cid leaked")
+	}
+}
+func TestTaskValidation(t *testing.T) {
+	h, err := Handler(nil, "unix:///test/none.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := dag.NewRawNode([]byte("invalid")).Cid().String()
+	base := fmt.Sprintf(`{"cid":"%s","kind":"image","source":"ipni","priority":"speculative"`, id)
+	for _, body := range []string{base + `,"api":"x"}`, base + `} {}`, strings.Replace(base, "speculative", "demand", 1) + "}", strings.Replace(base, "speculative", "confirmed", 1) + "}", base + strings.Repeat(" ", 2050) + "}", "{}"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(body)))
+		if w.Code != 400 {
+			t.Fatal(w.Code)
+		}
+	}
+}
+func TestHedgeUsesElapsedPreheat(t *testing.T) {
+	now := time.Now()
+	d := 1500 * time.Millisecond
+	for _, x := range []struct{ age, want time.Duration }{{0, d}, {time.Second, 500 * time.Millisecond}, {2 * time.Second, 0}} {
+		f := &flight{origin: "speculative", started: now.Add(-x.age)}
+		if got := remainingHedge(d, f, now); got != x.want {
+			t.Fatal(got)
+		}
+		f.origin = "demand"
+		if remainingHedge(d, f, now) != d {
+			t.Fatal("fresh request shortened")
+		}
+	}
+}
+func TestPublicMetricsBoundary(t *testing.T) {
+	private, public, err := Handlers(nil, "unix:///test/kubo.sock", "http://127.0.0.1:8080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/v1/metrics", "/v1/tasks", "/metrics/prometheus"} {
+		w := httptest.NewRecorder()
+		public.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != http.StatusNotFound {
+			t.Fatal(path, w.Code)
+		}
+	}
+	w := httptest.NewRecorder()
+	private.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `gateway_duration_seconds_count{route="other"} 3`) {
+		t.Fatal(w.Body.String())
+	}
+}
+
+func TestJoinedFlightHedge(t *testing.T) {
+	b := dag.NewRawNode([]byte("waiting"))
+	for _, ready := range []bool{false, true} {
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+		f := &flight{origin: "speculative", started: time.Now().Add(-2 * time.Second), ready: make(chan struct{})}
+		if ready {
+			f.blocks = []blocks.Block{b}
+			close(f.ready)
+		}
+		g, e := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_speculative" })
+		if e != nil {
+			t.Fatal(e)
+		}
+		g.fallback = newFallback()
+		var calls atomic.Int32
+		g.fallback.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("waiting"))}, nil
+		})
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		result := g.fetch(ctx, b.Cid())
+		cancel()
+		up.Close()
+		if result.status != 200 || string(result.data) != "waiting" {
+			t.Fatalf("failed hedge %+v", result)
+		}
+		if ready && (calls.Load() != 0 || result.winner != "bitswap") {
+			t.Fatal("redundant hedge")
+		}
+		if !ready && (calls.Load() != 1 || result.winner != "filebase") {
+			t.Fatal("missed hedge")
+		}
+	}
+}
