@@ -18,6 +18,7 @@ def node(name,port):
  api=f'http://127.0.0.1:{port}';wait(api);return api
 def main():
  os.makedirs('runs/r244',exist_ok=True)
+ source=sys.argv[1] if len(sys.argv)>1 else 'runs/r244/live-race.jsonl'
  rows=[];procs=[]
  try:
   engines={}
@@ -32,7 +33,7 @@ def main():
    engines[label]=(api,sock)
   time.sleep(8)
   cids=[];seen=set()
-  for line in open('runs/r244/live-race-solana.jsonl'):
+  for line in open(source):
    r=json.loads(line)
    if r.get('kind')=='measure_start' and r['cid'] not in seen:
     seen.add(r['cid']);cids.append(r['cid'])
