@@ -301,8 +301,10 @@ def pre_state(state,mh,now):
     row={}
     if entry and entry['t']<now:
         row['entry_before']=True;row['entry_lead_ms']=round((now-entry['t'])*1000,2)
-    if prow and prow.get('validated_t',0)<now and prow.get('content_kind') in ('raw_token_ipfs','pb_token_ipfs'):
-        row['metadata_ready_before']=True;row['metadata_lead_ms']=round((now-prow['validated_t'])*1000,2)
+    if prow and prow.get('content_kind') in ('raw_token_ipfs','pb_token_ipfs'):
+        write_done=prow.get('metadata_write_done_t') or prow.get('done_t',0)
+        if prow.get('metadata_write')=='written' and write_done<now:
+            row['metadata_ready_before']=True;row['metadata_lead_ms']=round((now-write_done)*1000,2)
     if irow and irow.get('complete') and irow.get('done_t',0)<now:
         row['image_ready_before']=True;row['image_lead_ms']=round((now-irow['done_t'])*1000,2)
     return row

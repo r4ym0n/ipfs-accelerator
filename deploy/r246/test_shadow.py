@@ -24,11 +24,11 @@ class TestShadow(unittest.TestCase):
         state=m.State(0,0)
         mh='1220'+hashlib.sha256(b'x').hexdigest()
         state.entries[mh]={'t':9.0}
-        state.probes[mh]={'validated_t':9.5,'content_kind':'raw_token_ipfs'}
+        state.probes[mh]={'validated_t':9.5,'content_kind':'raw_token_ipfs','metadata_write':'written','done_t':9.6}
         state.images[mh]={'complete':True,'done_t':9.8}
         row=m.pre_state(state,mh,10.0)
         self.assertTrue(row['entry_before'])
-        self.assertEqual(row['metadata_lead_ms'],500.0)
+        self.assertEqual(row['metadata_lead_ms'],400.0)
         self.assertEqual(row['image_lead_ms'],200.0)
 
     def test_analyze_metadata_and_image_prehit(self):
