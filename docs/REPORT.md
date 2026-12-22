@@ -745,3 +745,7 @@ VM 复现并修复图片提示受 metadata 等待和代币去重阻塞的问题�
 ## [R243 · IPNI 已验证 Metadata 的图片 CID 快路](rounds/R243.md)
 
 VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，并把解析出的 image CID 立即以低优先级并行预热，不再等待引擎重复下载 metadata。35 秒广告观察 361 个去重哈希，90 个随机探测只有 1 个 token metadata，覆盖率仍是主要限制。两次冷节点完整链路 metadata 约 37–61 ms 可读、图片约 146–172 ms 可读；同一对 CID 的小样本冷节点 A/B 总耗时 P50 130.79 → 108.97 ms，收益集中在一个 metadata 慢样本。140 项 Python 测试和 Go 测试通过，未测真实新币 5 秒无图率。
+
+## [R244 · 图片 CID 到达机制与实时直连对照](rounds/R244.md)
+
+2026-12-22 UTC。VM 重新实测 PumpPortal/PumpDev、Pinata IPNI、预连接 Bitswap、普通 Kubo 与公共网关。IPNI entries 无语义标签，46 个命中相对事件的中位时间为晚 8.70 秒，全量页内位置无低成本规律，仍只能低优先补充。稳定单 Peer 基线中 WN6 有块时 P50 27.65 ms、Pinata 12/12 覆盖但 P50 176.34 ms；直连失败多反映短期未传播，9 个首轮失败样本几分钟后 9/9 可取。双源 5 分钟实测中 PumpDev 对 104 个唯一 metadata 全部先到，PumpPortal 滞后 P50 171.87 ms；早触发加三路竞速使 32/47 个样本在 PumpPortal 到达前解析出 image CID，10/47 在到达前完成整张图片。普通 Kubo 仍常在竞速中最快，结论是早事件源加多路竞速，而不是直连或 IPNI 单路替代。
