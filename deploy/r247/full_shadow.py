@@ -164,7 +164,7 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
     retry_round=item.get('retry_round',0);row['retry_round']=retry_round
     if row.get('status')==404 and retryq is not None and retry_round<2:
         retry=dict(item);retry['retry_round']=retry_round+1
-        retry['not_before']=time.time()+(15 if retry_round==0 else 30)
+        retry['not_before']=time.time()+(30 if retry_round==0 else 60)
         try:
             retryq.put_nowait(retry);row['retry_scheduled']=retry['retry_round']
             with state.lock:state.counts['retry_scheduled']=state.counts.get('retry_scheduled',0)+1

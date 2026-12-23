@@ -28,12 +28,19 @@ def summarize(path):
     final_by_mh={r.get('mh'):r for r in probes}
     initial_404={r.get('mh') for r in initial_probe_rows if r.get('status')==404}
     retry_converted=sum(1 for mh in initial_404 if final_by_mh.get(mh,{}).get('verified'))
+    retry_available=sum(1 for mh in initial_404 if final_by_mh.get(mh,{}).get('status') in (200,206))
     http_requests=sum(r.get('attempts',1) for r in probes)
+    scan_end_t=scan_end.get('t')
+    scan_initial=[r for r in initial_probe_rows if scan_end_t and r.get('t',0)<=scan_end_t]
+    scan_http_requests=sum(r.get('attempts',1) for r in scan_initial)
     out.update({
       'baseline_transport':start.get('baseline_transport'),
       'baseline_worker_count':start.get('baseline_workers'),
       'baseline_peer_connect':next((r for r in rows if r.get('kind')=='baseline_peer_connect'),None),
       'scan_seconds':round(scan_seconds,2) if scan_seconds else None,
+      'entries_per_scan_second':round(out.get('entry_hashes_unique',0)/scan_seconds,2) if scan_seconds else None,
+      'scan_window_probe_rate':round(len(scan_initial)/scan_seconds,2) if scan_seconds else None,
+      'scan_window_http_rate':round(scan_http_requests/scan_seconds,2) if scan_seconds else None,
       'probe_achieved_rate':round(len(probes)/probe_span,2) if probe_span else None,
       'probe_http_achieved_rate':round(http_requests/probe_span,2) if probe_span else None,
       'probe_mean_ms':round(statistics.mean(r['ms'] for r in initial_probe_rows if r.get('ms') is not None),2) if initial_probe_rows else None,
@@ -41,6 +48,7 @@ def summarize(path):
       'probe_retry_rounds':dict(collections.Counter(str(r.get('retry_round',0)) for r in probes)),
       'initial_404':len(initial_404),
       'initial_404_retry_converted':retry_converted,
+      'initial_404_retry_available':retry_available,
       'probe_http_requests':http_requests,
       'requests_per_first_shadow_image':round(http_requests/len(hit_firsts),2) if hit_firsts else None,
       'probe_worker_estimated_capacity':round(start.get('probe_workers',0)/statistics.mean(service),2) if service else None,
