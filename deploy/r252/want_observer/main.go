@@ -213,25 +213,32 @@ func (o *observer) match(remote peer.ID, c cid.Cid, cancel bool) {
 }
 
 func (o *observer) probe(ctx context.Context, remote peer.ID, c cid.Cid, trigger string) {
-	key := remote.String() + "|" + c.String() + "|" + trigger
-	inflightKey := remote.String() + "|" + c.String()
+	key := remote.String() + "|" + c.String()
 	o.probeMu.Lock()
 	if o.probed[key] {
 		o.probeMu.Unlock()
 		return
 	}
-	o.probed[key] = true
-	keyMu := o.probeLocks[inflightKey]
+	keyMu := o.probeLocks[key]
 	if keyMu == nil {
 		keyMu = &sync.Mutex{}
-		o.probeLocks[inflightKey] = keyMu
+		o.probeLocks[key] = keyMu
 	}
 	o.probeMu.Unlock()
 
 	keyMu.Lock()
 	defer keyMu.Unlock()
+	o.probeMu.Lock()
+	if o.probed[key] {
+		o.probeMu.Unlock()
+		return
+	}
+	o.probeMu.Unlock()
 	select {
 	case o.probeCh <- struct{}{}:
+		o.probeMu.Lock()
+		o.probed[key] = true
+		o.probeMu.Unlock()
 		defer func() { <-o.probeCh }()
 	default:
 		return
