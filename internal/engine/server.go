@@ -111,7 +111,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/tasks", pool.tasks(download))
+	mux.HandleFunc("POST /v1/tasks", pool.tasks(download, earlyLimit))
 	mux.Handle("GET /v1/metrics", pool.obs.handler)
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),

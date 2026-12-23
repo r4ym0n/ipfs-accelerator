@@ -51,7 +51,7 @@ func TestPromotionAndCancellation(t *testing.T) {
 			t.Error("unexpected task parameters")
 		}
 		return run
-	})
+	}, maxBytes)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	request := httptest.NewRequestWithContext(ctx, "POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"metadata","source":"ipni","priority":"speculative"}`, key.String())))
@@ -96,6 +96,53 @@ func TestPromotionAndCancellation(t *testing.T) {
 		t.Error("cid leaked")
 	}
 }
+
+func TestImageTaskUsesConfiguredPrefetchLimit(t *testing.T) {
+	p := testPool()
+	key := dag.NewRawNode([]byte("image-limit")).Cid()
+	limit := 8 << 20
+	run := func(f *flight) { f.count = 1 }
+	handler := p.tasks(func(c cid.Cid, got int, meta, read bool) func(*flight) {
+		if c != key || got != limit || meta || !read {
+			t.Error("unexpected image task parameters")
+		}
+		return run
+	}, limit)
+	w := httptest.NewRecorder()
+	handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"image","source":"ipni","priority":"speculative"}`, key.String()))))
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestImageTaskReceiptAllowsUnixFSOverhead(t *testing.T) {
+	key := dag.NodeWithData([]byte("root")).Cid()
+	limit := 8 << 20
+	for _, x := range []struct {
+		name    string
+		written int64
+		want    int
+	}{
+		{"within_overhead", int64(limit + 65536), 200},
+		{"over_overhead", int64(limit + 65537), 502},
+	} {
+		t.Run(x.name, func(t *testing.T) {
+			p := testPool()
+			handler := p.tasks(func(cid.Cid, int, bool, bool) func(*flight) {
+				return func(f *flight) {
+					f.count = 1
+					f.bytes.Store(x.written)
+				}
+			}, limit)
+			w := httptest.NewRecorder()
+			handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"image","source":"ipni","priority":"speculative"}`, key.String()))))
+			if w.Code != x.want {
+				t.Fatal(w.Code)
+			}
+		})
+	}
+}
+
 func TestTaskValidation(t *testing.T) {
 	h, err := Handler(nil, "unix:///test/none.sock")
 	if err != nil {

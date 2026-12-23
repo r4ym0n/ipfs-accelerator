@@ -379,6 +379,17 @@ def test_direct_receipt_must_match(monkeypatch):
         fetchd.direct_warm("test","test",CID,1024,1)
 
 
+def test_direct_receipt_allows_65_blocks(monkeypatch):
+    receipt = json.dumps(dict(cid=CID, blocks=65, root_peer="peer")).encode()
+    monkeypatch.setattr(fetchd, "unix_post", lambda *args: receipt)
+    assert fetchd.direct_warm("test", "test", CID, 1024, 1).via == "direct"
+    receipt = json.dumps(dict(cid=CID, blocks=66, root_peer="peer")).encode()
+    monkeypatch.setattr(fetchd, "unix_post", lambda *args: receipt)
+    import pytest
+    with pytest.raises(ValueError):
+        fetchd.direct_warm("test", "test", CID, 1024, 1)
+
+
 def test_direct_without_gateway():
     r=fetchd.race_verified([],timeout=1,direct=lambda:fetchd.FetchResult(200,b"",1,via="direct"))
     assert r.via=="direct"

@@ -41,7 +41,7 @@ def rawcid(key):
     mh=bytes.fromhex(key)
     if len(mh)!=34 or mh[:2]!=b'\x12\x20':raise ValueError()
     return 'b'+base64.b32encode(b'\x01\x55'+mh).decode().lower().rstrip('=')
-def test(h,key,group,ts,images=None):
+def test(h,key,group,ts,images=None,metadata=None):
     t=time.time()
     x=dict(mh=key,group=group,t=t,age=round(t-ts,3))
     try:
@@ -64,6 +64,8 @@ def test(h,key,group,ts,images=None):
             x['verified']=True
             x['kind'],im=classify(b)
             if im:x['image']=im
+            if metadata is not None and x['kind'] in ('raw_token_ipfs','pb_token_ipfs'):
+                metadata.offer(x['kind'],bytes.fromhex(key),b)
         else:x['kind']='unverified_prefix_image' if f.looks_like_image(b) else 'unverified'
     except Exception as e:
         h.close()

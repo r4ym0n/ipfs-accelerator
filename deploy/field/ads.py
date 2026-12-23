@@ -1,4 +1,5 @@
 """Optional bounded shadow warmer. No user-supplied URLs or raw payload logs."""
+import base64
 import http.client
 import json
 import os
@@ -46,8 +47,68 @@ def image_result(state, _mh, size):
         stats['direct_image_bytes'] += size
 
 
-def one(h, key, images=None):
-    x = probe.test(h,key,'field',time.time(), **({} if images is None else dict(images=images)))
+def metadata_cid(kind, key):
+    if kind == 'raw_token_ipfs':
+        return probe.rawcid(key)
+    if kind == 'pb_token_ipfs':
+        return 'b' + base64.b32encode(bytes([1,112])+bytes.fromhex(key)).decode().lower().rstrip('=')
+    raise ValueError('kind')
+
+
+def write_metadata_block(api, cid, block):
+    parsed = service.f.decode_cid(cid)
+    codec = {service.f.CODEC_RAW:'raw', service.f.CODEC_DAG_PB:'dag-pb'}.get(parsed[0]) if parsed else None
+    if not codec or len(block) > 4096 or not service.f.verify_block(parsed, block):
+        return 'mismatch'
+    body, headers = service.f.multipart_file(block, 'block')
+    receipt = service.f.ipfs_api(api, 'block/put?cid-codec=' + codec + '&mhtype=sha2-256&pin=false',
+                                 data=body, headers=headers, timeout=2)
+    if not service.f.same_cid(json.loads(receipt).get('Key',''), cid):
+        return 'wrong_receipt'
+    return 'written'
+
+
+class MetadataSink:
+    def __init__(self, api):
+        self.api = api
+        self.cids = []
+        self.pending = []
+
+    def offer(self, kind, mh, block):
+        self.pending.append((kind, mh, block))
+
+    def flush(self):
+        pending, self.pending = self.pending, []
+        for kind, mh, block in pending:
+            try:
+                cid = metadata_cid(kind, mh.hex())
+                state = write_metadata_block(self.api, cid, block)
+            except (OSError, ValueError, http.client.HTTPException):
+                state = 'failed'
+            stats['meta_block_' + state] += 1
+            if state == 'written':
+                self.cids.append(cid)
+
+
+def image_hint_roots():
+    def send(*args, **kwargs):
+        try:
+            result = service.f.direct_warm(*args, **kwargs)
+            stats['image_task_warmed'] += 1
+            return result
+        except (OSError, ValueError, http.client.HTTPException):
+            stats['image_task_failed'] += 1
+            raise
+    return service.f.EarlyRoots(os.environ['ACCELERATOR_SOCKET'], os.environ['IPFS_API'],
+                                send=send, source='ipni')
+
+
+def one(h, key, images=None, image_tasks=None):
+    sink = MetadataSink(os.environ['IPFS_API'])
+    kwargs = {'metadata': sink}
+    if images is not None:
+        kwargs['images'] = images
+    x = probe.test(h,key,'field',time.time(), **kwargs)
     stats['checked'] += 1
     if x.get('status') in (401,403,429):
         stats['blocked'] += 1
@@ -55,13 +116,18 @@ def one(h, key, images=None):
         return
     if not x.get('verified') or not x.get('image'):
         return
-    kind = x['kind']
-    if kind == 'raw_token_ipfs':
-        meta = probe.rawcid(key)
-    elif kind == 'pb_token_ipfs':
-        import base64
-        meta = 'b' + base64.b32encode(bytes([1,112])+bytes.fromhex(key)).decode().lower().rstrip('=')
-    else:
+    try:
+        meta = metadata_cid(x['kind'], key)
+    except ValueError:
+        return
+    if image_tasks is not None:
+        if image_tasks.offer(x['image'], meta=False):
+            stats['image_task_offered'] += 1
+        else:
+            stats['image_task_skipped'] += 1
+    sink.flush()
+    if any(service.f.same_cid(meta, written) for written in sink.cids):
+        stats['meta_written'] += 1
         return
     try:
         service.f.direct_warm(os.environ['ACCELERATOR_SOCKET'],os.environ['IPFS_API'],
@@ -76,6 +142,7 @@ def run():
     if os.getenv('PREHEAT_AD_IMAGES') == '1':
         from ad_images import ImageWorker
         images = ImageWorker(os.environ['IPFS_API'], image_result)
+    image_tasks = image_hint_roots()
     watch.log = event
     h = http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=3)
     while not watch.halt.is_set():
@@ -95,7 +162,7 @@ def run():
                 if time.monotonic()-at > 5 or not idle() or watch.halt.is_set():
                     stats['skip'] += 1
                     break
-                one(h,key,images)
+                one(h,key,images,image_tasks)
                 if watch.halt.wait(1):
                     break
         emit('advertisements',**stats)

@@ -101,6 +101,8 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样，验证后交给共享引擎。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 PREHEAT_ADS=0。
 
+已验证的单块 token metadata 会先按原 CID 做哈希校验并 `block/put?pin=false` 写入本机 Kubo；写成功时不再让引擎重复下载 metadata。解析出的 IPFS image CID 只作为低优先级 speculative 提示并行预热，复用 EarlyRoots 的最多 4 个在途任务和 30 秒成功去重，不建立 token 绑定，也不访问 metadata 中的 URL。检查 advertisements 日志中的 `meta_block_written`、`meta_written`、`image_task_offered`、`image_task_skipped`、`image_task_warmed` 和 `image_task_failed`。
+
 ## BSC 和 Solana
 
 预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。
@@ -274,7 +276,7 @@ GATEWAY_PINATA_RPM=60
 
 按顺序单独启用并对照。改动需重建加速器并重新创建测试容器。
 
-- ENGINE_IMAGE_PREFETCH_MB 默认 4，允许 1–16，仅影响解析 metadata 时自动触发的图片预取。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
+- ENGINE_IMAGE_PREFETCH_MB 默认 4，允许 1–16，影响解析 metadata 自动触发的图片预取和 /v1/tasks 的 image 任务。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
 - ENGINE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
 - GATEWAY_DAG_HTTP=1 需要 APP_MODE=full 或 gateway，并开启 GATEWAY_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 GATEWAY_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
 - 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。

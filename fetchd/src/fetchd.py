@@ -463,7 +463,7 @@ def direct_warm(path, api, cid, limit, timeout, source=None):
         request = json.dumps({"cid": cid, "source": source, "kind": "metadata" if limit == MAX_META_BYTES else "image", "priority": priority}).encode()
     ack = json.loads(unix_post(path, target, request, {"Content-Type": "application/json"},
                                min(6.5, timeout), 4096))
-    if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 64:
+    if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 65:
         raise ValueError("invalid direct receipt")
     return FetchResult(200, b"", int((time.monotonic()-start)*1000),
                        winner="direct:" + ack["root_peer"], via="direct")
