@@ -14,6 +14,7 @@ GATEWAYS = [
     "https://ipfs.filebase.io/ipfs/{cid}?format=car",
     "https://gateway-v3.pinata.cloud/ipfs/{cid}?format=car",
 ]
+MAX_CAR_BYTES = 32 << 20
 
 
 def block_key(parsed):
@@ -26,8 +27,17 @@ def fetch_car(cid):
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
     for url in GATEWAYS:
         try:
-            response = session.get(url.format(cid=cid), timeout=(2, 12))
-            body = response.content if response.status_code == 200 else b""
+            response = session.get(url.format(cid=cid), timeout=(2, 12), stream=True)
+            body = b""
+            if response.status_code == 200:
+                chunks = []
+                size = 0
+                for chunk in response.iter_content(1 << 20):
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size > MAX_CAR_BYTES:
+                        break
+                body = b"".join(chunks) if size <= MAX_CAR_BYTES else b""
             response.close()
         except Exception:
             continue
