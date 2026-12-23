@@ -38,9 +38,9 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
    |---|---|---|---|
    | raw（`bafkrei…`） | 任意 gateway 原文件 | sha256 等于 CID digest | `block/put` |
    | dag-pb（`Qm…` / `bafybei…`），上游专用 gateway | 原文件 | 按 CIDv0 / CIDv1+raw-leaves 参数 `add --only-hash` 重算，必须等于原 CID | `add` |
-   | dag-pb，fallback gateway | `?format=car&dag-scope=all` | CAR 每个块 hash 校验，且包含目标 CID | `dag/import` |
+   | dag-pb，fallback gateway | `?format=car&dag-scope=all` | CAR 每个块 hash 校验，且目标 DAG 的链接块完整 | `dag/import` |
 
-3. 字节进了本地 blockstore 后即可读取；worker 不再等待 pin 收尾。后台先给原 pin 100 ms，仍未完成则补一个能直接看到本地块的新 pin。
+3. 字节进了本地 blockstore 后即可读取；worker 不再等待 pin 收尾。后台先给原 pin 100 ms，仍未完成则补一个能直接看到本地块的新 pin，并做两次短重试。
 4. 上游都没有可校验字节时（多见于刚发射，内容还没传播），只给 bitswap `PIN_RESCUE_WAIT` 秒，然后按 `RETRY_FAST`（默认 0.5/1/2/4/8 秒）短重试，再回到 `RETRY_MAX × RETRY_DELAY`。
 5. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片已验证可读；pin 可能仍后台收尾）。
 

@@ -207,6 +207,32 @@ def test_decode_cid_kinds():
     assert not fetchd.verify_block(parsed, data + b"!")
 
 
+
+
+def pb_varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def pb_bytes_field(field, value):
+    return pb_varint(field << 3 | 2) + pb_varint(len(value)) + value
+
+
+def dag_pb_node(link_cids):
+    links = b"".join(pb_bytes_field(2, pb_bytes_field(1, cid_bin)) for cid_bin in link_cids)
+    return pb_bytes_field(1, b"\x08\x01") + links
+
+
+def cid_bin(codec, data):
+    import hashlib
+    return b"\x01" + bytes([codec]) + b"\x12\x20" + hashlib.sha256(data).digest()
+
+
 def test_verify_car():
     import hashlib
     data = b"\x89PNG\r\n\x1a\n" + b"p" * 50
@@ -218,6 +244,16 @@ def test_verify_car():
     other_bin = b"\x01\x55\x12\x20" + hashlib.sha256(other).digest()
     assert fetchd.verify_car(car_bytes([(other_bin, other)]), want) == "car_missing_root"
     assert fetchd.verify_car(b"\x05ab", want).startswith("car_")
+
+
+def test_verify_car_requires_linked_blocks():
+    leaf = b"leaf"
+    leaf_bin = cid_bin(fetchd.CODEC_RAW, leaf)
+    root = dag_pb_node([leaf_bin])
+    root_bin = cid_bin(fetchd.CODEC_DAG_PB, root)
+    want = fetchd.parse_cid_bytes(root_bin)[0]
+    assert fetchd.verify_car(car_bytes([(root_bin, root)]), want) == "car_missing_link"
+    assert fetchd.verify_car(car_bytes([(root_bin, root), (leaf_bin, leaf)]), want) == ""
 
 
 def test_shrine_candidate():

@@ -9,7 +9,7 @@
 IPFS 两跳：metadata CID → JSON.image → image CID。每一跳：
   1. 后台立即 pin/add（本地 bitswap 通道）；
   2. 并发向上游 gateway 取可校验的字节：raw CID 直接按 hash 校验后 block/put，
-     dag-pb 取 CAR（逐块校验后 dag/import）或取原文件按 CID 参数重算 hash 后 add；
+     dag-pb 取 CAR（逐块校验且确认 DAG 完整后 dag/import）或取原文件按 CID 参数重算 hash 后 add；
   3. 字节落进 kubo 后即可读取，pin 在后台收尾；只有竞速都失败时才短等 bitswap。
 普通 HTTPS 图片：下载校验后 ipfs add，生成我们自己的 CID。
 
@@ -291,6 +291,59 @@ def read_varint(buf, i):
             raise ValueError("varint_overflow")
 
 
+
+
+def pb_fields(buf):
+    """遍历 protobuf 字段，产出 (field, wire_type, value)。只支持 DAG-PB 使用的常见 wire type。"""
+    i = 0
+    while i < len(buf):
+        key, i = read_varint(buf, i)
+        field, wire = key >> 3, key & 7
+        if field <= 0:
+            raise ValueError("pb_field")
+        if wire == 0:
+            value, i = read_varint(buf, i)
+        elif wire == 1:
+            if i + 8 > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + 8])
+            i += 8
+        elif wire == 2:
+            n, i = read_varint(buf, i)
+            if i + n > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + n])
+            i += n
+        elif wire == 5:
+            if i + 4 > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + 4])
+            i += 4
+        else:
+            raise ValueError("pb_wire")
+        yield field, wire, value
+
+
+def dag_pb_links(data):
+    """DAG-PB PBNode → linked CIDs。只解析 PBLink.hash，忽略 name/tsize。"""
+    links = []
+    for field, wire, value in pb_fields(data):
+        if field != 2 or wire != 2:
+            continue
+        cid_bin = None
+        for link_field, link_wire, link_value in pb_fields(value):
+            if link_field == 1 and link_wire == 2:
+                cid_bin = link_value
+                break
+        if cid_bin is None:
+            raise ValueError("pb_link_hash")
+        parsed, end = parse_cid_bytes(cid_bin)
+        if end != len(cid_bin):
+            raise ValueError("pb_link_cid")
+        links.append(parsed)
+    return links
+
+
 def parse_cid_bytes(buf, i=0):
     """二进制 CID → ((codec, mh_code, digest), next_i)。CIDv0 视为 dag-pb + sha2-256。"""
     if buf[i:i + 2] == b"\x12\x20":
@@ -371,7 +424,7 @@ def car_blocks(body):
 
 
 def verify_car(body, want):
-    """逐块校验 hash，且必须包含目标 CID 的块。返回空字符串表示通过。"""
+    """逐块校验 hash，且从目标 CID 可达的 DAG 链接都必须有块。返回空字符串表示通过。"""
     try:
         blocks = car_blocks(body)
     except ValueError as e:
@@ -379,8 +432,30 @@ def verify_car(body, want):
     for parsed, data in blocks:
         if not verify_block(parsed, data):
             return "car_bad_block"
-    if not any(parsed == want for parsed, _ in blocks):
+    by_cid = dict(blocks)
+    if want not in by_cid:
         return "car_missing_root"
+    todo = [want]
+    seen = set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        data = by_cid.get(cur)
+        if data is None:
+            return "car_missing_link"
+        if cur[0] != CODEC_DAG_PB:
+            continue
+        try:
+            links = dag_pb_links(data)
+        except ValueError as e:
+            return "car_bad_dag_" + str(e)
+        for link in links:
+            if link not in by_cid:
+                return "car_missing_link"
+            if link not in seen:
+                todo.append(link)
     return ""
 
 
@@ -996,7 +1071,7 @@ class Processor:
     def trustless_candidates(self, cid, parsed, upstream_gateway, max_bytes):
         """按 CID 类型生成可校验的上游请求：
         raw → 任意 gateway 原文件按 hash 校验后 block/put；
-        dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR 逐块校验后 dag/import。"""
+        dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR，逐块校验且确认 DAG 完整后 dag/import。"""
         api = self.args.ipfs_api
         gateways = []
         if upstream_gateway:
