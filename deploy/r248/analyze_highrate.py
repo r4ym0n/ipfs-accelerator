@@ -34,6 +34,7 @@ def summarize(path):
     for row in probes:first_by_mh.setdefault(row.get('mh'),row)
     initial_404={r.get('mh') for r in initial_probe_rows if r.get('status')==404}
     bitswap_fallback_verified=sum(1 for mh in initial_404 if first_by_mh.get(mh,{}).get('transport')=='bitswap_fallback' and first_by_mh.get(mh,{}).get('verified'))
+    bitswap_fallback_token=sum(1 for mh in initial_404 if first_by_mh.get(mh,{}).get('transport')=='bitswap_fallback' and first_by_mh.get(mh,{}).get('content_kind') in ('raw_token_ipfs','pb_token_ipfs'))
     retry_converted=sum(1 for mh in initial_404 if not first_by_mh.get(mh,{}).get('verified') and final_by_mh.get(mh,{}).get('verified'))
     retry_available=sum(1 for mh in initial_404 if not first_by_mh.get(mh,{}).get('verified') and final_by_mh.get(mh,{}).get('status') in (200,206))
     http_requests=sum(r.get('attempts',1) for r in probes)
@@ -68,6 +69,7 @@ def summarize(path):
       'probe_retry_rounds':dict(collections.Counter(str(r.get('retry_round',0)) for r in probes)),
       'initial_404':len(initial_404),
       'initial_404_bitswap_fallback_verified':bitswap_fallback_verified,
+      'initial_404_bitswap_fallback_token':bitswap_fallback_token,
       'bitswap_fallback_ms_p50':median([r.get('bitswap_fallback_ms') for r in initial_probe_rows if r.get('bitswap_fallback_ms') is not None]),
       'initial_404_retry_converted':retry_converted,
       'initial_404_retry_available':retry_available,
@@ -79,6 +81,9 @@ def summarize(path):
       'baseline_verified':sum(bool(r.get('verified')) for r in baselines),
       'baseline_ms_p50':median([r.get('ms') for r in baselines if r.get('ms') is not None]),
       'baseline_ms_p90':pct([r.get('ms') for r in baselines if r.get('ms') is not None],.9),
+      'first_entry_publish_before':sum(bool(r.get('entry_before_publish')) for r in firsts),
+      'first_entry_scanned':sum(r.get('entry_scan_delta_ms') is not None for r in firsts),
+      'first_publish_before_scan_after':sum(bool(r.get('entry_before_publish')) and not bool(r.get('entry_before_scan')) for r in firsts),
       'first_scan_before':len(scan_firsts),
       'scan_before_lead_ms_p50':median([r.get('entry_scan_lead_ms') for r in scan_firsts if r.get('entry_scan_lead_ms') is not None]),
       'scan_before_lead_ms_p90':pct([r.get('entry_scan_lead_ms') for r in scan_firsts if r.get('entry_scan_lead_ms') is not None],.9),
