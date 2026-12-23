@@ -127,7 +127,8 @@ class Processor(f.Processor):
                  worker_ms=round(elapsed,3),worker_cpu_ms=round(work_cpu,3),
                  ready_ms=self.t.get('ready_ms'),meta_ms=self.meta_elapsed,
                  image_stage_ms=round(elapsed-self.meta_elapsed,3) if self.meta_elapsed is not None and self.t.get('image_cid') else None,
-                 pin_ms=self.t.get('pin_ms'),meta_via=self.t.get('meta_via'),image_via=self.t.get('image_via'),
+                 pin_ms=self.t.get('pin_ms'),pin_pending=self.t.get('pin_pending'),meta_pin_pending=self.t.get('meta_pin_pending'),
+                 meta_via=self.t.get('meta_via'),image_via=self.t.get('image_via'),
                  meta_cid=self.t.get('meta_cid'),image_cid=self.t.get('image_cid'))
 
     def fetch_image_url(self, ref):
@@ -249,7 +250,8 @@ class Source(f.PumpPortalWSSource):
                 self.store.incr('feed_events_solana_pumpdev')
                 image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
                 c = f.Candidate('pumpdev','solana',mint,mint,'',image_ref=image,
-                                metadata_ref='ipfs://'+meta if meta else '',seen_ms=now,received_ns=received)
+                                metadata_ref='ipfs://'+meta if meta else '', upstream_gateway=f.PUMP_GATEWAY,
+                                seen_ms=now,received_ns=received)
                 if not meta:
                     if image:
                         self.store.offer_image(c)

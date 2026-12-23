@@ -17,11 +17,12 @@ def configured():
 
 
 def test_default_and_shared(configured):
-    x = configured(ENABLE_UNIXFS_PATHS='1', ENABLE_DAG_BATCH='1')
+    x = configured(ENABLE_UNIXFS_PATHS='1')
     assert x['preheat']['sources'] == ['pumpdev']
     assert x['gateway']['mode'] == 'off'
     assert x['shared'] == dict(provider_race=True, unixfs_paths=True, dag_batch=True, image_prefetch_mib=4)
     assert not x['inactive']
+    assert configured(ENABLE_UNIXFS_PATHS='1', ENABLE_DAG_BATCH='0')['shared']['dag_batch'] is False
 
 
 def test_unified_without_feed(configured):

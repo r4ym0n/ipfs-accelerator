@@ -27,6 +27,10 @@ import (
 
 const protocolID = "/ipfs/bitswap/1.2.0"
 
+// Adaptive batching pays off when the root round trip is already slow.
+// Fast root providers keep the lower-latency per-block race.
+const dagBatchAdaptiveRootLatency = 100 * time.Millisecond
+
 type source struct {
 	health                 providerHealth
 	addr                   peer.AddrInfo
@@ -175,16 +179,23 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 	found := make(map[cid.Cid]blocks.Block)
 	total := 0
 	var winner string
+	started := time.Now()
+	var rootLatency time.Duration
+	batchMode := os.Getenv("ENABLE_DAG_BATCH")
+	if batchMode == "" {
+		batchMode = "auto"
+	}
 	// R208: large gateway reads already have a competing Kubo transfer.
 	// Keep the original four-wide scheduler above 4 MiB on that path.
-	batchAllowed := os.Getenv("ENABLE_DAG_BATCH") == "1"
+	batchAllowed := batchMode == "1" || batchMode == "auto"
 	for depth := 0; len(todo) > 0; depth++ {
 		if depth > 8 {
 			return nil, "", errors.New("depth")
 		}
 		var next []cid.Cid
 		width := 4
-		useBatch := depth == 1 && len(todo) >= 3 && batchAllowed
+		useBatch := depth == 1 && len(todo) >= 3 && batchAllowed &&
+			(batchMode == "1" || rootLatency >= dagBatchAdaptiveRootLatency)
 		for _, c := range todo {
 			if c.Type() != cid.Raw {
 				useBatch = false
@@ -213,6 +224,9 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 				c, b := x.c, x.r.block
 				if c.Equals(root) {
 					winner = x.r.id.String()
+					if depth == 0 {
+						rootLatency = time.Since(started)
+					}
 				}
 				total += len(b.RawData())
 				if total > encodedLimit {

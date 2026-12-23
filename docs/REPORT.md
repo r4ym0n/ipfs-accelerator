@@ -774,10 +774,18 @@ scan-before 转化从 R247 的 33/41（80.49%）提高到 33/35（94.29%），�
 
 覆盖率天花板没有消除：热态 scan-before 仍只有 31/142（21.83%），且 15 个 entries 页已早于事件发布却在事件后才扫描到。独立 Bitswap baseline metadata P50 79.90 ms，全部事件 3 秒正确图片率 267/271（98.52%）；shadow 的价值主要是首次事件 0 ms 就绪，copycat 重复事件 80/81 到达即命中。下一步应优化 entries 页发现/扫描延迟，而不是继续盲目提高 probe rate。
 
-## [R249 · Solana/BSC WebSocket 触发与 copycat 实时复用](rounds/R249.md)
+## [R249 · 主动感知时间轴：多源链上事件、BSC pending 与 entries/head 扫描](rounds/R249.md)
 
-2026-12-23 UTC。VM 用隔离 Kubo 同时订阅 Solana PumpDev 与 BSC Flap WebSocket，282 秒内处理 161 个 Solana、46 个 BSC accepted unique token；Solana attempt 1 成功 157/161，BSC 46/46。exact metadata cache 命中合计 37/203 个成功 attempt 1（18.23%），Solana 后续命中 P50 9 ms、BSC P50 10 ms，而无缓存分别为 280 ms、93 ms。同一 metadata 配对后，Solana 首次 P50 118 ms、后续 9 ms；BSC 首次 P50 93 ms、后续 10 ms。结论：链上 WS 的直接价值是提前完成第一次已验证 seed，copycat 再把 immutable metadata→image 绑定和已验证图片复用到后续 copycat；这不是 Kubo block cache 自动提供的语义缓存。
+2026-12-23 UTC。VM 10 分钟同时观测 PumpDev/PumpPortal/Solana logsSubscribe、BSC 双 WSS/Shrine、BSC full-transaction pending、cid.contact scan-status 与 Pinata 公开 `/head`。热态 Solana 149 个 IPFS metadata token 中 PumpDev 覆盖 149/149，direct chain 148/149；PumpDev 领先 direct chain P50 232.73 ms，direct chain 只适合冗余校验/兜底。BSC 三路 IPFS 覆盖均 53/53，publicnode 稳定先于 drpc，Shrine 部分 token 更快；多源去重仍必要。
 
-## [R250 · 多块图片 DAG batch 与额外 Filebase Bitswap 对照](rounds/R250.md)
+BSC pending 可高精度提取明文 metadata CID，但 69 个确认交易只有 23 个 calldata 明文含准确 CID；pending 精确命中 16/16、对 plaintext-capable 召回 16/23，领先 confirmed log P50 仅 156.16 ms，却消耗全量 mempool 平均 2.872 Mbps。不建议接入生产。
 
-2026-12-23 UTC。VM 用 R249 的 18 个多块 dag-pb 图片 CID 在三个冷隔离 Kubo 上顺序回放。当前逐块竞速 P50 100 ms、P90 979 ms、mean 377.7 ms；现有 DAG batch P50 190 ms、P90 824 ms、mean 314.7 ms。按 root winner 分组后，Pinata 样本 batch mean 从 805.6 ms 降到 623.0 ms，但 WN6 样本从 105.5 ms 拖到 118.5 ms；事后按 provider 选择的 oracle 为 P50 100 ms、P90 824 ms、mean 306.7 ms。结论是 batch 不应全局默认开启，应按 root 响应延迟/provider health 自适应。额外 Filebase Bitswap peer 18 个样本 0 次成为 root winner，整体 P50/mean 反而变差，不支持加入默认 peers。第一次 seed 的瓶颈主要是网络取数和 dag-pb 尾部，不是队列。
+entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，而 entries object Last-Modified 到扫描 P50 6,570.88 ms，主要发生在广告链引用/可见之前。包含 `PreviousID` 回补后，公开 `/head` 看到 status 全部 377 个广告和 99.62% multihash；head-as-scanner 热启动后 metadata scan-before 集合与 status 完全相同。R245 的“多分片链”在本窗口应修正为同一收敛链上的并行扫描区间。热态首次使用 metadata 的 scan-before 为 16/152（10.53%），理想零扫描延迟上限 32/152（21.05%）；下一轮应做生产形 `/head` checkpoint/backfill 加分层 probe 成本测量，不做 pending。
+
+## [R250 · Solana/BSC WebSocket 触发与 copycat 实时复用](rounds/R250.md)
+
+2026-12-23 UTC。VM 用隔离 Kubo 同时订阅 Solana PumpDev 与 BSC Flap WebSocket，282 秒内处理 161 个 Solana、46 个 BSC accepted unique token；Solana attempt 1 成功 157/161，BSC 46/46。exact metadata cache 命中合计 37/203 个成功 attempt 1（18.23%），Solana 后续命中 P50 9 ms、BSC P50 10 ms，而无缓存分别为 280 ms、93 ms。同一 metadata 配对后，Solana 首次 P50 118 ms、后续 9 ms；BSC 首次 P50 93 ms、后续 10 ms。结论：链上 WS 的直接价值是提前完成第一次已验证 seed，copycat 再把 immutable metadata→image 绑定和已验证图片复用到后续 copycat；这不是 Kubo block cache 自动提供的语义缓存。本文档因 main 并行 R249 而从原临时编号 R249 重编。
+
+## [R251 · 多块图片 DAG batch 与额外 Filebase Bitswap 对照](rounds/R251.md)
+
+2026-12-23 UTC。VM 用 R250 的 18 个多块 dag-pb 图片 CID 在三个冷隔离 Kubo 上顺序回放。当前逐块竞速 P50 100 ms、P90 979 ms、mean 377.7 ms；现有 DAG batch P50 190 ms、P90 824 ms、mean 314.7 ms。按 root winner 分组后，Pinata 样本 batch mean 从 805.6 ms 降到 623.0 ms，但 WN6 样本从 105.5 ms 拖到 118.5 ms；事后按 provider 选择的 oracle 为 P50 100 ms、P90 824 ms、mean 306.7 ms。结论是 batch 不应全局默认开启，应按 root 响应延迟/provider health 自适应。额外 Filebase Bitswap peer 18 个样本 0 次成为 root winner，整体 P50/mean 反而变差，不支持加入默认 peers。第一次 seed 的瓶颈主要是网络取数和 dag-pb 尾部，不是队列。本文档因 main 并行 R249 而从原临时编号 R250 重编。

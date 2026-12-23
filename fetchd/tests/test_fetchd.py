@@ -207,6 +207,32 @@ def test_decode_cid_kinds():
     assert not fetchd.verify_block(parsed, data + b"!")
 
 
+
+
+def pb_varint(n):
+    out = bytearray()
+    while True:
+        b = n & 0x7F
+        n >>= 7
+        out.append(b | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def pb_bytes_field(field, value):
+    return pb_varint(field << 3 | 2) + pb_varint(len(value)) + value
+
+
+def dag_pb_node(link_cids):
+    links = b"".join(pb_bytes_field(2, pb_bytes_field(1, cid_bin)) for cid_bin in link_cids)
+    return pb_bytes_field(1, b"\x08\x01") + links
+
+
+def cid_bin(codec, data):
+    import hashlib
+    return b"\x01" + bytes([codec]) + b"\x12\x20" + hashlib.sha256(data).digest()
+
+
 def test_verify_car():
     import hashlib
     data = b"\x89PNG\r\n\x1a\n" + b"p" * 50
@@ -218,6 +244,23 @@ def test_verify_car():
     other_bin = b"\x01\x55\x12\x20" + hashlib.sha256(other).digest()
     assert fetchd.verify_car(car_bytes([(other_bin, other)]), want) == "car_missing_root"
     assert fetchd.verify_car(b"\x05ab", want).startswith("car_")
+
+
+def test_verify_car_requires_linked_blocks():
+    leaf = b"leaf"
+    leaf_bin = cid_bin(fetchd.CODEC_RAW, leaf)
+    root = dag_pb_node([leaf_bin])
+    root_bin = cid_bin(fetchd.CODEC_DAG_PB, root)
+    want = fetchd.parse_cid_bytes(root_bin)[0]
+    assert fetchd.verify_car(car_bytes([(root_bin, root)]), want) == "car_missing_link"
+    assert fetchd.verify_car(car_bytes([(root_bin, root), (leaf_bin, leaf)]), want) == ""
+
+    inline = b"x"
+    inline_bin = b"\x01\x55\x00" + bytes([len(inline)]) + inline
+    inline_root = dag_pb_node([inline_bin])
+    inline_root_bin = cid_bin(fetchd.CODEC_DAG_PB, inline_root)
+    inline_want = fetchd.parse_cid_bytes(inline_root_bin)[0]
+    assert fetchd.verify_car(car_bytes([(inline_root_bin, inline_root)]), inline_want) == ""
 
 
 def test_shrine_candidate():
@@ -260,6 +303,9 @@ def test_render_fetchd_prometheus():
             "feed_connections_bsc_bsc-flap-ws": 2,
             "preheat_solana_pumpdev_ok": 4,
             "preheat_solana_pumpdev_failed": 1,
+            "pin_background": 3,
+            "pin_background_refresh": 2,
+            "pin_background_failed": 1,
         },
         "images": {"ok": 2},
         "candidates": 6,
@@ -273,6 +319,9 @@ def test_render_fetchd_prometheus():
     assert 'ipfs_fetchd_preheat_total{chain="solana",source="pumpdev",ok="false"} 1' in text
     assert 'ipfs_fetchd_images{status="ok"} 2' in text
     assert 'ipfs_fetchd_metadata_cache_entries 8' in text
+    assert 'ipfs_fetchd_pin_background_total 3' in text
+    assert 'ipfs_fetchd_pin_background_refresh_total 2' in text
+    assert 'ipfs_fetchd_pin_background_failed_total 1' in text
 
 
 def test_retry_delay_fast_then_slow():
@@ -463,6 +512,108 @@ def test_direct_receipt_allows_65_blocks(monkeypatch):
 def test_direct_without_gateway():
     r=fetchd.race_verified([],timeout=1,direct=lambda:fetchd.FetchResult(200,b"",1,via="direct"))
     assert r.via=="direct"
+
+
+def test_verified_import_returns_before_pin(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: (object(), {}))
+    monkeypatch.setattr(proc, "trustless_candidates", lambda *args: [])
+    monkeypatch.setattr(proc, "wait_pin", lambda *args: (_ for _ in ()).throw(AssertionError("wait_pin called")))
+    monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
+    result = fetchd.FetchResult(200, b"image", 12, via="raw", winner="fallback-0")
+    monkeypatch.setattr(fetchd, "race_verified", lambda *args, **kwargs: result)
+    warm = proc.warm_cid(CID, timeout=1)
+    assert warm.ok and warm.pin_pending
+    assert warm.pin_ms == 0
+
+
+def test_background_pin_refreshes_without_blocking(tmp_path, monkeypatch):
+    import time
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+
+    class PendingThread:
+        def __init__(self, done=False):
+            self.done = done
+
+        def is_alive(self):
+            return not self.done
+
+        def join(self, timeout=None):
+            return None
+
+    pending = (PendingThread(), {"t0": time.time()})
+    calls = []
+
+    def start(cid, force=False):
+        calls.append((cid, force))
+        return PendingThread(done=True), {"ok": True}
+
+    monkeypatch.setattr(proc, "start_pin", start)
+    started = time.monotonic()
+    assert proc.background_pin(pending, CID)
+    assert time.monotonic() - started < 0.5
+    for _ in range(100):
+        if calls:
+            break
+        time.sleep(0.005)
+    assert calls == [(CID, True)]
+    counters = store.snapshot()["counters"]
+    assert counters["pin_background"] == 1
+    assert counters["pin_background_refresh"] == 1
+    assert "pin_background_failed" not in counters
+
+
+
+
+def test_background_pin_retries_failed_refresh(tmp_path, monkeypatch):
+    import time
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+
+    class DoneThread:
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            return None
+
+    pending = (DoneThread(), {"t0": time.time()})
+    calls = []
+
+    def start(cid, force=False):
+        calls.append((cid, force))
+        return DoneThread(), {"ok": len(calls) == 3}
+
+    monkeypatch.setattr(fetchd, "PIN_BACKGROUND_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(proc, "start_pin", start)
+    assert proc.background_pin(pending, CID)
+    deadline = time.time() + 1
+    while len(calls) < 3 and time.time() < deadline:
+        time.sleep(0.005)
+    assert calls == [(CID, True), (CID, False), (CID, False)]
+    counters = store.snapshot()["counters"]
+    assert counters["pin_background_refresh"] == 1
+    assert "pin_background_failed" not in counters
+
+
+def test_dedup_hit_keeps_pinning_in_background(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+    store.image_done(fetchd.image_key(CID), "ok", cid=CID, nbytes=10)
+    calls = []
+    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: True)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: calls.append((cid, force)) or (object(), {}))
+    monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
+    cand = fetchd.Candidate("test", "solana", "mint", "mint", "X", image_ref=CID)
+    assert proc.process(cand)
+    assert calls == [(CID, False)]
+    assert proc.t["pin_pending"] is True
+    assert store.snapshot()["counters"]["images_dedup_hit"] == 1
 
 
 def test_pin_scoped_by_node(monkeypatch):
