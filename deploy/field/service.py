@@ -116,6 +116,7 @@ class Processor(f.Processor):
             self.failure = type(exc).__name__
             raise
         finally:
+            self.store.incr('preheat_'+cand.chain+'_'+cand.source+('_ok' if ok else '_failed'))
             elapsed = (time.monotonic_ns()-start)/1e6
             work_cpu = (time.thread_time_ns()-cpu)/1e6
             delay = None if ok else f.retry_delay(self.args,cand.attempt+1,self.t.get('retryable',False))
@@ -229,6 +230,7 @@ class Source(f.PumpPortalWSSource):
         async with websockets.connect(self.wss_url, open_timeout=10, max_size=2<<20) as ws:
             await ws.send(json.dumps({'method':'subscribeNewToken'}))
             self.store.incr('feed_connected')
+            self.store.incr('feed_connections_solana_pumpdev')
             emit('feed_connected',chain='solana',source='pumpdev')
             self.last_error = ''
             async for raw in ws:
@@ -244,6 +246,7 @@ class Source(f.PumpPortalWSSource):
                 if not parsed:
                     continue
                 mint, meta = parsed
+                self.store.incr('feed_events_solana_pumpdev')
                 image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
                 c = f.Candidate('pumpdev','solana',mint,mint,'',image_ref=image,
                                 metadata_ref='ipfs://'+meta if meta else '',seen_ms=now,received_ns=received)

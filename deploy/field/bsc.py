@@ -17,6 +17,15 @@ STATIC = 'https://static.four.meme/'
 FLAP_FILTER = {'address': f.FLAP_PORTAL, 'topics': [f.FLAP_TOPIC0]}
 
 
+def ws_urls(raw):
+    out = []
+    for url in (raw or '').split(','):
+        url = url.strip()
+        if url and url not in out:
+            out.append(url)
+    return out
+
+
 def flap_log(ev):
     if not isinstance(ev, dict) or ev.get('removed'):
         return
@@ -73,24 +82,28 @@ def four_image(ref, timeout):
 
 
 class Feed(threading.Thread):
-    def __init__(self, name, args, q, store, early, root):
+    def __init__(self, name, args, q, store, early, root, endpoint=''):
         super().__init__(daemon=True, name=name)
         self.args, self.q, self.store = args, q, store
         self.early, self.root = early, root
+        self.endpoint = endpoint
         self.last_error = ''
         self.cursor = None
         self.backoff = 2
+        self.stall_timeout = float(os.getenv('BSC_FLAP_STALL_SECONDS', '120'))
 
     def connected(self):
         self.last_error = ''
         self.backoff = 2
         self.store.incr(self.name+'_connected')
+        self.store.incr('feed_connections_bsc_'+self.name)
         emit('feed_connected', chain='bsc', source=self.name)
 
     def admit(self, cand):
         if not cand or not ADDRESS.fullmatch(cand.token) or not int(cand.token, 16):
             return
         token = cand.token.lower()
+        self.store.incr('feed_events_bsc_'+self.name)
         received = time.monotonic_ns()
         seen = f.now_ms()
         meta = bool(cand.metadata_ref)
@@ -138,7 +151,7 @@ class Feed(threading.Thread):
 
     async def listen(self):
         shrine = self.name == 'shrine-bnb'
-        url = self.args.shrine_bnb_ws if shrine else self.args.bsc_wss
+        url = self.args.shrine_bnb_ws if shrine else (self.endpoint or self.args.bsc_wss)
         async with websockets.connect(url, open_timeout=10, max_size=2<<20) as ws:
             if not shrine:
                 async def call(i,method,params):
@@ -151,13 +164,21 @@ class Feed(threading.Thread):
                     raise ValueError('wrong chain')
                 sub = await call(2,'eth_subscribe',['logs',FLAP_FILTER])
             self.connected()
-            async for raw in ws:
+            last_event = time.monotonic()
+            while True:
+                try:
+                    raw = await asyncio.wait_for(ws.recv(), timeout=min(5, max(.1, self.stall_timeout/2)))
+                except asyncio.TimeoutError:
+                    if not shrine and time.monotonic()-last_event >= self.stall_timeout:
+                        raise TimeoutError('subscription stalled')
+                    continue
                 msg = json.loads(raw)
                 if shrine:
                     self.admit(f.shrine_candidate(msg, allow_hint=True))
                 elif msg.get('method') == 'eth_subscription':
                     params = msg.get('params') or {}
                     if params.get('subscription') == sub:
+                        last_event = time.monotonic()
                         self.on_log(params.get('result'))
 
     def four(self):
@@ -205,11 +226,17 @@ class Feed(threading.Thread):
 
 
 def sources(args,q,store,early,root):
-    names = []
+    feeds = []
     if os.getenv('ENABLE_FLAP','1') == '1':
-        names.append('bsc-flap-ws' if args.bsc_wss else 'bsc-flap-rpc')
+        urls = ws_urls(args.bsc_wss)
+        if urls:
+            for i, url in enumerate(urls):
+                name = 'bsc-flap-ws' if i == 0 else f'bsc-flap-ws-{i+1}'
+                feeds.append(Feed(name,args,q,store,early,root,endpoint=url))
+        else:
+            feeds.append(Feed('bsc-flap-rpc',args,q,store,early,root))
     if args.shrine_bnb_ws:
-        names.append('shrine-bnb')
+        feeds.append(Feed('shrine-bnb',args,q,store,early,root))
     if args.enable_fourmeme:
-        names.append('fourmeme')
-    return [Feed(n,args,q,store,early,root) for n in names]
+        feeds.append(Feed('fourmeme',args,q,store,early,root))
+    return feeds

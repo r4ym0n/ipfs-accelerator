@@ -37,6 +37,7 @@ type gatewayReader struct {
 	client          *http.Client
 	acquire         acquire
 	copycat         copycatCacheConfig
+	obs             *observations
 	jobs, followers int
 	log             *slog.Logger
 }
@@ -409,19 +410,27 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	}()
 	var pinDelay <-chan time.Time
 	var pinResult <-chan []byte
+	fallbackStarted, pinStarted := false, false
 	if g.pinata != nil && !g.pinata.stopped.Load() && ctx.Value(previewRequest{}) != true {
 		pinDelay = time.After(remainingHedge(g.pinata.delay, f, time.Now()))
 	}
 	startPin := func() {
 		pinDelay = nil
+		pinStarted = true
 		ch := make(chan []byte, 1)
 		pinResult = ch
+		if g.obs != nil {
+			g.obs.fallbackTriggered.WithLabelValues("pinata").Inc()
+		}
 		var pinPlan *flatPlan
 		if f != nil && g.pinata.whole {
 			pinPlan = f.planFile(c, g.limit)
 		}
 		go func() {
 			data, reason := g.pinata.read(ctx, c, pinPlan)
+			if g.obs != nil {
+				g.obs.fallbackResults.WithLabelValues("pinata", reason).Inc()
+			}
 			g.log.Info("gateway_pinata_raw", "cid", c.String(), "result", reason, "elapsed_ms", time.Since(started).Milliseconds())
 			ch <- data
 		}()
@@ -453,6 +462,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		}
 		ch := make(chan []byte, 1)
 		fallback = ch
+		fallbackStarted = true
+		if g.obs != nil {
+			g.obs.fallbackTriggered.WithLabelValues("filebase").Inc()
+		}
 		go func() {
 			t := time.Now()
 			data, reason := g.fallback.readQueued(ctx, target, plan, 350*time.Millisecond)
@@ -462,6 +475,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 				if data == nil {
 					reason = "assembly_failed"
 				}
+			}
+			if g.obs != nil {
+				g.obs.fallbackResults.WithLabelValues("filebase", reason).Inc()
 			}
 			g.log.Info("gateway_fallback", "cid", c.String(), "result", reason, "leaf", partial != nil, "received", received, "start_ms", t.Sub(started).Milliseconds(), "elapsed_ms", time.Since(t).Milliseconds(), "bytes", len(data))
 			ch <- data
@@ -481,6 +497,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		}
 		select {
 		case <-ctx.Done():
+			if g.obs != nil {
+				g.obs.deadline504.WithLabelValues(out.direct, strconv.FormatBool(fallbackStarted), strconv.FormatBool(pinStarted)).Inc()
+			}
 			out.gatewayReply = gatewayReply{status: 504}
 			return
 		case r := <-native:
@@ -527,6 +546,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		case data := <-pinResult:
 			pinResult = nil
 			if data != nil && len(data) <= g.limit {
+				if g.obs != nil {
+					g.obs.fallbackWon.WithLabelValues("pinata").Inc()
+				}
 				out.gatewayReply = gatewayReply{data: data, status: 200}
 				out.winner = "pinata"
 				return
@@ -534,6 +556,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		case data := <-fallback:
 			fallback = nil
 			if data != nil && len(data) <= g.limit {
+				if g.obs != nil {
+					g.obs.fallbackWon.WithLabelValues("filebase").Inc()
+				}
 				out.gatewayReply = gatewayReply{data: data, status: 200}
 				out.winner = "filebase"
 				return

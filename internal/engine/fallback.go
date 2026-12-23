@@ -32,6 +32,11 @@ func newFallback() *rawFallback {
 		slots: make(chan struct{}, 2), delay: 1500 * time.Millisecond}
 }
 
+func fallbackDelayFromEnv() (time.Duration, error) {
+	n, err := envBoundedInt("GATEWAY_FILEBASE_FALLBACK_MS", 1500, 0, 5000)
+	return time.Duration(n) * time.Millisecond, err
+}
+
 // Never substitute a DAG root's encoded bytes for a UnixFS file.
 func singleFile(c cid.Cid, data []byte) ([]byte, blocks.Block) {
 	if !supported(c) || len(data) == 0 || len(data) > maxBytes {

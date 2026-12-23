@@ -156,6 +156,15 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('METADATA_CACHE_ENTRIES', '-1')
     with pytest.raises(settings.ConfigError, match='METADATA_CACHE_ENTRIES'):
         settings.config()
+    monkeypatch.setenv('METADATA_CACHE_ENTRIES', '10000')
+    monkeypatch.setenv('ENABLE_GATEWAY', '1')
+    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK', '1')
+    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '800')
+    settings.config()
+    assert settings.effective_features()['gateway']['filebase_delay_ms'] == 800
+    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '5001')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
+        settings.config()
 
 
 def test_gateway_bind(monkeypatch):

@@ -30,7 +30,8 @@ def test_flap_and_shrine_dedup(tmp_path):
     assert q.empty()
     feed.on_log(event())
     feed.on_log(event())
-    feed.admit(bsc.f.shrine_candidate(dict(type='new_launch',token=TOKEN,meta=CID)))
+    shrine = bsc.Feed('shrine-bnb',None,q,store,None,service.root)
+    shrine.admit(bsc.f.shrine_candidate(dict(type='new_launch',token=TOKEN,meta=CID)))
     cand = q.get_nowait()
     assert q.empty() and cand.token==TOKEN.lower() and cand.metadata_ref=='ipfs://'+CID
     store.token_done(cand,'test','ok',cid=CID,meta_cid=CID)
@@ -38,6 +39,8 @@ def test_flap_and_shrine_dedup(tmp_path):
     assert store.token_get('solana',TOKEN) is None
     counters = store.snapshot()['counters']
     assert counters['bsc_admitted']==1 and 'pumpdev_emitted' not in counters
+    assert counters['feed_events_bsc_bsc-flap-ws']==2
+    assert counters['feed_events_bsc_shrine-bnb']==1
     store.db.close()
 
 
@@ -56,6 +59,8 @@ def test_sources(monkeypatch):
         return [s.name for s in bsc.sources(args,None,None,None,None)]
     monkeypatch.setenv('ENABLE_FLAP','1')
     assert names()==['bsc-flap-ws']
+    args.bsc_wss='wss://one.example,wss://two.example,wss://one.example'
+    assert names()==['bsc-flap-ws','bsc-flap-ws-2']
     args.bsc_wss=''
     assert names()==['bsc-flap-rpc']
     args.enable_fourmeme=True
@@ -72,6 +77,51 @@ def test_disabled_and_invalid(monkeypatch):
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
     assert err.value.issues[0]['field']=='BSC_WSS'
+    monkeypatch.setenv('BSC_WSS','wss://one.example,wss://two.example')
+    settings.config()
+    assert settings.effective_features()['preheat']['sources'] == ['pumpdev','flap_ws','flap_ws_2']
+    monkeypatch.setenv('BSC_WSS','wss://one.example,,wss://two.example')
+    with pytest.raises(settings.ConfigError) as err:
+        settings.config()
+    assert err.value.issues[0]['field']=='BSC_WSS'
+
+
+def test_stall_watchdog_and_live_parallel_source(tmp_path, monkeypatch):
+    handshake = ['{"id":1,"result":"0x38"}', '{"id":2,"result":"sub"}']
+
+    class BaseWS:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*exc): pass
+        async def send(self,x): pass
+
+    class SilentWS(BaseWS):
+        def __init__(self): self.rows=list(handshake)
+        async def recv(self):
+            if self.rows: return self.rows.pop(0)
+            await asyncio.sleep(60)
+
+    args = SimpleNamespace(bsc_wss='', shrine_bnb_ws='')
+    store = service.FieldStore(str(tmp_path/'state.sqlite'))
+    feed = bsc.Feed('bsc-flap-ws', args, queue.Queue(), store, None, service.root, endpoint='wss://silent.example')
+    feed.stall_timeout = .2
+    monkeypatch.setattr(bsc.websockets, 'connect', lambda *a,**k: SilentWS())
+    with pytest.raises(TimeoutError, match='subscription stalled'):
+        asyncio.run(feed.listen())
+
+    class LiveWS(BaseWS):
+        def __init__(self):
+            self.rows = list(handshake) + [json.dumps({'method':'eth_subscription','params':{'subscription':'sub','result':event()}})]
+        async def recv(self):
+            if self.rows: return self.rows.pop(0)
+            raise RuntimeError('done')
+
+    live = bsc.Feed('bsc-flap-ws-2', args, queue.Queue(), store, None, service.root, endpoint='wss://live.example')
+    monkeypatch.setattr(bsc.websockets, 'connect', lambda *a,**k: LiveWS())
+    with pytest.raises(RuntimeError, match='done'):
+        asyncio.run(live.listen())
+    counters = store.snapshot()['counters']
+    assert counters['feed_events_bsc_bsc-flap-ws-2'] == 1
+    store.db.close()
 
 
 def test_reject_wrong_chain(monkeypatch):

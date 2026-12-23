@@ -136,12 +136,21 @@ func (p *flights) cacheConfig() copycatCacheConfig {
 	return p.copycat.normalized()
 }
 
+func (p *flights) observeCopycat() {
+	if p.obs == nil {
+		return
+	}
+	p.obs.copycatTier("hot", len(p.recentHot), p.retainedHot)
+	p.obs.copycatTier("speculative", len(p.recentLow), p.retainedLow)
+}
+
 func (p *flights) lookupTier(c cid.Cid, now time.Time) (*flight, string) {
 	rows, hot := lookupRecent(p.recentHot, &p.retainedHot, c, now)
 	p.recentHot = rows
 	rows, low := lookupRecent(p.recentLow, &p.retainedLow, c, now)
 	p.recentLow = rows
 	p.retained = p.retainedHot + p.retainedLow
+	p.observeCopycat()
 	if hot != nil {
 		return hot, "recent_hot"
 	}
@@ -186,6 +195,7 @@ func (p *flights) remember(c cid.Cid, f *flight, now time.Time) {
 		p.retainedLow += size
 	}
 	p.retained = p.retainedHot + p.retainedLow
+	p.observeCopycat()
 }
 
 // HTTP winners may never become complete Kubo DAGs. Keep a separate
@@ -198,6 +208,12 @@ type verifiedFile struct {
 
 func (g *gatewayReader) cacheConfig() copycatCacheConfig {
 	return g.copycat.normalized()
+}
+
+func (g *gatewayReader) observeCopycat() {
+	if g.obs != nil {
+		g.obs.copycatTier("gateway", len(g.verified), int64(g.verifiedBytes))
+	}
 }
 
 func (g *gatewayReader) dropFile() {
@@ -219,6 +235,7 @@ func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
 	copy(body, r.data)
 	g.verified = append(g.verified, verifiedFile{c, body, now.Add(cfg.gatewayTTL)})
 	g.verifiedBytes += len(body)
+	g.observeCopycat()
 }
 
 func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
@@ -227,6 +244,7 @@ func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
 	for len(g.verified) > 0 && !g.verified[0].expiry.After(now) {
 		g.dropFile()
 	}
+	g.observeCopycat()
 	for _, file := range g.verified {
 		if file.key.Equals(c) && len(file.body) <= g.limit {
 			return file.body

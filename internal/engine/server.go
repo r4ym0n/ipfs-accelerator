@@ -81,6 +81,11 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	warmHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
 	if warmHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
 		fallback = newFallback()
+		delay, err := fallbackDelayFromEnv()
+		if err != nil {
+			return nil, nil, err
+		}
+		fallback.delay = delay
 	}
 	var download func(cid.Cid, int, bool, bool) func(*flight)
 	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
@@ -185,6 +190,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if err != nil {
 		return nil, nil, err
 	}
+	public.obs = pool.obs
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths.load = newPaths(n, public).load
 		public.paths = paths

@@ -93,7 +93,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 先复用 TTL 内已完成校验并成功写回的引擎任务，确认、需求与链上重试任务默认热缓存 300 秒，speculative 默认低优先缓存 30 秒，两层预算隔离。未命中时，每个新的共享读取任务向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 4.5 秒，后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若 4.5 秒内还无法判断文件大小，仍可能 504。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
 
-新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 1.5 秒，或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，网关在原有预算内最多等候 350 ms，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。另开 GATEWAY_DAG_HTTP=1 时支持逐块验证平面文件，详见下文。目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
+新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 GATEWAY_FILEBASE_FALLBACK_MS（默认 1500 ms，0–5000），或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，网关在原有预算内最多等候 350 ms，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。另开 GATEWAY_DAG_HTTP=1 时支持逐块验证平面文件，详见下文。目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
 
 同一 CID 在相邻失败间隔不超过 30 秒的情况下连续失败两次后，依次退避 250、500、1000、2000 ms，最多 2 秒，成功即清除。只计 404、410、429、502 和 504，最多 1024 项。等待期间快速返回 503，gateway_reject.reason 为 retry_later。等待机会上限内的恢复探测由下一次真实请求触发，不会自动反复发请求。503 仍是失败。代理不要无限重试。
 
@@ -112,12 +112,13 @@ PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且�
     PREHEAT_SOLANA=1
     PREHEAT_BSC=1
     PREHEAT_FLAP=1
-    PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com
+    PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
+    BSC_FLAP_STALL_SECONDS=120
     PREHEAT_BSC_RPC=https://bsc-rpc.publicnode.com
     PREHEAT_SHRINE=0
     PREHEAT_FOURMEME=0
 
-Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。默认处理根 CID，启用 ENGINE_UNIXFS_PATHS 后可处理精确图片子路径。WSS 断开时自动重连，不保证补齐断线期间或重组事件。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
+Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -336,7 +337,7 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 
 ## 引擎指标
 
-管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。
+管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。copycat 容量看 ipfs_accelerator_copycat_entries 与 ipfs_accelerator_copycat_bytes（tier 为 hot、speculative、gateway）。外部 HTTP 兜底看 ipfs_accelerator_fallback_triggered_total、fallback_won_total 与 fallback_results_total；内部 4.5 秒截止看 ipfs_accelerator_deadline_504_total，label 记录当时 direct、filebase 和 pinata 状态。同一端点还追加低基数 fetchd 指标：ipfs_fetchd_feed_events_total 按 chain/source 计有效输入事件，ipfs_fetchd_feed_connections_total 计连接或重连次数，ipfs_fetchd_preheat_total 按 chain/source/ok 计完成的预热尝试，另有 metadata parse cache、image 去重、本地命中和队列丢弃计数。site/地区不要写入实例 label，应由 Prometheus scrape target 或外部标签注入。
 
 ## 0.4 RC.2 高级开关
 

@@ -36,8 +36,9 @@ services:
       ENABLE_FLAP: "${PREHEAT_FLAP-${ENABLE_FLAP:-1}}"
       ENABLE_SHRINE: "${PREHEAT_SHRINE-${ENABLE_SHRINE:-0}}"
       ENABLE_FOURMEME: "${PREHEAT_FOURMEME-${ENABLE_FOURMEME:-0}}"
-      BSC_WSS: "${PREHEAT_BSC_WSS-${BSC_WSS-wss://bsc-rpc.publicnode.com}}"
+      BSC_WSS: "${PREHEAT_BSC_WSS-${BSC_WSS-wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org}}"
       BSC_RPC: "${PREHEAT_BSC_RPC-${BSC_RPC:-https://bsc-rpc.publicnode.com}}"
+      BSC_FLAP_STALL_SECONDS: "${BSC_FLAP_STALL_SECONDS:-120}"
       LOGO_PREHEAT: "${PREHEAT_LOGO-${LOGO_PREHEAT:-0}}"
       LOGO_SIZE: "${GATEWAY_LOGO_SIZE-${LOGO_SIZE:-240}}"
       LOGO_QUALITY: "${GATEWAY_LOGO_QUALITY-${LOGO_QUALITY:-80}}"
@@ -55,6 +56,7 @@ services:
       ENABLE_DAG_BATCH: "${ENGINE_DAG_BATCH-${ENABLE_DAG_BATCH:-0}}"
       ENABLE_UNIXFS_PATHS: "${ENGINE_UNIXFS_PATHS-${ENABLE_UNIXFS_PATHS:-1}}"
       ENABLE_FILEBASE_FALLBACK: "${GATEWAY_FILEBASE_FALLBACK-${ENABLE_FILEBASE_FALLBACK:-1}}"
+      GATEWAY_FILEBASE_FALLBACK_MS: "${GATEWAY_FILEBASE_FALLBACK_MS:-1500}"
       ENABLE_LEAF_FALLBACK: "${GATEWAY_LEAF_FALLBACK-${ENABLE_LEAF_FALLBACK:-${GATEWAY_FILEBASE_FALLBACK-${ENABLE_FILEBASE_FALLBACK:-1}}}}"
       ENGINE_WARM_DAG_HTTP: "${ENGINE_WARM_DAG_HTTP:-0}"
       ENABLE_DAG_HTTP: "${GATEWAY_DAG_HTTP-${ENABLE_DAG_HTTP:-0}}"
@@ -104,7 +106,7 @@ services:
       IPFS_ALLOW_DOCKER0: "${KUBO_ALLOW_DOCKER0-${IPFS_ALLOW_DOCKER0:-0}}"
       IPFS_GATEWAY: "${KUBO_GATEWAY-${IPFS_GATEWAY:-http://127.0.0.1:8080}}"
       GATEWAY_PORT: "${GATEWAY_PORT:-18080}"
-      BSC_WSS: "${PREHEAT_BSC_WSS:-${BSC_WSS:-wss://bsc-rpc.publicnode.com}}"
+      BSC_WSS: "${PREHEAT_BSC_WSS:-${BSC_WSS:-wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org}}"
       AB_BASELINE: "${AB_BASELINE:-}"
       AB_SECONDS: "${AB_SECONDS:-120}"
       AB_TIMEOUT: "${AB_TIMEOUT:-5}"
@@ -123,7 +125,7 @@ services:
     tmpfs:
       - /tmp:size=768m,mode=1777
     environment:
-      BSC_WSS: "${PREHEAT_BSC_WSS:-${BSC_WSS:-wss://bsc-rpc.publicnode.com}}"
+      BSC_WSS: "${PREHEAT_BSC_WSS:-${BSC_WSS:-wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org}}"
       AB_SECONDS: "${AB_SECONDS:-120}"
       AB_TIMEOUT: "${AB_TIMEOUT:-5}"
       ENABLE_UNIXFS_PATHS: "${ENGINE_UNIXFS_PATHS-${ENABLE_UNIXFS_PATHS:-1}}"

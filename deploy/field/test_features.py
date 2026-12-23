@@ -41,7 +41,7 @@ def test_combined_routes(configured):
                    ENABLE_DAG_HTTP='1', ENABLE_LEAF_FALLBACK='1')
     assert x['preheat'] == dict(sources=['pumpdev', 'flap_rpc'], ads=False, logo_target='unified')
     assert x['gateway'] == dict(mode='aggressive', pinata_raw=False, ipfs_v2=True, pinata_http=True,
-                                filebase_http=True, leaf=True, dag_http=True)
+                                filebase_http=True, filebase_delay_ms=1500, leaf=True, dag_http=True)
     assert not x['inactive']
 
 
