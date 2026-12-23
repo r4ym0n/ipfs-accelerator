@@ -70,13 +70,30 @@ func fileBytes(root cid.Cid, bs []blocks.Block) ([]byte, error) {
 	return fileBytesLimit(root, bs, maxBytes)
 }
 func fileBytesLimit(root cid.Cid, bs []blocks.Block, limit int) ([]byte, error) {
+	var out bytes.Buffer
+	if err := walkFile(root, bs, limit, &out); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func fileSizeWithinLimit(root cid.Cid, bs []blocks.Block, limit int) bool {
+	return walkFile(root, bs, limit, nil) == nil
+}
+
+func walkFile(root cid.Cid, bs []blocks.Block, limit int, out *bytes.Buffer) error {
 	byID := make(map[cid.Cid]blocks.Block, len(bs))
 	for _, b := range bs {
 		byID[b.Cid()] = b
 	}
-	var out bytes.Buffer
-	visits := 0
+	written, visits := 0, 0
 	bad := errors.New("invalid UnixFS file")
+	write := func(data []byte) {
+		written += len(data)
+		if out != nil {
+			out.Write(data)
+		}
+	}
 	var appendNode func(cid.Cid, int) error
 	appendNode = func(c cid.Cid, depth int) error {
 		visits++
@@ -84,13 +101,13 @@ func fileBytesLimit(root cid.Cid, bs []blocks.Block, limit int) ([]byte, error) 
 		if b == nil || depth > 8 || visits > 512 {
 			return bad
 		}
-		start := out.Len()
+		start := written
 		data := b.RawData()
 		if c.Type() == cid.Raw {
 			if len(data) > limit-start {
 				return bad
 			}
-			out.Write(data)
+			write(data)
 			return nil
 		}
 		nd, err := dag.DecodeProtobuf(data)
@@ -101,22 +118,19 @@ func fileBytesLimit(root cid.Cid, bs []blocks.Block, limit int) ([]byte, error) 
 		if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(limit-start) || len(fs.Data()) > limit-start || len(fs.BlockSizes()) != len(nd.Links()) {
 			return bad
 		}
-		out.Write(fs.Data())
+		write(fs.Data())
 		for i, l := range nd.Links() {
-			before := out.Len()
-			if appendNode(l.Cid, depth+1) != nil || uint64(out.Len()-before) != fs.BlockSizes()[i] {
+			before := written
+			if appendNode(l.Cid, depth+1) != nil || uint64(written-before) != fs.BlockSizes()[i] {
 				return bad
 			}
 		}
-		if uint64(out.Len()-start) != fs.FileSize() {
+		if uint64(written-start) != fs.FileSize() {
 			return bad
 		}
 		return nil
 	}
-	if err := appendNode(root, 0); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
+	return appendNode(root, 0)
 }
 
 type gatewayReply struct {

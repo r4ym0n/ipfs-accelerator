@@ -209,9 +209,21 @@ func hotRecent(f *flight) bool {
 	return f.hotEvidence || f.priority >= confirmed || f.origin != "speculative"
 }
 
-func (p *flights) remember(c cid.Cid, f *flight, now time.Time) {
+func cacheableFile(c cid.Cid, f *flight) bool {
 	size := f.bytes.Load()
 	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 || size > maxBytes {
+		return false
+	}
+	limit, err := gatewayLimit()
+	if err != nil {
+		return false
+	}
+	return fileSizeWithinLimit(c, f.blocks, limit)
+}
+
+func (p *flights) remember(c cid.Cid, f *flight, now time.Time) {
+	size := f.bytes.Load()
+	if !cacheableFile(c, f) {
 		return
 	}
 	cfg := p.cacheConfig()

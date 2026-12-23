@@ -179,6 +179,33 @@ func TestCopycatCacheMarksConfirmedJoin(t *testing.T) {
 	}
 }
 
+func TestCopycatSkipsFilesOverGatewayLimit(t *testing.T) {
+	t.Setenv("GATEWAY_MAX_FILE_MB", "1")
+	p := testPool()
+	oversized := dag.NewRawNode(make([]byte, (1<<20)+1))
+	f := &flight{origin: "speculative", priority: speculative, blocks: []blocks.Block{oversized}}
+	f.bytes.Store(int64(len(oversized.RawData())))
+	p.remember(oversized.Cid(), f, time.Now())
+	if p.lookup(oversized.Cid(), time.Now()) != nil {
+		t.Fatal("oversized speculative file entered copycat cache")
+	}
+
+	parts := [][]byte{make([]byte, 256<<10), make([]byte, 256<<10), make([]byte, 256<<10), make([]byte, 256<<10)}
+	root, h := fixtureDAG(t, parts...)
+	var bs []blocks.Block
+	var encoded int64
+	for _, b := range h.nodes {
+		bs = append(bs, b)
+		encoded += int64(len(b.RawData()))
+	}
+	fit := &flight{origin: "warm", priority: confirmed, blocks: bs}
+	fit.bytes.Store(encoded)
+	p.remember(root.Cid(), fit, time.Now())
+	if p.lookup(root.Cid(), time.Now()) != fit {
+		t.Fatal("file at decoded gateway limit was rejected by encoded size")
+	}
+}
+
 func TestCopycatConfigFromEnv(t *testing.T) {
 	t.Setenv("ENGINE_COPYCAT_TTL_SECONDS", "301")
 	t.Setenv("ENGINE_COPYCAT_ENTRIES", "513")
