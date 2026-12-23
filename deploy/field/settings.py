@@ -113,9 +113,14 @@ def config():
             ('ENGINE_COPYCAT_MAX_MB', 1, 1024, 64),
             ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
+            ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
+            ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
         try:
-            if not low <= int(os.getenv(field, str(default))) <= high:
+            raw = os.getenv(field, str(default))
+            if not re.fullmatch(r'[+-]?[0-9]+', raw):
+                raise ValueError()
+            if not low <= int(raw) <= high:
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
@@ -132,13 +137,18 @@ def config():
                 value = os.getenv(name, '')
                 if not value and (name=='BSC_WSS' or name not in os.environ):
                     continue
+                values = [x.strip() for x in value.split(',')] if name == 'BSC_WSS' else [value]
                 try:
-                    u = urlsplit(value)
-                    if (u.scheme != scheme or not u.hostname or u.username is not None
-                            or u.fragment or u.port==0 or any(ch.isspace() for ch in value)):
+                    if not all(values):
                         raise ValueError
+                    for item in values:
+                        u = urlsplit(item)
+                        if (u.scheme != scheme or not u.hostname or u.username is not None
+                                or u.fragment or u.port==0 or any(ch.isspace() for ch in item)):
+                            raise ValueError
                 except ValueError:
-                    issues.append(dict(field=name,reason='invalid_endpoint',hint='expected '+scheme+' URL'))
+                    hint = 'expected comma-separated wss URLs' if name == 'BSC_WSS' else 'expected '+scheme+' URL'
+                    issues.append(dict(field=name,reason='invalid_endpoint',hint=hint))
         elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME')):
             issues.append(dict(field='ENABLE_BSC',reason='no_source',hint='enable at least one BSC source'))
     if os.getenv('ENABLE_GATEWAY')=='1':
@@ -174,7 +184,13 @@ def effective_features():
         sources.append('pumpdev')
     if bsc:
         if on('ENABLE_FLAP', '1'):
-            sources.append('flap_ws' if os.getenv('BSC_WSS', 'default') else 'flap_rpc')
+            raw_ws = os.getenv('BSC_WSS', 'default')
+            urls = [x.strip() for x in raw_ws.split(',') if x.strip()]
+            if urls:
+                sources.append('flap_ws')
+                sources.extend('flap_ws_' + str(i) for i in range(2, len(urls)+1))
+            else:
+                sources.append('flap_rpc')
         if on('ENABLE_SHRINE'):
             sources.append('shrine')
         if on('ENABLE_FOURMEME'):
@@ -207,6 +223,7 @@ def effective_features():
         app_mode=os.getenv('APP_MODE', 'auto'),
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
                      ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
+                     filebase_delay_ms=int(os.getenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')) if filebase else None,
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
         preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),

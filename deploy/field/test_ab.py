@@ -52,6 +52,12 @@ def test_dual_read(monkeypatch):
             srv.shutdown()
 
 
+def test_benchmark_uses_first_websocket(monkeypatch):
+    monkeypatch.setenv('BSC_WSS', 'wss://one.example,wss://two.example')
+    bench = ab.Benchmark(('http://a', 'http://b'), 1, 2)
+    assert bench.args.bsc_wss == 'wss://one.example'
+
+
 def test_kubo_path_breakdown():
     row = dict(stage='image', error='timeout', meta_ms=12, meta_winner='kubo',
                meta_flight='join_warm', meta_bitswap='pending')

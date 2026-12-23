@@ -11,10 +11,11 @@ import (
 )
 
 type observations struct {
-	admissions, promotions, finishes, responses, delivered *prometheus.CounterVec
-	active                                                 *prometheus.GaugeVec
-	latency                                                *prometheus.HistogramVec
-	handler                                                http.Handler
+	admissions, promotions, finishes, responses, delivered       *prometheus.CounterVec
+	fallbackTriggered, fallbackWon, fallbackResults, deadline504 *prometheus.CounterVec
+	active, copycatEntries, copycatBytes                         *prometheus.GaugeVec
+	latency                                                      *prometheus.HistogramVec
+	handler                                                      http.Handler
 }
 
 func newObservations() *observations {
@@ -25,20 +26,38 @@ func newObservations() *observations {
 		return v
 	}
 	o := &observations{
-		delivered:  counter("gateway_deliveries_total", "Successful public GET response writes by reported winner and flight.", "route", "winner", "flight"),
-		admissions: counter("tasks_total", "Shared engine admission attempts.", "priority", "result"),
-		promotions: counter("promotions_total", "Priority increases for an existing CID.", "from", "to"),
-		finishes:   counter("flights_total", "Completed direct engine tasks by initial priority and outcome.", "initial", "result"),
-		responses:  counter("gateway_requests_total", "Public requests, including failed writes.", "route", "status", "flight"),
-		active:     prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_active", Help: "Direct tasks including pending writes."}, []string{"priority"}),
-		latency:    prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "ipfs_accelerator_gateway_duration_seconds", Help: "Time spent serving public requests, including writes.", Buckets: []float64{.005, .025, .1, .2, .5, 1, 2, 3, 5, 10}}, []string{"route"}),
+		delivered:         counter("gateway_deliveries_total", "Successful public GET response writes by reported winner and flight.", "route", "winner", "flight"),
+		admissions:        counter("tasks_total", "Shared engine admission attempts.", "priority", "result"),
+		promotions:        counter("promotions_total", "Priority increases for an existing CID.", "from", "to"),
+		finishes:          counter("flights_total", "Completed direct engine tasks by initial priority and outcome.", "initial", "result"),
+		responses:         counter("gateway_requests_total", "Public requests, including failed writes.", "route", "status", "flight"),
+		fallbackTriggered: counter("fallback_triggered_total", "External HTTP fallback reads started.", "peer"),
+		fallbackWon:       counter("fallback_won_total", "External HTTP fallback reads that supplied the winning response.", "peer"),
+		fallbackResults:   counter("fallback_results_total", "External HTTP fallback read outcomes.", "peer", "result"),
+		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "direct", "fallback", "pinata"),
+		active:            prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_active", Help: "Direct tasks including pending writes."}, []string{"priority"}),
+		copycatEntries:    prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_copycat_entries", Help: "Verified copycat cache entries by tier."}, []string{"tier"}),
+		copycatBytes:      prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_copycat_bytes", Help: "Verified copycat cache bytes by tier."}, []string{"tier"}),
+		latency:           prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "ipfs_accelerator_gateway_duration_seconds", Help: "Time spent serving public requests, including writes.", Buckets: []float64{.005, .025, .1, .2, .5, 1, 2, 3, 5, 10}}, []string{"route"}),
 	}
-	reg.MustRegister(o.active, o.latency)
+	reg.MustRegister(o.active, o.copycatEntries, o.copycatBytes, o.latency)
 	for p := background; p <= demandPriority; p++ {
 		o.active.WithLabelValues(p.String()).Set(0)
 	}
+	for _, tier := range []string{"hot", "speculative", "gateway"} {
+		o.copycatEntries.WithLabelValues(tier).Set(0)
+		o.copycatBytes.WithLabelValues(tier).Set(0)
+	}
 	o.handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{DisableCompression: true, MaxRequestsInFlight: 2})
 	return o
+}
+
+func (o *observations) copycatTier(tier string, entries int, bytes int64) {
+	if o == nil {
+		return
+	}
+	o.copycatEntries.WithLabelValues(tier).Set(float64(entries))
+	o.copycatBytes.WithLabelValues(tier).Set(float64(bytes))
 }
 
 func (o *observations) observe(next http.Handler) http.Handler {

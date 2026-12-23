@@ -205,6 +205,7 @@ func TestJoinedFlightHedge(t *testing.T) {
 			t.Fatal(e)
 		}
 		g.fallback = newFallback()
+		g.obs = newObservations()
 		var calls atomic.Int32
 		g.fallback.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
 			calls.Add(1)
@@ -222,6 +223,15 @@ func TestJoinedFlightHedge(t *testing.T) {
 		}
 		if !ready && (calls.Load() != 1 || result.winner != "filebase") {
 			t.Fatal("missed hedge")
+		}
+		w := httptest.NewRecorder()
+		g.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
+		metrics := w.Body.String()
+		if ready && strings.Contains(metrics, `fallback_triggered_total{peer="filebase"}`) {
+			t.Fatal("counted redundant hedge")
+		}
+		if !ready && (!strings.Contains(metrics, `fallback_triggered_total{peer="filebase"} 1`) || !strings.Contains(metrics, `fallback_won_total{peer="filebase"} 1`)) {
+			t.Fatal(metrics)
 		}
 	}
 }

@@ -251,6 +251,30 @@ def test_cross_source_token_dedupe(tmp_path):
     assert fetchd.emit_candidate(q, store, "bsc-flap", c)
 
 
+def test_render_fetchd_prometheus():
+    text = fetchd.render_fetchd_prometheus({
+        "counters": {
+            "candidates_seen": 7,
+            "feed_events_solana_pumpdev": 5,
+            "feed_events_bsc_bsc-flap": 3,
+            "feed_connections_bsc_bsc-flap-ws": 2,
+            "preheat_solana_pumpdev_ok": 4,
+            "preheat_solana_pumpdev_failed": 1,
+        },
+        "images": {"ok": 2},
+        "candidates": 6,
+        "metadata_cache": 8,
+    })
+    assert 'ipfs_fetchd_candidates_seen_total 7' in text
+    assert 'ipfs_fetchd_feed_events_total{chain="solana",source="pumpdev"} 5' in text
+    assert 'ipfs_fetchd_feed_events_total{chain="bsc",source="bsc-flap"} 3' in text
+    assert 'ipfs_fetchd_feed_connections_total{chain="bsc",source="bsc-flap-ws"} 2' in text
+    assert 'ipfs_fetchd_preheat_total{chain="solana",source="pumpdev",ok="true"} 4' in text
+    assert 'ipfs_fetchd_preheat_total{chain="solana",source="pumpdev",ok="false"} 1' in text
+    assert 'ipfs_fetchd_images{status="ok"} 2' in text
+    assert 'ipfs_fetchd_metadata_cache_entries 8' in text
+
+
 def test_retry_delay_fast_then_slow():
     args = make_args("")
     assert [fetchd.retry_delay(args, n, True) for n in range(1, 6)] == [0.5, 1, 15, 30, None]

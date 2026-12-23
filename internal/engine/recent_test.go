@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 )
@@ -83,6 +84,14 @@ func TestCopycatCacheSeparatesSpeculative(t *testing.T) {
 	p.remember(lowBlock.Cid(), low, now)
 	if len(p.recentHot) != 1 || len(p.recentLow) != 1 {
 		t.Fatal(len(p.recentHot), len(p.recentLow))
+	}
+	w := httptest.NewRecorder()
+	p.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
+	metrics := w.Body.String()
+	for _, want := range []string{`copycat_entries{tier="hot"} 1`, `copycat_entries{tier="speculative"} 1`, `copycat_bytes{tier="hot"} 3`} {
+		if !strings.Contains(metrics, want) {
+			t.Fatal(want, metrics)
+		}
 	}
 	later := now.Add(2 * time.Second)
 	if p.lookup(lowBlock.Cid(), later) != nil || len(p.recentLow) != 0 {

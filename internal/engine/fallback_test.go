@@ -159,3 +159,26 @@ func TestSkipRedundantRoot(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestFallbackDelayFromEnv(t *testing.T) {
+	for _, x := range []struct {
+		value string
+		want  time.Duration
+		bad   bool
+	}{
+		{"", 1500 * time.Millisecond, false},
+		{"500", 500 * time.Millisecond, false},
+		{"0", 0, false},
+		{"4001", 0, true},
+	} {
+		t.Run("value_"+x.value, func(t *testing.T) {
+			if x.value != "" {
+				t.Setenv("GATEWAY_FILEBASE_FALLBACK_MS", x.value)
+			}
+			got, err := fallbackDelayFromEnv()
+			if (err != nil) != x.bad || (!x.bad && got != x.want) {
+				t.Fatal(got, err)
+			}
+		})
+	}
+}

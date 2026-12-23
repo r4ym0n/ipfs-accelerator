@@ -1731,6 +1731,78 @@ def heartbeat(args, store, q):
         time.sleep(args.log_heartbeat_interval)
 
 
+def prometheus_label(value):
+    return str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n')
+
+
+def render_fetchd_prometheus(snapshot):
+    """Export curated low-cardinality fetchd counters alongside engine metrics."""
+    groups = {}
+
+    def add(name, help_text, kind, value, labels=None):
+        key = (name, help_text, kind)
+        label_text = ""
+        if labels:
+            label_text = "{" + ",".join(f'{k}="{prometheus_label(v)}"' for k, v in labels.items()) + "}"
+        groups.setdefault(key, []).append(f"{name}{label_text} {float(value):g}")
+
+    fixed = {
+        "candidates_seen": ("candidates_seen_total", "Candidates admitted for processing."),
+        "direct_written": ("direct_written_total", "Successful direct accelerator writes."),
+        "direct_miss": ("direct_miss_total", "Failed direct accelerator writes."),
+        "metadata_parse_cache_hit": ("metadata_parse_cache_hit_total", "Exact metadata parse cache hits."),
+        "metadata_parse_cache_store": ("metadata_parse_cache_store_total", "Exact metadata parse cache stores."),
+        "images_dedup_hit": ("images_dedup_hit_total", "Image deduplication hits."),
+        "images_local_hit": ("images_local_hit_total", "Image local cache hits."),
+        "queue_dropped": ("queue_dropped_total", "Candidates dropped because the queue was full."),
+        "retries_scheduled": ("retries_scheduled_total", "Retry tasks scheduled."),
+        "retry_dropped": ("retry_dropped_total", "Retry tasks dropped."),
+        "gave_up": ("gave_up_total", "Candidates abandoned after retries."),
+        "worker_errors": ("worker_errors_total", "Worker exceptions."),
+    }
+    counters = snapshot.get("counters", {})
+    for key, (suffix, help_text) in fixed.items():
+        if key in counters:
+            add("ipfs_fetchd_" + suffix, help_text, "counter", counters[key])
+
+    for key, value in counters.items():
+        if key.startswith("feed_events_"):
+            rest = key[len("feed_events_"):]
+            chain, sep, source = rest.partition("_")
+            if sep and source:
+                add("ipfs_fetchd_feed_events_total", "Valid feed events accepted for admission.", "counter", value,
+                    {"chain": chain, "source": source})
+        elif key.startswith("feed_connections_"):
+            rest = key[len("feed_connections_"):]
+            chain, sep, source = rest.partition("_")
+            if sep and source:
+                add("ipfs_fetchd_feed_connections_total", "Feed connection or reconnection count.", "counter", value,
+                    {"chain": chain, "source": source})
+        elif key.startswith("preheat_"):
+            rest = key[len("preheat_"):]
+            outcome = ""
+            for suffix in ("_ok", "_failed"):
+                if rest.endswith(suffix):
+                    outcome = suffix[1:]
+                    rest = rest[:-len(suffix)]
+                    break
+            chain, sep, source = rest.partition("_")
+            if outcome and sep and source:
+                add("ipfs_fetchd_preheat_total", "Completed preheat attempts.", "counter", value,
+                    {"chain": chain, "source": source, "ok": "true" if outcome == "ok" else "false"})
+
+    for status, count in snapshot.get("images", {}).items():
+        add("ipfs_fetchd_images", "Rows in the image result store by status.", "gauge", count, {"status": status})
+    add("ipfs_fetchd_candidates", "Rows in the candidate store.", "gauge", snapshot.get("candidates", 0))
+    add("ipfs_fetchd_metadata_cache_entries", "Rows in the exact metadata parse cache.", "gauge", snapshot.get("metadata_cache", 0))
+
+    out = []
+    for (name, help_text, kind), rows in sorted(groups.items()):
+        out.extend((f"# HELP {name} {help_text}", f"# TYPE {name} {kind}"))
+        out.extend(rows)
+    return "\n".join(out) + ("\n" if out else "")
+
+
 def source_race(counters):
     """按来源汇总：首到次数、作为重复到达的次数与平均落后毫秒。"""
     out = {}
@@ -1769,6 +1841,9 @@ def make_health(args, store, q, started, sources):
                     return
                 try:
                     body = unix_post(engine, "/v1/metrics", None, {}, 2, 1 << 20, method="GET")
+                    extra = render_fetchd_prometheus(store.snapshot()).encode()
+                    if extra:
+                        body = body.rstrip(b"\n") + b"\n" + extra
                 except (OSError, http.client.HTTPException):
                     self.send_error(503)
                     return
