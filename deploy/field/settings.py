@@ -88,7 +88,7 @@ def config():
             issues.append(dict(field='GATEWAY_MAX_FILE_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
         try:
             gateway_port = int(os.getenv('GATEWAY_PORT','18080'))
-            if not 1024 <= gateway_port <= 65535 or any(
+            if gateway_port == 4001 or not 1024 <= gateway_port <= 65535 or any(
                     int(url.rsplit(':',1)[1]) == gateway_port for url in endpoints.values()):
                 raise ValueError
         except ValueError:
