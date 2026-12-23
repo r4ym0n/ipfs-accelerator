@@ -328,6 +328,15 @@ def same_cid(a, b):
     return da is not None and da == decode_cid(b)
 
 
+def cid_identity_key(cid):
+    """内容身份键：codec+multihash。CIDv0/CIDv1 同 codec 别名合并，codec 不混用。"""
+    parsed = decode_cid(cid)
+    if not parsed:
+        return ""
+    codec, code, digest = parsed
+    return f"{codec}:{code}:{digest.hex()}"
+
+
 def verify_block(parsed, data):
     if not parsed:
         return False
@@ -668,7 +677,8 @@ class Store:
         return bool(self.image_hints and cand.chain in ("bsc", "solana") and cand.image_ref
                     and self.image_hints.offer(cand.image_ref, meta=False))
 
-    def __init__(self, path):
+    def __init__(self, path, metadata_cache_entries=10000):
+        self.metadata_cache_entries = max(0, int(metadata_cache_entries or 0))
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -709,6 +719,13 @@ class Store:
               first_source text not null,
               first_ms integer not null
             );
+            create table if not exists metadata_cache(
+              cache_key text primary key,
+              image_ref text not null,
+              meta_cid text not null,
+              updated_at integer not null
+            );
+            create index if not exists metadata_cache_updated on metadata_cache(updated_at);
             """)
             cols = {r[1] for r in self.db.execute("pragma table_info(tokens)")}
             for col, typ in (("meta_cid", "text"), ("meta_status", "text"), ("ready_ms", "integer")):
@@ -738,6 +755,33 @@ class Store:
                             (key, int(time.time())))
             self.db.commit()
             return False
+
+    def metadata_image(self, cache_key):
+        if not cache_key or self.metadata_cache_entries < 1:
+            return ""
+        with self.lock:
+            row = self.db.execute("select image_ref from metadata_cache where cache_key=?", (cache_key,)).fetchone()
+            if not row:
+                return ""
+            self.db.execute("update metadata_cache set updated_at=? where cache_key=?", (time.time_ns(), cache_key))
+            self.db.commit()
+            return row[0]
+
+    def metadata_cached(self, cache_key, meta_cid, image_ref):
+        if not cache_key or not image_ref or len(image_ref) > 2048 or self.metadata_cache_entries < 1:
+            return False
+        with self.lock:
+            self.db.execute(
+                "insert into metadata_cache(cache_key,image_ref,meta_cid,updated_at) values(?,?,?,?)"
+                " on conflict(cache_key) do update set image_ref=excluded.image_ref,"
+                " meta_cid=excluded.meta_cid,updated_at=excluded.updated_at",
+                (cache_key, image_ref, meta_cid, time.time_ns()))
+            excess = self.db.execute("select count(*) from metadata_cache").fetchone()[0] - self.metadata_cache_entries
+            if excess > 0:
+                self.db.execute("delete from metadata_cache where cache_key in"
+                                " (select cache_key from metadata_cache order by updated_at limit ?)", (excess,))
+            self.db.commit()
+            return True
 
     def image_row(self, key):
         with self.lock:
@@ -810,7 +854,8 @@ class Store:
             counters = dict(self.db.execute("select key,value from counters"))
             imgs = dict(self.db.execute("select status,count(*) from images group by status"))
             return {"counters": counters, "images": imgs,
-                    "candidates": self.db.execute("select count(*) from candidates").fetchone()[0]}
+                    "candidates": self.db.execute("select count(*) from candidates").fetchone()[0],
+                    "metadata_cache": self.db.execute("select count(*) from metadata_cache").fetchone()[0]}
 
 
 def image_path_ref(ref):
@@ -1010,6 +1055,15 @@ class Processor:
         ref = cand.metadata_ref
         cid, path = split_ipfs_ref(ref)
         t0 = time.time()
+        cache_key = cid_identity_key(cid) if cid and not path else ""
+        if cache_key:
+            cached = self.store.metadata_image(cache_key)
+            if cached:
+                self.t["meta_cid"] = cid
+                self.t.update(meta_ms=int((time.time() - t0) * 1000), meta_via="parse_cache", meta_winner="cache")
+                self.t["meta_status"] = "ok"
+                self.store.incr("metadata_parse_cache_hit")
+                return cached
         if cid and not path:
             self.t["meta_cid"] = cid
             w = self.warm_cid(cid, cand.upstream_gateway, timeout=self.args.meta_timeout, max_bytes=MAX_META_BYTES)
@@ -1042,6 +1096,8 @@ class Processor:
         image = (meta.get("image") or "").strip() if isinstance(meta, dict) else ""
         if not image:
             raise RuntimeError("metadata has no image")
+        if cache_key and self.store.metadata_cached(cache_key, cid, image):
+            self.store.incr("metadata_parse_cache_store")
         return image
 
     def finish(self, cand, key, status, cid="", nbytes=0, error="", source_url=""):
@@ -1798,6 +1854,8 @@ def parse_args():
     ap.add_argument("--meta-timeout", type=float, default=float(os.environ.get("META_TIMEOUT", "5")))
     ap.add_argument("--pin-wait", type=float, default=float(os.environ.get("PIN_WAIT", "45")))
     ap.add_argument("--pin-rescue-wait", type=float, default=float(os.environ.get("PIN_RESCUE_WAIT", "3")))
+    ap.add_argument("--metadata-cache-entries", type=int,
+                    default=int(os.environ.get("METADATA_CACHE_ENTRIES", "10000")))
     ap.add_argument("--ipfs-fallback-gateways",
                     default=os.environ.get("IPFS_FALLBACK_GATEWAYS", DEFAULT_FALLBACK_GATEWAYS))
     ap.add_argument("--shrine-bnb-ws", default=os.environ.get("SHRINE_BNB_WS", SHRINE_BNB_WS))
@@ -1831,7 +1889,7 @@ def main(bsc_factory=None):
     args.retry_fast = [float(x) for x in args.retry_fast.split(",") if x.strip()]
     log.info("starting fetchd workers=%d queue=%d", args.workers, args.queue_size)
     wait_ipfs(args.ipfs_api)
-    store = Store(args.state)
+    store = Store(args.state, metadata_cache_entries=args.metadata_cache_entries)
     if args.early_ws_roots and args.accelerator_socket:
         store.image_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
     q = queue.Queue(maxsize=args.queue_size)

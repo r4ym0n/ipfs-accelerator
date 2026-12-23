@@ -1,8 +1,12 @@
 package engine
 
 import (
-	"github.com/ipfs/go-cid"
+	"fmt"
+	"os"
+	"strconv"
 	"time"
+
+	"github.com/ipfs/go-cid"
 )
 
 // Protected by flights.Mutex. Keep only completed verified writes. A hit
@@ -13,34 +17,175 @@ type recentFlight struct {
 	expiry time.Time
 }
 
-const recentBudget = 32 << 20
-
-func (p *flights) dropFirst() {
-	p.retained -= p.recent[0].task.bytes.Load()
-	p.recent[0] = recentFlight{}
-	p.recent = p.recent[1:]
+type copycatCacheConfig struct {
+	hotTTL         time.Duration
+	lowTTL         time.Duration
+	gatewayTTL     time.Duration
+	hotEntries     int
+	lowEntries     int
+	gatewayEntries int
+	hotBytes       int64
+	lowBytes       int64
+	gatewayBytes   int64
 }
-func (p *flights) lookup(c cid.Cid, now time.Time) *flight {
-	for len(p.recent) > 0 && !p.recent[0].expiry.After(now) {
-		p.dropFirst()
+
+func defaultCopycatCacheConfig() copycatCacheConfig {
+	return copycatCacheConfig{
+		hotTTL:         300 * time.Second,
+		lowTTL:         30 * time.Second,
+		gatewayTTL:     300 * time.Second,
+		hotEntries:     512,
+		lowEntries:     128,
+		gatewayEntries: 256,
+		hotBytes:       64 << 20,
+		lowBytes:       16 << 20,
+		gatewayBytes:   48 << 20,
 	}
-	for i := len(p.recent) - 1; i >= 0; i-- {
-		if p.recent[i].key.Equals(c) {
-			return p.recent[i].task
+}
+
+func envBoundedInt(name string, fallback, low, high int) (int, error) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return fallback, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < low || n > high {
+		return 0, fmt.Errorf("%s must be an integer in [%d,%d]", name, low, high)
+	}
+	return n, nil
+}
+
+func copycatConfigFromEnv() (copycatCacheConfig, error) {
+	cfg := defaultCopycatCacheConfig()
+	values := []struct {
+		name                string
+		fallback, low, high int
+		assign              func(int)
+	}{
+		{"ENGINE_COPYCAT_TTL_SECONDS", int(cfg.hotTTL / time.Second), 1, 86400, func(n int) { cfg.hotTTL = time.Duration(n) * time.Second }},
+		{"ENGINE_SPECULATIVE_CACHE_TTL_SECONDS", int(cfg.lowTTL / time.Second), 1, 86400, func(n int) { cfg.lowTTL = time.Duration(n) * time.Second }},
+		{"GATEWAY_COPYCAT_TTL_SECONDS", int(cfg.gatewayTTL / time.Second), 1, 86400, func(n int) { cfg.gatewayTTL = time.Duration(n) * time.Second }},
+		{"ENGINE_COPYCAT_ENTRIES", cfg.hotEntries, 1, 100000, func(n int) { cfg.hotEntries = n }},
+		{"ENGINE_SPECULATIVE_CACHE_ENTRIES", cfg.lowEntries, 1, 100000, func(n int) { cfg.lowEntries = n }},
+		{"GATEWAY_COPYCAT_ENTRIES", cfg.gatewayEntries, 1, 100000, func(n int) { cfg.gatewayEntries = n }},
+		{"ENGINE_COPYCAT_MAX_MB", int(cfg.hotBytes >> 20), 1, 1024, func(n int) { cfg.hotBytes = int64(n) << 20 }},
+		{"ENGINE_SPECULATIVE_CACHE_MAX_MB", int(cfg.lowBytes >> 20), 1, 1024, func(n int) { cfg.lowBytes = int64(n) << 20 }},
+		{"GATEWAY_COPYCAT_MAX_MB", int(cfg.gatewayBytes >> 20), 1, 1024, func(n int) { cfg.gatewayBytes = int64(n) << 20 }},
+	}
+	for _, item := range values {
+		n, err := envBoundedInt(item.name, item.fallback, item.low, item.high)
+		if err != nil {
+			return cfg, err
+		}
+		item.assign(n)
+	}
+	return cfg, nil
+}
+
+func (c copycatCacheConfig) normalized() copycatCacheConfig {
+	d := defaultCopycatCacheConfig()
+	if c.hotTTL <= 0 {
+		c.hotTTL = d.hotTTL
+	}
+	if c.lowTTL <= 0 {
+		c.lowTTL = d.lowTTL
+	}
+	if c.gatewayTTL <= 0 {
+		c.gatewayTTL = d.gatewayTTL
+	}
+	if c.hotEntries <= 0 {
+		c.hotEntries = d.hotEntries
+	}
+	if c.lowEntries <= 0 {
+		c.lowEntries = d.lowEntries
+	}
+	if c.gatewayEntries <= 0 {
+		c.gatewayEntries = d.gatewayEntries
+	}
+	if c.hotBytes <= 0 {
+		c.hotBytes = d.hotBytes
+	}
+	if c.lowBytes <= 0 {
+		c.lowBytes = d.lowBytes
+	}
+	if c.gatewayBytes <= 0 {
+		c.gatewayBytes = d.gatewayBytes
+	}
+	return c
+}
+
+func dropRecentFirst(rows []recentFlight, retained *int64) []recentFlight {
+	*retained -= rows[0].task.bytes.Load()
+	rows[0] = recentFlight{}
+	return rows[1:]
+}
+
+func lookupRecent(rows []recentFlight, retained *int64, c cid.Cid, now time.Time) ([]recentFlight, *flight) {
+	for len(rows) > 0 && !rows[0].expiry.After(now) {
+		rows = dropRecentFirst(rows, retained)
+	}
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].key.Equals(c) {
+			return rows, rows[i].task
 		}
 	}
-	return nil
+	return rows, nil
 }
+
+func (p *flights) cacheConfig() copycatCacheConfig {
+	return p.copycat.normalized()
+}
+
+func (p *flights) lookupTier(c cid.Cid, now time.Time) (*flight, string) {
+	rows, hot := lookupRecent(p.recentHot, &p.retainedHot, c, now)
+	p.recentHot = rows
+	rows, low := lookupRecent(p.recentLow, &p.retainedLow, c, now)
+	p.recentLow = rows
+	p.retained = p.retainedHot + p.retainedLow
+	if hot != nil {
+		return hot, "recent_hot"
+	}
+	if low != nil {
+		return low, "recent_low"
+	}
+	return nil, ""
+}
+
+func (p *flights) lookup(c cid.Cid, now time.Time) *flight {
+	f, _ := p.lookupTier(c, now)
+	return f
+}
+
+func hotRecent(f *flight) bool {
+	return f.hotEvidence || f.priority >= confirmed || f.origin != "speculative"
+}
+
 func (p *flights) remember(c cid.Cid, f *flight, now time.Time) {
 	size := f.bytes.Load()
 	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 || size > maxBytes {
 		return
 	}
-	for len(p.recent) >= 256 || p.retained+size > recentBudget {
-		p.dropFirst()
+	cfg := p.cacheConfig()
+	if hotRecent(f) {
+		if size > cfg.hotBytes {
+			return
+		}
+		for len(p.recentHot) >= cfg.hotEntries || p.retainedHot+size > cfg.hotBytes {
+			p.recentHot = dropRecentFirst(p.recentHot, &p.retainedHot)
+		}
+		p.recentHot = append(p.recentHot, recentFlight{c, f, now.Add(cfg.hotTTL)})
+		p.retainedHot += size
+	} else {
+		if size > cfg.lowBytes {
+			return
+		}
+		for len(p.recentLow) >= cfg.lowEntries || p.retainedLow+size > cfg.lowBytes {
+			p.recentLow = dropRecentFirst(p.recentLow, &p.retainedLow)
+		}
+		p.recentLow = append(p.recentLow, recentFlight{c, f, now.Add(cfg.lowTTL)})
+		p.retainedLow += size
 	}
-	p.recent = append(p.recent, recentFlight{c, f, now.Add(30 * time.Second)})
-	p.retained += size
+	p.retained = p.retainedHot + p.retainedLow
 }
 
 // HTTP winners may never become complete Kubo DAGs. Keep a separate
@@ -51,6 +196,10 @@ type verifiedFile struct {
 	expiry time.Time
 }
 
+func (g *gatewayReader) cacheConfig() copycatCacheConfig {
+	return g.copycat.normalized()
+}
+
 func (g *gatewayReader) dropFile() {
 	g.verifiedBytes -= len(g.verified[0].body)
 	g.verified[0] = verifiedFile{}
@@ -59,17 +208,19 @@ func (g *gatewayReader) dropFile() {
 
 // Called under g.mu when publishing the result to waiting readers.
 func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
-	if r.status != 200 || (r.winner != "pinata" && r.winner != "filebase") || len(r.data) == 0 || len(r.data) > recentBudget || len(r.data) > g.limit {
+	cfg := g.cacheConfig()
+	if r.status != 200 || (r.winner != "pinata" && r.winner != "filebase") || len(r.data) == 0 || int64(len(r.data)) > cfg.gatewayBytes || len(r.data) > g.limit {
 		return
 	}
-	for len(g.verified) >= 128 || g.verifiedBytes+len(r.data) > recentBudget {
+	for len(g.verified) >= cfg.gatewayEntries || int64(g.verifiedBytes+len(r.data)) > cfg.gatewayBytes {
 		g.dropFile()
 	}
 	body := make([]byte, len(r.data))
 	copy(body, r.data)
-	g.verified = append(g.verified, verifiedFile{c, body, now.Add(30 * time.Second)})
+	g.verified = append(g.verified, verifiedFile{c, body, now.Add(cfg.gatewayTTL)})
 	g.verifiedBytes += len(body)
 }
+
 func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()

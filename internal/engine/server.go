@@ -71,7 +71,11 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths = newPaths(n, nil)
 	}
-	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight)}
+	cacheCfg, err := copycatConfigFromEnv()
+	if err != nil {
+		return nil, nil, err
+	}
+	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight), copycat: cacheCfg}
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
 	warmHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
@@ -217,23 +221,29 @@ func supported(c cid.Cid) bool {
 type flights struct {
 	obs *observations
 	sync.Mutex
-	active   map[cid.Cid]*flight
-	recent   []recentFlight
-	retained int64
+	active      map[cid.Cid]*flight
+	recentHot   []recentFlight
+	recentLow   []recentFlight
+	retainedHot int64
+	retainedLow int64
+	retained    int64
+	copycat     copycatCacheConfig
 }
 type flight struct {
-	priority           priority
-	ready              chan struct{}
-	writeErr           error
-	progressMu         sync.Mutex
-	progress           []blocks.Block
-	blocks             []blocks.Block
-	done               chan struct{}
-	started            time.Time
-	bytes              atomic.Int64
-	count              int
-	err                error
-	peer, origin       string
+	priority     priority
+	ready        chan struct{}
+	writeErr     error
+	progressMu   sync.Mutex
+	progress     []blocks.Block
+	blocks       []blocks.Block
+	done         chan struct{}
+	started      time.Time
+	bytes        atomic.Int64
+	count        int
+	err          error
+	peer, origin string
+	// Set when any non-speculative producer joined, including a low-priority chain retry.
+	hotEvidence        bool
 	elapsed, fetchTime time.Duration
 }
 
@@ -257,6 +267,9 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 	defer p.Unlock()
 	if f := p.active[c]; f != nil {
 		count("join")
+		if origin != "speculative" {
+			f.hotEvidence = true
+		}
 		if level > f.priority {
 			if p.obs != nil {
 				p.obs.promotions.WithLabelValues(f.priority.String(), level.String()).Inc()
@@ -267,8 +280,8 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		}
 		return f, "join_" + f.origin
 	}
-	if f := p.lookup(c, time.Now()); f != nil {
-		count("recent")
+	if f, tier := p.lookupTier(c, time.Now()); f != nil {
+		count(tier)
 		return f, "recent"
 	}
 	if demand && hot {
@@ -283,7 +296,7 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 	if p.obs != nil {
 		p.obs.active.WithLabelValues(level.String()).Inc()
 	}
-	f := &flight{priority: level, ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin}
+	f := &flight{priority: level, ready: make(chan struct{}), done: make(chan struct{}), started: time.Now(), origin: origin, hotEvidence: origin != "speculative"}
 	p.active[c] = f
 	go func() {
 		run(f)

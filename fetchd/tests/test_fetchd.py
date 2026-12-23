@@ -339,6 +339,52 @@ def test_metadata_then_image_raw_import(tmp_path):
         fake.server.shutdown()
 
 
+def test_metadata_parse_cache_reuses_exact_cid(tmp_path, monkeypatch):
+    img_cid = raw_cid(b"image")
+    meta = json.dumps({"name": "X", "image": "ipfs://" + img_cid}).encode()
+    meta_cid = raw_cid(meta)
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    proc = fetchd.Processor(args, store)
+    cand = fetchd.Candidate("test", "solana", "mint", "mint", "X", metadata_ref=meta_cid)
+    calls = []
+
+    def warm(*args, **kwargs):
+        calls.append(args)
+        return fetchd.Warm(True, via="raw", body=meta)
+
+    monkeypatch.setattr(proc, "warm_cid", warm)
+    assert proc.fetch_metadata(cand) == "ipfs://" + img_cid
+    assert len(calls) == 1
+    assert store.metadata_image(fetchd.cid_identity_key(meta_cid)) == "ipfs://" + img_cid
+    assert proc.fetch_metadata(cand) == "ipfs://" + img_cid
+    assert len(calls) == 1
+    assert proc.t["meta_via"] == "parse_cache"
+    counters = store.snapshot()["counters"]
+    assert counters["metadata_parse_cache_store"] == 1
+    assert counters["metadata_parse_cache_hit"] == 1
+
+
+def test_metadata_parse_cache_lru_and_disable(tmp_path):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"), metadata_cache_entries=1)
+    store.metadata_cached("a", "cid-a", "ipfs://a")
+    store.metadata_cached("b", "cid-b", "ipfs://b")
+    assert not store.metadata_image("a")
+    assert store.metadata_image("b") == "ipfs://b"
+    disabled = fetchd.Store(str(tmp_path / "disabled.sqlite"), metadata_cache_entries=0)
+    disabled.metadata_cached("a", "cid-a", "ipfs://a")
+    assert not disabled.metadata_image("a")
+
+
+def test_cid_identity_key_keeps_codec():
+    pb = "bafybei" + CID[7:]
+    assert fetchd.cid_identity_key(CID).startswith("85:")
+    assert fetchd.cid_identity_key(pb).startswith("112:")
+    assert fetchd.cid_identity_key(CID).split(":", 1)[1] == fetchd.cid_identity_key(pb).split(":", 1)[1]
+    assert fetchd.cid_identity_key(CID) != fetchd.cid_identity_key(pb)
+    assert fetchd.cid_identity_key("not-a-cid") == ""
+
+
 def test_tampered_bytes_not_imported(tmp_path):
     fetchd.PINS.clear()
     img = b"\x89PNG\r\n\x1a\n" + b"t" * 200
