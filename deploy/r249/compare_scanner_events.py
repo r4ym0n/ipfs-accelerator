@@ -12,19 +12,26 @@ def compare(status_csv, head_csv, head_jsonl, outpath):
     status_rows = rows(status_csv)
     head_rows = rows(head_csv)
     head_start = 0
+    head_end = 0
     for line in open(head_jsonl, encoding="utf-8"):
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
             continue
-        if row.get("kind") == "head_start":
+        if row.get("kind") == "head_start" and not head_start:
             head_start = row["t"]
-            break
-    result = {"head_start": head_start, "windows": {}}
+        elif row.get("kind") == "head_end":
+            head_end = row["t"]
+    result = {"head_start": head_start, "head_end": head_end, "windows": {}}
     for extra in (0, 30, 60, 120):
         cutoff = head_start + extra
-        status = {r["metadata_mh"]: r for r in status_rows if float(r["event_t"]) >= cutoff}
-        head = {r["metadata_mh"]: r for r in head_rows if float(r["event_t"]) >= cutoff}
+
+        def active(row):
+            event_t = float(row["event_t"])
+            return event_t >= cutoff and (not head_end or event_t <= head_end)
+
+        status = {r["metadata_mh"]: r for r in status_rows if active(r)}
+        head = {r["metadata_mh"]: r for r in head_rows if active(r)}
         window = {"unique_metadata": len(status)}
         for field, label in (("metadata_state", "metadata"), ("image_state", "image")):
             status_hit = {k for k, r in status.items() if r[field] == "scan_before"}

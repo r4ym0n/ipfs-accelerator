@@ -3,10 +3,16 @@ import json
 import importlib.util
 from pathlib import Path
 
-obs_path = Path(__file__).with_name("observe_active_perception.py")
-spec = importlib.util.spec_from_file_location("r249_obs", obs_path)
-obs = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(obs)
+def load_module(name, filename):
+    path = Path(__file__).with_name(filename)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+obs = load_module("r249_obs", "observe_active_perception.py")
+scanner_compare = load_module("r249_scanner_compare", "compare_scanner_events.py")
 
 CID = "bafkreibi4qdb4btsyyw3avl37pwycodexcr4tegsap5atvcy6weo3ydjrq"
 
@@ -43,3 +49,20 @@ def test_locked_output_creates_parent_directory(tmp_path):
         assert path.exists()
     finally:
         out.close()
+
+
+def test_scanner_compare_ignores_events_after_head_shutdown(tmp_path):
+    header = "metadata_mh,event_t,metadata_state,image_state\n"
+    rows = header + "aa,150,scan_before,scan_before\nlate,250,scan_before,scan_before\n"
+    status_csv = tmp_path / "status.csv"
+    head_csv = tmp_path / "head.csv"
+    status_csv.write_text(rows)
+    head_csv.write_text(rows)
+    head_jsonl = tmp_path / "head.jsonl"
+    head_jsonl.write_text('{"kind":"head_start","t":100}\n{"kind":"head_end","t":200}\n')
+    out = tmp_path / "summary.json"
+    scanner_compare.compare(str(status_csv), str(head_csv), str(head_jsonl), str(out))
+    result = json.loads(out.read_text())
+    window = result["windows"]["head_plus_0"]
+    assert window["unique_metadata"] == 1
+    assert window["metadata"]["status_scan_before"] == 1
