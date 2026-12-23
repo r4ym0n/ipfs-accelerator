@@ -165,6 +165,9 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '4001')
     with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
         settings.config()
+    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '1_500')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
+        settings.config()
 
 
 def test_gateway_bind(monkeypatch):

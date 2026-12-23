@@ -117,7 +117,10 @@ def config():
             ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
         try:
-            if not low <= int(os.getenv(field, str(default))) <= high:
+            raw = os.getenv(field, str(default))
+            if not re.fullmatch(r'[+-]?[0-9]+', raw):
+                raise ValueError()
+            if not low <= int(raw) <= high:
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
