@@ -140,7 +140,7 @@ def summarize(pairs):
 
 class Benchmark(bsc.Feed):
     def __init__(self, bases, seconds, timeout):
-        args = SimpleNamespace(bsc_wss=os.environ['BSC_WSS'])
+        args = SimpleNamespace(bsc_wss=(bsc.ws_urls(os.environ['BSC_WSS']) or [''])[0])
         super().__init__('ab-flap', args, None, None, None, service.root)
         self.bases, self.seconds, self.timeout = bases, seconds, timeout
         self.ready = asyncio.Event()
@@ -215,7 +215,7 @@ def main():
         seconds, timeout = int(os.getenv('AB_SECONDS','120')), int(os.getenv('AB_TIMEOUT','5'))
         if not 1 <= seconds <= 3600 or not 1 <= timeout <= 60 or b in (a,kubo):
             raise ValueError()
-        if not os.environ['BSC_WSS'].startswith('wss://'):
+        if not (bsc.ws_urls(os.environ['BSC_WSS']) or [''])[0].startswith('wss://'):
             raise ValueError()
         emit('ab_start', A=a, B=b, same_kubo_endpoint=a==kubo)
         for label, base in [('A',a),('B',b)]:
