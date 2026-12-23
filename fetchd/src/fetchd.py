@@ -433,7 +433,7 @@ def verify_car(body, want):
         if not verify_block(parsed, data):
             return "car_bad_block"
     by_cid = dict(blocks)
-    if want not in by_cid:
+    if want[1] != MH_IDENTITY and want not in by_cid:
         return "car_missing_root"
     todo = [want]
     seen = set()
@@ -442,6 +442,8 @@ def verify_car(body, want):
         if cur in seen:
             continue
         seen.add(cur)
+        if cur[1] == MH_IDENTITY:
+            continue
         data = by_cid.get(cur)
         if data is None:
             return "car_missing_link"
@@ -452,7 +454,7 @@ def verify_car(body, want):
         except ValueError as e:
             return "car_bad_dag_" + str(e)
         for link in links:
-            if link not in by_cid:
+            if link[1] != MH_IDENTITY and link not in by_cid:
                 return "car_missing_link"
             if link not in seen:
                 todo.append(link)

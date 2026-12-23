@@ -255,6 +255,13 @@ def test_verify_car_requires_linked_blocks():
     assert fetchd.verify_car(car_bytes([(root_bin, root)]), want) == "car_missing_link"
     assert fetchd.verify_car(car_bytes([(root_bin, root), (leaf_bin, leaf)]), want) == ""
 
+    inline = b"x"
+    inline_bin = b"\x01\x55\x00" + bytes([len(inline)]) + inline
+    inline_root = dag_pb_node([inline_bin])
+    inline_root_bin = cid_bin(fetchd.CODEC_DAG_PB, inline_root)
+    inline_want = fetchd.parse_cid_bytes(inline_root_bin)[0]
+    assert fetchd.verify_car(car_bytes([(inline_root_bin, inline_root)]), inline_want) == ""
+
 
 def test_shrine_candidate():
     ev = {"type": "new_launch", "protocol": "FLAP", "token": "0xE1537D755e24f4f8C5e055ED26Cd4593a4E1bF88",
