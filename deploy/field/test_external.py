@@ -143,6 +143,21 @@ def test_gateway_size(monkeypatch):
             settings.config()
 
 
+def test_copycat_cache_settings(monkeypatch):
+    monkeypatch.setenv('IPFS_API', 'http://127.0.0.1:5001')
+    monkeypatch.setenv('IPFS_GATEWAY', 'http://127.0.0.1:8080')
+    monkeypatch.setenv('ENGINE_COPYCAT_TTL_SECONDS', '301')
+    monkeypatch.setenv('METADATA_CACHE_ENTRIES', '0')
+    settings.config()
+    monkeypatch.setenv('ENGINE_COPYCAT_TTL_SECONDS', '0')
+    with pytest.raises(settings.ConfigError, match='ENGINE_COPYCAT_TTL_SECONDS'):
+        settings.config()
+    monkeypatch.setenv('ENGINE_COPYCAT_TTL_SECONDS', '300')
+    monkeypatch.setenv('METADATA_CACHE_ENTRIES', '-1')
+    with pytest.raises(settings.ConfigError, match='METADATA_CACHE_ENTRIES'):
+        settings.config()
+
+
 def test_gateway_bind(monkeypatch):
     monkeypatch.setenv('IPFS_API','http://127.0.0.1:5001')
     monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:8080')

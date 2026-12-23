@@ -16,6 +16,7 @@ import (
 
 func TestRecentBypassesBothDownloads(t *testing.T) {
 	p := testPool()
+	p.copycat.hotTTL = 30 * time.Second
 	b := dag.NewRawNode([]byte("verified"))
 	run := func(f *flight) {
 		f.blocks = []blocks.Block{b}
@@ -40,6 +41,8 @@ func TestRecentBypassesBothDownloads(t *testing.T) {
 }
 func TestRecentBounds(t *testing.T) {
 	p := testPool()
+	p.copycat.hotEntries = 256
+	p.copycat.hotBytes = 32 << 20
 	now := time.Now()
 	for i := range 310 {
 		b := dag.NewRawNode([]byte{byte(i), byte(i >> 8)})
@@ -53,8 +56,8 @@ func TestRecentBounds(t *testing.T) {
 		f.writeErr = nil
 		p.remember(b.Cid(), f, now)
 	}
-	if len(p.recent) != 256 {
-		t.Fatal(len(p.recent))
+	if len(p.recentHot) != 256 {
+		t.Fatal(len(p.recentHot))
 	}
 	for i := range 10 {
 		b := dag.NewRawNode([]byte{byte(i)})
@@ -62,10 +65,84 @@ func TestRecentBounds(t *testing.T) {
 		f.bytes.Store(4 << 20)
 		p.remember(b.Cid(), f, now)
 	}
-	if p.retained > recentBudget || len(p.recent) != 8 {
+	if p.retained > 32<<20 || len(p.recentHot) != 8 {
 		t.Fatal(p.retained)
 	}
 }
+func TestCopycatCacheSeparatesSpeculative(t *testing.T) {
+	p := testPool()
+	p.copycat = copycatCacheConfig{hotTTL: time.Minute, lowTTL: time.Second, hotEntries: 2, lowEntries: 1, hotBytes: 1 << 20, lowBytes: 1 << 20}
+	now := time.Now()
+	hotBlock := dag.NewRawNode([]byte("hot"))
+	lowBlock := dag.NewRawNode([]byte("low"))
+	hot := &flight{origin: "warm", priority: confirmed, blocks: []blocks.Block{hotBlock}}
+	hot.bytes.Store(int64(len(hotBlock.RawData())))
+	low := &flight{origin: "speculative", priority: speculative, blocks: []blocks.Block{lowBlock}}
+	low.bytes.Store(int64(len(lowBlock.RawData())))
+	p.remember(hotBlock.Cid(), hot, now)
+	p.remember(lowBlock.Cid(), low, now)
+	if len(p.recentHot) != 1 || len(p.recentLow) != 1 {
+		t.Fatal(len(p.recentHot), len(p.recentLow))
+	}
+	later := now.Add(2 * time.Second)
+	if p.lookup(lowBlock.Cid(), later) != nil || len(p.recentLow) != 0 {
+		t.Fatal("speculative entry did not expire independently")
+	}
+	if p.lookup(hotBlock.Cid(), later) != hot {
+		t.Fatal("copycat entry expired with speculative tier")
+	}
+	promotedBlock := dag.NewRawNode([]byte("promoted"))
+	promoted := &flight{origin: "speculative", priority: confirmed, blocks: []blocks.Block{promotedBlock}}
+	promoted.bytes.Store(int64(len(promotedBlock.RawData())))
+	p.remember(promotedBlock.Cid(), promoted, now)
+	if len(p.recentHot) != 2 || len(p.recentLow) != 0 {
+		t.Fatal("promoted speculative flight not retained as copycat")
+	}
+}
+
+func TestCopycatCacheMarksConfirmedJoin(t *testing.T) {
+	p := testPool()
+	b := dag.NewRawNode([]byte("confirmed-retry"))
+	release := make(chan struct{})
+	run := func(f *flight) {
+		<-release
+		f.blocks = []blocks.Block{b}
+		f.bytes.Store(int64(len(b.RawData())))
+	}
+	f, state := p.launch(b.Cid(), "speculative", false, run)
+	if state != "start" {
+		t.Fatal(state)
+	}
+	joined, state := p.launch(b.Cid(), "background", false, run)
+	if joined != f || state != "join_speculative" {
+		t.Fatal(state)
+	}
+	close(release)
+	<-f.done
+	if len(p.recentHot) != 1 || len(p.recentLow) != 0 {
+		t.Fatal("chain retry join did not promote completed speculative work to copycat cache")
+	}
+}
+
+func TestCopycatConfigFromEnv(t *testing.T) {
+	t.Setenv("ENGINE_COPYCAT_TTL_SECONDS", "301")
+	t.Setenv("ENGINE_COPYCAT_ENTRIES", "513")
+	t.Setenv("ENGINE_COPYCAT_MAX_MB", "65")
+	t.Setenv("ENGINE_SPECULATIVE_CACHE_TTL_SECONDS", "31")
+	t.Setenv("GATEWAY_COPYCAT_TTL_SECONDS", "302")
+	cfg, err := copycatConfigFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.hotTTL != 301*time.Second || cfg.hotEntries != 513 || cfg.hotBytes != 65<<20 || cfg.lowTTL != 31*time.Second || cfg.gatewayTTL != 302*time.Second {
+		t.Fatal(cfg)
+	}
+	t.Setenv("ENGINE_COPYCAT_TTL_SECONDS", "0")
+	if _, err = copycatConfigFromEnv(); err == nil {
+		t.Fatal("invalid TTL accepted")
+	}
+}
+
 func TestClassicPBRecovery(t *testing.T) {
 	root, _ := fixtureDAG(t, []byte("ab"), []byte("cd"))
 	root = dag.NodeWithData(root.Data())
@@ -187,6 +264,7 @@ func TestVerifiedHTTPReuse(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
 	defer up.Close()
 	g, _ := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_demand" })
+	g.copycat.gatewayTTL = 30 * time.Second
 	g.fallback = newFallback()
 	g.fallback.whole = true
 	g.fallback.delay = time.Millisecond

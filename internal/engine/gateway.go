@@ -36,6 +36,7 @@ type gatewayReader struct {
 	base            string
 	client          *http.Client
 	acquire         acquire
+	copycat         copycatCacheConfig
 	jobs, followers int
 	log             *slog.Logger
 }
@@ -50,7 +51,11 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 		return nil, errors.New("invalid local Kubo gateway")
 	}
 	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 24, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	cacheCfg, err := copycatConfigFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link

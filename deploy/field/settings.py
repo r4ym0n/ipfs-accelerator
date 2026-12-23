@@ -103,6 +103,22 @@ def config():
             seen[url] = field
     if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
+    for field, low, high, default in [
+            ('ENGINE_COPYCAT_TTL_SECONDS', 1, 86400, 300),
+            ('ENGINE_SPECULATIVE_CACHE_TTL_SECONDS', 1, 86400, 30),
+            ('GATEWAY_COPYCAT_TTL_SECONDS', 1, 86400, 300),
+            ('ENGINE_COPYCAT_ENTRIES', 1, 100000, 512),
+            ('ENGINE_SPECULATIVE_CACHE_ENTRIES', 1, 100000, 128),
+            ('GATEWAY_COPYCAT_ENTRIES', 1, 100000, 256),
+            ('ENGINE_COPYCAT_MAX_MB', 1, 1024, 64),
+            ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
+            ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
+            ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
+        try:
+            if not low <= int(os.getenv(field, str(default))) <= high:
+                raise ValueError()
+        except ValueError:
+            issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_BATCH', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
                  'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
