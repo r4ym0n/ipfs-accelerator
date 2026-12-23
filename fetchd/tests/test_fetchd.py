@@ -524,6 +524,55 @@ def test_background_pin_refreshes_without_blocking(tmp_path, monkeypatch):
     assert "pin_background_failed" not in counters
 
 
+
+
+def test_background_pin_retries_failed_refresh(tmp_path, monkeypatch):
+    import time
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+
+    class DoneThread:
+        def is_alive(self):
+            return False
+
+        def join(self, timeout=None):
+            return None
+
+    pending = (DoneThread(), {"t0": time.time()})
+    calls = []
+
+    def start(cid, force=False):
+        calls.append((cid, force))
+        return DoneThread(), {"ok": len(calls) == 3}
+
+    monkeypatch.setattr(fetchd, "PIN_BACKGROUND_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(proc, "start_pin", start)
+    assert proc.background_pin(pending, CID)
+    deadline = time.time() + 1
+    while len(calls) < 3 and time.time() < deadline:
+        time.sleep(0.005)
+    assert calls == [(CID, True), (CID, False), (CID, False)]
+    counters = store.snapshot()["counters"]
+    assert counters["pin_background_refresh"] == 1
+    assert "pin_background_failed" not in counters
+
+
+def test_dedup_hit_keeps_pinning_in_background(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+    store.image_done(fetchd.image_key(CID), "ok", cid=CID, nbytes=10)
+    calls = []
+    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: True)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: calls.append((cid, force)) or (object(), {}))
+    monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
+    cand = fetchd.Candidate("test", "solana", "mint", "mint", "X", image_ref=CID)
+    assert proc.process(cand)
+    assert calls == [(CID, False)]
+    assert proc.t["pin_pending"] is True
+    assert store.snapshot()["counters"]["images_dedup_hit"] == 1
+
+
 def test_pin_scoped_by_node(monkeypatch):
     calls=[]
     monkeypatch.setattr(fetchd,'ipfs_pin',lambda api,cid:calls.append(api))

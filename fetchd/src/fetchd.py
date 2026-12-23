@@ -556,6 +556,7 @@ def ipfs_present(api_base, cid):
 
 PIN_LOCK = threading.Lock()
 PINS = {}
+PIN_BACKGROUND_RETRY_DELAYS = (0.5, 1.0)
 
 
 def start_pin(api_base, cid, force=False):
@@ -951,12 +952,17 @@ class Processor:
             if box.get("ok"):
                 return
             self.store.incr("pin_background_refresh")
-            refreshed = self.start_pin(cid, force=True)
-            if refreshed:
+            for attempt, delay in enumerate((0,) + PIN_BACKGROUND_RETRY_DELAYS):
+                if delay:
+                    time.sleep(delay)
+                refreshed = self.start_pin(cid, force=attempt == 0)
+                if not refreshed:
+                    continue
                 rt, rbox = refreshed
                 rt.join(2)
-                if not rbox.get("ok"):
-                    self.store.incr("pin_background_failed")
+                if rbox.get("ok"):
+                    return
+            self.store.incr("pin_background_failed")
 
         threading.Thread(target=supervise, daemon=True, name="pin-watch-" + cid[:12]).start()
         return True
@@ -1168,6 +1174,7 @@ class Processor:
             if existing_cid and ipfs_present(self.args.ipfs_api, existing_cid):
                 self.store.incr("images_dedup_hit")
                 self.t["image_via"] = "dedup"
+                self.t["pin_pending"] = self.background_pin(self.start_pin(existing_cid), existing_cid)
                 self.finish(cand, key, "ok", cid=existing_cid, nbytes=prior[2] or 0, source_url=ref)
                 return True
 
