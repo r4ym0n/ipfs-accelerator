@@ -35,7 +35,10 @@ def summarize(path):
     http_requests=sum(r.get('attempts',1) for r in probes)
     scan_end_t=scan_end.get('t')
     scan_initial=[r for r in initial_probe_rows if scan_end_t and r.get('t',0)<=scan_end_t]
-    scan_http_requests=sum(r.get('attempts',1) for r in scan_initial)
+    if any('attempt_ts' in r for r in probes):
+        scan_http_requests=sum(1 for r in probes for ts in r.get('attempt_ts',[]) if scan_end_t and ts<=scan_end_t)
+    else:
+        scan_http_requests=sum(r.get('attempts',1) for r in scan_initial)
     entry_first_scan={}
     for row in rows:
         if row.get('kind')=='scan_page':
