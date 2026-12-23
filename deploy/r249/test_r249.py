@@ -34,3 +34,12 @@ def test_collect_status_ads_includes_head_and_current():
 def test_mh_key_handles_multibyte_multihash_codes(monkeypatch):
     monkeypatch.setattr(obs.fetchd, "decode_cid", lambda _cid: (0x55, 0x1300, b"abc"))
     assert obs.mh_key("untrusted") == (obs.write_varint(0x1300) + b"\x03abc").hex()
+
+
+def test_locked_output_creates_parent_directory(tmp_path):
+    path = tmp_path / "new" / "observation.jsonl"
+    out = obs.locked_output(str(path))
+    try:
+        assert path.exists()
+    finally:
+        out.close()

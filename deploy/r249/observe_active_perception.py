@@ -46,6 +46,9 @@ def emit(row):
 
 
 def locked_output(path):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     out = open(path, "a+", encoding="utf-8")
     try:
         fcntl.flock(out.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
