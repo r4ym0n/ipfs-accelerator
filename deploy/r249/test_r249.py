@@ -29,3 +29,8 @@ def test_collect_status_ads_includes_head_and_current():
     found = obs.collect_status_ads({"ScanHistory": [hist], "ProcessingHistory": []})
     assert (hist["HeadAd"], "ScanHistory.HeadAd", hist) in found
     assert (hist["CurrentAd"], "ScanHistory.CurrentAd", hist) in found
+
+
+def test_mh_key_handles_multibyte_multihash_codes(monkeypatch):
+    monkeypatch.setattr(obs.fetchd, "decode_cid", lambda _cid: (0x55, 0x1300, b"abc"))
+    assert obs.mh_key("untrusted") == (obs.write_varint(0x1300) + b"\x03abc").hex()

@@ -57,12 +57,24 @@ def locked_output(path):
     return out
 
 
+def write_varint(value):
+    out = bytearray()
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        if value:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+
+
 def mh_key(cid):
     parsed = fetchd.decode_cid(cid or "")
     if not parsed:
         return ""
     _codec, code, digest = parsed
-    return (bytes([code, len(digest)]) + digest).hex()
+    return (write_varint(code) + write_varint(len(digest)) + digest).hex()
 
 
 def ipfs_root(ref):
