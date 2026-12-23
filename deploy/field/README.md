@@ -107,7 +107,7 @@ PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且�
 
 ## BSC 和 Solana
 
-预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。
+预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。pump.fun 与 Flap 分别额外使用 pump.mypinata.cloud、flap.mypinata.cloud 做已校验竞速上游；它们只提供候选字节，不跳过 CID 校验。
 
     PREHEAT_SOLANA=1
     PREHEAT_BSC=1
@@ -178,7 +178,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 |parse_us / early_ms|解析微秒数和从收包到尝试投递 Go 预热的毫秒数，early_offered 表示是否投递|
 |dispatch_ms / queue_ms|收包到首次 worker 开始，以及本次入队至出队时间|
 |worker_cpu_ms / worker_ms|当前工作线程 CPU 与墙钟耗时，不含其他线程的 CPU|
-|meta_ms / image_stage_ms / pin_ms|元数据与图片阶段，pin 可能与下载重叠，不能简单相加|
+|meta_ms / image_stage_ms / pin_ms / pin_pending|元数据与图片阶段；已验证写入后 pin 在后台收尾，pin_pending 表示尚未确认完成|
 |ready_ms|预热提示至完成标记，包含重试，不代表用户链上请求延迟|
 |reason / retry_s|失败阶段及重试间隔，空值表示无计划重试|
 
@@ -280,7 +280,7 @@ GATEWAY_PINATA_RPM=60
 按顺序单独启用并对照。改动需重建加速器并重新创建测试容器。
 
 - ENGINE_IMAGE_PREFETCH_MB 默认 4，允许 1–16，影响解析 metadata 自动触发的图片预取和 /v1/tasks 的 image 任务。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
-- ENGINE_DAG_BATCH=1 开启扁平 raw 子块的批量请求及多 peer 补取，默认关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
+- ENGINE_DAG_BATCH 默认 auto：root 响应已达到 100 ms 后，才对第一层扁平 raw 子块启用批量请求及多 peer 补取；root 很快的任务继续使用更低延迟的逐块竞速。设为 1 强制批量，0 关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
 - GATEWAY_DAG_HTTP=1 需要 APP_MODE=full 或 gateway，并开启 GATEWAY_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 GATEWAY_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
 - 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。
 

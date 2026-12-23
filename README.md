@@ -41,7 +41,7 @@ VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为
 
 原有 cmd/gateway 仅保留为历史实验源码，v0.2.0 镜像不打包它。旧版本内嵌节点的端口与在途标记不适用于外接节点。
 
-fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID，它让 Go 定向 Bitswap、上游 HTTP 网关和 Kubo pin/add 并行工作。Go 端完成校验和写入后，fetchd 仍等待 pin 并做内容检查，保存 SQLite 映射。图片流量继续走 Kubo Gateway。支持的事件源和查询接口见 [fetchd 文档](fetchd/README.md)。
+fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID，它让 Go 定向 Bitswap、上游 HTTP 网关和 Kubo pin/add 并行工作。任一路径完成校验和写入后即可读取并做内容检查，pin/add 在后台继续收尾，fetchd 保存 SQLite 映射。图片流量继续走 Kubo Gateway。支持的事件源和查询接口见 [fetchd 文档](fetchd/README.md)。
 
 ## Git 工作区
 
@@ -89,7 +89,7 @@ health_smoke 使用隔离节点和回环 API。live_compare 仅用新的 PumpDev
 
 默认查询接口绑定 127.0.0.1:8711，SQLite 位于 runs/fetchd.sqlite。按原 fetchd 选项配置订阅。仅本机受信任进程可访问 socket，Go 的 POST /v1/warm 请求体包括 cid、limit、api。进程内使用 OpenSSL 生成临时身份。单任务 6 秒，预热最多占 4 个任务位，含用户触发时总上限 6，每波最多 4 个块，64 块、深度 8、累计 4 MiB，限 sha2-256 的 raw 与 UnixFS 文件。定向 Bitswap 路径按根、子块到达顺序逐块校验写入，核对 block/put 返回的 CID 和大小。完整 CAR 仍先校验全树。直接路径失败保留原回源。运行中若 Go 退出，fetchd 可继续工作，需重启整组以恢复 Go 路径。
 
-当前实现只支持同机部署。HTTP 或 Pin 先成功后，已发起的 Go 请求可能继续写入，direct_written 和 ipfs_import_direct 分别表示写入回执与被选中路径。写入不具备事务回滚，最终 pin 仍由 fetchd 管理，未添加 TTL。配置磁盘预算后再做长期运行。
+当前实现只支持同机部署。HTTP 或 Pin 先成功后，已发起的 Go 请求可能继续写入，direct_written 和 ipfs_import_direct 分别表示写入回执与被选中路径。写入不具备事务回滚，pin 收尾由 fetchd 后台管理，未添加 TTL。配置磁盘预算后再做长期运行。
 
 ## 独立 WebSocket 用户基准
 

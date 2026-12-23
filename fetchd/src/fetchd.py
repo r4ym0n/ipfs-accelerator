@@ -9,8 +9,8 @@
 IPFS 两跳：metadata CID → JSON.image → image CID。每一跳：
   1. 后台立即 pin/add（本地 bitswap 通道）；
   2. 并发向上游 gateway 取可校验的字节：raw CID 直接按 hash 校验后 block/put，
-     dag-pb 取 CAR（逐块校验后 dag/import）或取原文件按 CID 参数重算 hash 后 add；
-  3. 字节落进 kubo 后 pin 立即完成，不再等 bitswap。
+     dag-pb 取 CAR（逐块校验且确认 DAG 完整后 dag/import）或取原文件按 CID 参数重算 hash 后 add；
+  3. 字节落进 kubo 后即可读取，pin 在后台收尾；只有竞速都失败时才短等 bitswap。
 普通 HTTPS 图片：下载校验后 ipfs add，生成我们自己的 CID。
 
 输出：
@@ -48,6 +48,7 @@ BSC_RPC = "https://bsc-rpc.publicnode.com"
 FLAP_PORTAL = "0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0"
 FLAP_TOPIC0 = "0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f699603"
 FLAP_GATEWAY = "https://flap.mypinata.cloud"
+PUMP_GATEWAY = "https://pump.mypinata.cloud"
 CHORD = "https://api.getchord.xyz"
 SHRINE_BNB_WS = "wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP"
 DEFAULT_FALLBACK_GATEWAYS = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -91,7 +92,7 @@ class FetchResult:
 
 @dataclass
 class Warm:
-    """单个 CID 预热结果。fetch_ms：拿到可校验字节；pin_ms：随后 pin 完成。"""
+    """单个 CID 预热结果。fetch_ms：拿到可校验字节；pin 在后台收尾。"""
     ok: bool
     via: str = ""
     winner: str = ""
@@ -101,6 +102,7 @@ class Warm:
     fetch_ms: int = 0
     pin_ms: int = 0
     total_ms: int = 0
+    pin_pending: bool = False
 
 
 def now_ms():
@@ -289,6 +291,59 @@ def read_varint(buf, i):
             raise ValueError("varint_overflow")
 
 
+
+
+def pb_fields(buf):
+    """遍历 protobuf 字段，产出 (field, wire_type, value)。只支持 DAG-PB 使用的常见 wire type。"""
+    i = 0
+    while i < len(buf):
+        key, i = read_varint(buf, i)
+        field, wire = key >> 3, key & 7
+        if field <= 0:
+            raise ValueError("pb_field")
+        if wire == 0:
+            value, i = read_varint(buf, i)
+        elif wire == 1:
+            if i + 8 > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + 8])
+            i += 8
+        elif wire == 2:
+            n, i = read_varint(buf, i)
+            if i + n > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + n])
+            i += n
+        elif wire == 5:
+            if i + 4 > len(buf):
+                raise ValueError("pb_eof")
+            value = bytes(buf[i:i + 4])
+            i += 4
+        else:
+            raise ValueError("pb_wire")
+        yield field, wire, value
+
+
+def dag_pb_links(data):
+    """DAG-PB PBNode → linked CIDs。只解析 PBLink.hash，忽略 name/tsize。"""
+    links = []
+    for field, wire, value in pb_fields(data):
+        if field != 2 or wire != 2:
+            continue
+        cid_bin = None
+        for link_field, link_wire, link_value in pb_fields(value):
+            if link_field == 1 and link_wire == 2:
+                cid_bin = link_value
+                break
+        if cid_bin is None:
+            raise ValueError("pb_link_hash")
+        parsed, end = parse_cid_bytes(cid_bin)
+        if end != len(cid_bin):
+            raise ValueError("pb_link_cid")
+        links.append(parsed)
+    return links
+
+
 def parse_cid_bytes(buf, i=0):
     """二进制 CID → ((codec, mh_code, digest), next_i)。CIDv0 视为 dag-pb + sha2-256。"""
     if buf[i:i + 2] == b"\x12\x20":
@@ -369,7 +424,7 @@ def car_blocks(body):
 
 
 def verify_car(body, want):
-    """逐块校验 hash，且必须包含目标 CID 的块。返回空字符串表示通过。"""
+    """逐块校验 hash，且从目标 CID 可达的 DAG 链接都必须有块。返回空字符串表示通过。"""
     try:
         blocks = car_blocks(body)
     except ValueError as e:
@@ -377,8 +432,32 @@ def verify_car(body, want):
     for parsed, data in blocks:
         if not verify_block(parsed, data):
             return "car_bad_block"
-    if not any(parsed == want for parsed, _ in blocks):
+    by_cid = dict(blocks)
+    if want[1] != MH_IDENTITY and want not in by_cid:
         return "car_missing_root"
+    todo = [want]
+    seen = set()
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        if cur[1] == MH_IDENTITY:
+            continue
+        data = by_cid.get(cur)
+        if data is None:
+            return "car_missing_link"
+        if cur[0] != CODEC_DAG_PB:
+            continue
+        try:
+            links = dag_pb_links(data)
+        except ValueError as e:
+            return "car_bad_dag_" + str(e)
+        for link in links:
+            if link[1] != MH_IDENTITY and link not in by_cid:
+                return "car_missing_link"
+            if link not in seen:
+                todo.append(link)
     return ""
 
 
@@ -554,13 +633,15 @@ def ipfs_present(api_base, cid):
 
 PIN_LOCK = threading.Lock()
 PINS = {}
+PIN_BACKGROUND_RETRY_DELAYS = (0.5, 1.0)
 
 
-def start_pin(api_base, cid):
-    """后台 pin/add；同一 CID 在途或已成功时复用，重试不会重复发起。返回 (thread, box)。"""
+def start_pin(api_base, cid, force=False):
+    """后台 pin/add；同一 CID 在途或已成功时复用，重试不会重复发起。返回 (thread, box)。
+    force 只在内容已确认写入后使用：原 pin 可能仍在等 bitswap，新 pin 能直接看到本地块。"""
     with PIN_LOCK:
         cur = PINS.get((api_base, cid))
-        if cur and (cur[0].is_alive() or cur[1].get("ok")):
+        if cur and not force and (cur[0].is_alive() or cur[1].get("ok")):
             return cur
         box = {"t0": time.time()}
 
@@ -907,12 +988,12 @@ class Processor:
         self.store = store
         self.t = {}
 
-    def start_pin(self, cid):
+    def start_pin(self, cid, force=False):
         """后台立即触发 kubo pin/add：本地节点马上开始 bitswap 拉取（缓存抢先），
         与 HTTP race 并行。同一 CID 的在途 pin 跨 worker、跨重试复用。"""
         if not self.args.ipfs_api or not cid:
             return None
-        return start_pin(self.args.ipfs_api, cid)
+        return start_pin(self.args.ipfs_api, cid, force=force)
 
     def wait_pin(self, pin, cid, timeout):
         """等 pin 通道完成。返回 (ok, error)。
@@ -932,6 +1013,36 @@ class Processor:
         if t.is_alive():
             return False, "pin_timeout"
         return False, "pin:" + str(box.get("error", "unknown"))[:100]
+
+    def background_pin(self, pin, cid):
+        """内容已验证写入后，不把 worker 阻塞在 pin 收尾上。
+        后台先给原 pin 一个短窗口；仍未完成就补一个能看到本地块的新 pin。"""
+        if pin is None:
+            return False
+        t, box = pin
+        if box.get("ok"):
+            return False
+        self.store.incr("pin_background")
+
+        def supervise():
+            t.join(0.1)
+            if box.get("ok"):
+                return
+            self.store.incr("pin_background_refresh")
+            for attempt, delay in enumerate((0,) + PIN_BACKGROUND_RETRY_DELAYS):
+                if delay:
+                    time.sleep(delay)
+                refreshed = self.start_pin(cid, force=attempt == 0)
+                if not refreshed:
+                    continue
+                rt, rbox = refreshed
+                rt.join(2)
+                if rbox.get("ok"):
+                    return
+            self.store.incr("pin_background_failed")
+
+        threading.Thread(target=supervise, daemon=True, name="pin-watch-" + cid[:12]).start()
+        return True
 
     def local_image(self, cid, ref=""):
         """从本地 gateway 读回已 pin 内容做图片校验。"""
@@ -962,7 +1073,7 @@ class Processor:
     def trustless_candidates(self, cid, parsed, upstream_gateway, max_bytes):
         """按 CID 类型生成可校验的上游请求：
         raw → 任意 gateway 原文件按 hash 校验后 block/put；
-        dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR 逐块校验后 dag/import。"""
+        dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR，逐块校验且确认 DAG 完整后 dag/import。"""
         api = self.args.ipfs_api
         gateways = []
         if upstream_gateway:
@@ -1011,13 +1122,13 @@ class Processor:
         return out
 
     def warm_cid(self, cid, upstream_gateway="", timeout=25, max_bytes=MAX_IMAGE_BYTES):
-        """把一个无 path 的 CID 预热进本地 kubo 并 pin。
-        pin 通道（bitswap）与可校验 HTTP race 同时开始；race 胜出后字节已写入 kubo，pin 随即完成。"""
+        """把一个无 path 的 CID 预热进本地 kubo，并让 pin 在后台收尾。
+        pin 通道（bitswap）与可校验 HTTP race 同时开始；race 胜出后字节已写入 kubo，可直接读取。"""
         t0 = time.time()
         if ipfs_present(self.args.ipfs_api, cid):
-            ok, err = self.wait_pin(self.start_pin(cid), cid, self.args.pin_wait)
+            pending = self.background_pin(self.start_pin(cid), cid)
             ms = int((time.time() - t0) * 1000)
-            return Warm(ok, via="local", error=err, pin_ms=ms, total_ms=ms)
+            return Warm(True, via="local", pin_ms=0, total_ms=ms, pin_pending=pending)
         pin = self.start_pin(cid)
         parsed = decode_cid(cid)
         accelerator = getattr(self.args, "accelerator_socket", "")
@@ -1037,11 +1148,11 @@ class Processor:
         fetch_ms = int((time.time() - t0) * 1000)
         if r.via:
             self.store.incr("ipfs_import_" + r.via)
-            ok, err = self.wait_pin(pin, cid, min(2.0, self.args.pin_wait))
+            pending = self.background_pin(pin, cid)
             total = int((time.time() - t0) * 1000)
             body = r.body if r.via in ("raw", "readd") else b""
-            return Warm(ok, via=r.via, winner=r.winner, error=err, body=body, content_type=r.content_type,
-                        fetch_ms=fetch_ms, pin_ms=total - fetch_ms, total_ms=total)
+            return Warm(True, via=r.via, winner=r.winner, body=body, content_type=r.content_type,
+                        fetch_ms=fetch_ms, pin_ms=0, total_ms=total, pin_pending=pending)
         # 上游没有可校验字节（常见：刚发射，内容还没传播）：只给 bitswap 通道一个短窗口，
         # pin 在后台继续跑，worker 的短重试会复用它。
         ok, err = self.wait_pin(pin, cid, self.args.pin_rescue_wait)
@@ -1067,7 +1178,7 @@ class Processor:
         if cid and not path:
             self.t["meta_cid"] = cid
             w = self.warm_cid(cid, cand.upstream_gateway, timeout=self.args.meta_timeout, max_bytes=MAX_META_BYTES)
-            self.t.update(meta_ms=w.total_ms, meta_via=w.via, meta_winner=w.winner)
+            self.t.update(meta_ms=w.total_ms, meta_via=w.via, meta_winner=w.winner, meta_pin_pending=w.pin_pending)
             self.t["meta_status"] = "ok" if w.ok else "failed"
             self.store.incr("meta_pin_ok" if w.ok else "meta_pin_failed")
             if not w.ok:
@@ -1140,6 +1251,7 @@ class Processor:
             if existing_cid and ipfs_present(self.args.ipfs_api, existing_cid):
                 self.store.incr("images_dedup_hit")
                 self.t["image_via"] = "dedup"
+                self.t["pin_pending"] = self.background_pin(self.start_pin(existing_cid), existing_cid)
                 self.finish(cand, key, "ok", cid=existing_cid, nbytes=prior[2] or 0, source_url=ref)
                 return True
 
@@ -1168,7 +1280,7 @@ class Processor:
 
     def process_cid_image(self, cand, key, cid, ref):
         w = self.warm_cid(cid, cand.upstream_gateway, timeout=self.args.race_timeout)
-        self.t.update(image_ms=w.fetch_ms, pin_ms=w.pin_ms, image_via=w.via, image_winner=w.winner)
+        self.t.update(image_ms=w.fetch_ms, pin_ms=w.pin_ms, pin_pending=w.pin_pending, image_via=w.via, image_winner=w.winner)
         if not w.ok:
             self.t["retryable"] = True
             self.finish(cand, key, "failed", cid=cid, error=w.error[:180], source_url=ref)
@@ -1626,7 +1738,8 @@ class PumpPortalWSSource(threading.Thread):
                         self.early.offer(uri)
                 cand = Candidate("pumpportal-ws", "solana", mint, mint,
                                  event.get("symbol") or "", image_ref=image,
-                                 metadata_ref=uri, event_ts=int(time.time()),
+                                 metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
+                                 event_ts=int(time.time()),
                                  event_key=str(event.get("signature") or mint))
                 emit_candidate(self.q, self.store, "pumpportal-ws", cand)
 
@@ -1750,6 +1863,9 @@ def render_fetchd_prometheus(snapshot):
         "candidates_seen": ("candidates_seen_total", "Candidates admitted for processing."),
         "direct_written": ("direct_written_total", "Successful direct accelerator writes."),
         "direct_miss": ("direct_miss_total", "Failed direct accelerator writes."),
+        "pin_background": ("pin_background_total", "Verified imports whose pin continued in the background."),
+        "pin_background_refresh": ("pin_background_refresh_total", "Pins refreshed after the original pin stayed pending."),
+        "pin_background_failed": ("pin_background_failed_total", "Background pin refreshes not known to complete."),
         "metadata_parse_cache_hit": ("metadata_parse_cache_hit_total", "Exact metadata parse cache hits."),
         "metadata_parse_cache_store": ("metadata_parse_cache_store_total", "Exact metadata parse cache stores."),
         "images_dedup_hit": ("images_dedup_hit_total", "Image deduplication hits."),
