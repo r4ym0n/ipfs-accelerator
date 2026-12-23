@@ -59,10 +59,11 @@ type observer struct {
 	sourcesMu sync.RWMutex
 	probeCh   chan struct{}
 
-	mu        sync.RWMutex
-	targets   map[cid.Cid]bool
-	wantPeers map[cid.Cid]map[peer.ID]bool
-	probeOn   bool
+	mu         sync.RWMutex
+	targets    map[cid.Cid]bool
+	wantPeers  map[cid.Cid]map[peer.ID]bool
+	probeOn    bool
+	trackWants bool
 
 	probeMu sync.Mutex
 	probed  map[string]bool
@@ -355,7 +356,7 @@ func (o *observer) observeStream(proto protocol.ID, s network.Stream) {
 				"send_dont_have": e.SendDontHave,
 				"full":           m.Full(),
 			})
-			if !e.Cancel {
+			if !e.Cancel && o.trackWants {
 				o.noteWant(remoteID, e.Cid)
 			}
 			o.match(remoteID, e.Cid, e.Cancel)
@@ -437,14 +438,15 @@ func main() {
 	}
 	defer h.Close()
 	o := &observer{
-		h:         h,
-		w:         w,
-		sources:   make(map[peer.ID]*source),
-		probeCh:   make(chan struct{}, 6),
-		targets:   make(map[cid.Cid]bool),
-		wantPeers: make(map[cid.Cid]map[peer.ID]bool),
-		probed:    make(map[string]bool),
-		probeOn:   *probe,
+		h:          h,
+		w:          w,
+		sources:    make(map[peer.ID]*source),
+		probeCh:    make(chan struct{}, 6),
+		targets:    make(map[cid.Cid]bool),
+		wantPeers:  make(map[cid.Cid]map[peer.ID]bool),
+		probed:     make(map[string]bool),
+		probeOn:    *probe,
+		trackWants: *targetsPath != "",
 	}
 	for _, info := range peers {
 		o.sources[info.ID] = &source{addr: info}
