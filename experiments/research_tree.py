@@ -33,7 +33,7 @@ tree=[
 ('实时事件源与直连竞速',[244,245,250],'VM','PumpDev 对 104 个唯一 metadata 全部先到，PumpPortal 滞后 P50 171.87 ms；早触发加三路竞速使 32/47 在 PumpPortal 前解析 image CID。R245 更正 IPNI 口径：DHT 36/36 首次查询有 provider，Pinata delegated routing 34/36 百毫秒级可见，公开 entries 覆盖/时效均不足以作主触发。R249 主动感知确认 PumpDev 领先 direct chain P50 232.73 ms，BSC pending 成本高不建议；entries/head 主要慢在广告链引用/可见前。R250 现场版双链 WS 使首次 seed 后 copycat exact metadata 命中 P50 降至 9–10 ms。R251 表明 DAG batch 只应自适应启用：Pinata root 尾部 mean 805.6→623.0 ms，但 WN6 root 反而 105.5→118.5 ms；额外 Filebase Bitswap peer 0/18 成为 root winner。'),
 ('HTTPS 与尾延迟',[144,145],'原型','提前获取依赖可信信号。按真实请求跟踪常驻就绪率。'),
 ('DAG-PB 批量与文件兜底',[207,208,224,251],'可选','批消息减少真实往返，42 个历史根 5 秒 13 → 24；整文件补块 8/8 字节一致。R251 表明 batch 只应自适应启用：Pinata root 尾部 mean 805.6→623.0 ms，但 WN6 root 反而 105.5→118.5 ms；额外 Filebase Bitswap peer 0/18 成为 root winner。'),
-('热点 Provider 与 HTTP 补充',[218,219,220,221,222,223,227,252],'双出口','V3 覆盖 48/50，追加来源未扩大 5 秒覆盖；两个长期缺口仍需额外来源或更早采集。R252 inbound want 控制窗证明 WAA/WN6 wantlist 约 80% 精确指向当窗 meme CID，任一热点 peer metadata want 最早 P50 +13 ms；WPt reverse block 88.9%，适合下一轮 race 候选。'),
+('热点 Provider 与 HTTP 补充',[218,219,220,221,222,223,227,252],'双出口','V3 覆盖 48/50，追加来源未扩大 5 秒覆盖；两个长期缺口仍需额外来源或更早采集。R252 inbound want 控制窗证明 WAA/WN6 wantlist 约 80% 精确指向当窗 meme CID，任一热点 peer metadata want 最早 P50 +13 ms；WPt reverse block 86.4%，适合下一轮 race 候选。'),
 ('v0.4 共享任务与图片提示',[229,230,231,232,233,238,239,240,241],'VM','共享准入、接管、广播预热和长窗分时均完成回归；性能收益尚未证实，图片提示阻塞已修复。'),
 ('HTTP 原图竞速与复用',[234,235,236,237],'双出口','Pinata 原图和多块补救完成对照，修复重复读取和短期复用；口径偏差已单列。'),
 ('增强展示长尾',[228],'香港','28 个事件 1 秒 23 → 28，图片字节显著下降；样本小，不能证明线上 499 下降。'),

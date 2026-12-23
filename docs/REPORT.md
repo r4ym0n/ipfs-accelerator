@@ -794,4 +794,4 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 
 2026-12-23 UTC。VM 用无监听地址的隔离 Bitswap observer 验证入站 wantlist 是否能识别 memecoin 热点 peer。排除自身 fetch 混杂的控制窗内，347 个唯一 metadata 中 269 个（77.52%）被候选 peer 主动 want，任一 peer 最早 want 相对链上事件 P50 仅 +13 ms；322 个唯一 image 中 240 个（74.53%）被 want，最早 P50 +224 ms。WAA 与 WN6 的唯一 want CID 中约 80% 可精确归入当窗 metadata/image/DAG，适合作为高精度需求过滤器；WPt metadata 覆盖 70.9%，与 WN6 union 达 264/347。
 
-反向 probe 结果要求分开评分：WN6 block 成功率 74.6%、P50 26 ms；WPt 88.9%、P50 175 ms 且 cancel 后 270/271 有块；WMW/WPW 有块率高但 inbound 覆盖窄；WAA 虽是高精度需求信号，reverse block 只有 34.2%，不能当主要 source。结论是 inbound want 可用于 peer scoring 与下一 outbound race 候选选择，暂不支持 unsolicited push。`want-have` 不代表缺块或持有，持有能力必须单独 probe。
+反向 probe 结果要求分开评分：WN6 block 成功率 72.2%、P50 27 ms；WPt 86.4%、P50 170 ms 且 cancel 后 322/322 有块；WMW/WPW 有块率高但 inbound 覆盖窄；WAA 虽是高精度需求信号，reverse block 只有 35.2%，不能当主要 source。结论是 inbound want 可用于 peer scoring 与下一 outbound race 候选选择，暂不支持 unsolicited push。`want-have` 不代表缺块或持有，持有能力必须单独 probe。
