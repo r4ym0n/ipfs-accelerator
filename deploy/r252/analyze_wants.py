@@ -82,7 +82,7 @@ def analyze(events_path, wants_path):
                 st["cancel"] += 1
                 key = (peer, row.get("cid") or "")
                 if key in first_want:
-                    cancel_delays.append(ms(row) - first_want[key])
+                    cancel_delays.append(ms(row) - first_want.pop(key))
             elif row.get("want_type") == "Have":
                 st["have"] += 1
             elif row.get("want_type") == "Block":
