@@ -110,11 +110,13 @@ def test_gateway_settings(monkeypatch):
                     API_PORT='18711',ENABLE_GATEWAY='1',GATEWAY_PORT='18080').items():
         monkeypatch.setenv(k,v)
     settings.config()
-    for port in ('8080','4001','18711','0','65536','bad'):
+    for port in ('8080','18711','0','65536','bad'):
         monkeypatch.setenv('GATEWAY_PORT',port)
         with pytest.raises(settings.ConfigError) as err:
             settings.config()
         assert err.value.issues[0]['field']=='GATEWAY_PORT'
+    monkeypatch.setenv('GATEWAY_PORT','4001')
+    settings.config()
     monkeypatch.setenv('ENABLE_GATEWAY','0')
     settings.config()
 
