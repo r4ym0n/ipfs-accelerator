@@ -745,3 +745,31 @@ VM 复现并修复图片提示受 metadata 等待和代币去重阻塞的问题�
 ## [R243 · IPNI 已验证 Metadata 的图片 CID 快路](rounds/R243.md)
 
 VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，并把解析出的 image CID 立即以低优先级并行预热，不再等待引擎重复下载 metadata。35 秒广告观察 361 个去重哈希，90 个随机探测只有 1 个 token metadata，覆盖率仍是主要限制。两次冷节点完整链路 metadata 约 37–61 ms 可读、图片约 146–172 ms 可读；同一对 CID 的小样本冷节点 A/B 总耗时 P50 130.79 → 108.97 ms，收益集中在一个 metadata 慢样本。140 项 Python 测试和 Go 测试通过，未测真实新币 5 秒无图率。
+
+## [R244 · 图片 CID 到达机制与实时直连对照](rounds/R244.md)
+
+2026-12-22 UTC。VM 重新实测 PumpPortal/PumpDev、Pinata IPNI、预连接 Bitswap、普通 Kubo 与公共网关。IPNI entries 无语义标签，公开 `/head` 链上 46 个重现相对事件的中位时间为晚 8.70 秒，全量页内位置无低成本规律，仍只能低优先补充；R245 已更正该时差不是首次索引/可路由时间。稳定单 Peer 基线中 WN6 有块时 P50 27.65 ms、Pinata 12/12 覆盖但 P50 176.34 ms；直连失败多反映短期未传播，9 个首轮失败样本几分钟后 9/9 可取。双源 5 分钟实测中 PumpDev 对 104 个唯一 metadata 全部先到，PumpPortal 滞后 P50 171.87 ms；早触发加三路竞速使 32/47 个样本在 PumpPortal 到达前解析出 image CID，10/47 在到达前完成整张图片。普通 Kubo 仍常在竞速中最快，结论是早事件源加多路竞速，而不是直连或 IPNI 单路替代。
+
+## [R245 · DHT、Pinata 路由与 IPNI entries 提前量复核](rounds/R245.md)
+
+2026-12-22 UTC。VM 36 个唯一 PumpDev metadata CID 合并样本中，隔离 Kubo DHT `findprovs` 36/36 首次查询有 provider，P50 148.84 ms、P90 318.01 ms，25/36 直接含 Pinata；Pinata delegated routing `indexer.pinata.cloud` 34/36 成功，P50 215.50 ms、P90 263.02 ms，32/36 首次查询即成功。复核发现 R244 跟随的公开 `/head` 链不代表 cid.contact 当前扫描链：反走 500 个 `/head` 链广告后，扫描状态暴露的 15 个广告 0 个在其中，Pinata 存在多条/分片广告链。用扫描状态覆盖 84 个广告 entries 后，20 个 correlated CID 只有 4 个命中；其中 1 个早于事件 27.29 秒发布，3 个晚 4.26–14.11 秒，而对应 Pinata delegated routing 已在 163.49–939.20 ms 返回。未验证到可公开使用的 IPNI gossipsub 订阅；entries 不应作为主触发，下一步应测 metadata 首字节、image CID 解析、图片首块和完整图片四个时间点。
+
+## [R246 · 多链 IPNI entries shadow prefill 实测](rounds/R246.md)
+
+2026-12-22 UTC。VM 10 分钟隔离实验扫描 556 个 Pinata 广告/entries 页，去重 6593 个哈希，5% 随机 probe 336 个；18 个验证为 token metadata，18/18 图片完整解码。PumpDev 363 个事件中 56 个的 metadata 在扫描到的 entries 中先于事件出现，领先 P50 123.76 秒；唯一 metadata 口径 54/253（21.34%）。76 个事件的链上交易均确认 mint 与 CID 一致，PumpDev 相对 blockTime 中位晚 570.82 ms。
+
+随机 shadow 有 1 个完整真实命中：metadata 比 PumpDev 早 155.50 秒验证并写入隔离 Kubo，83,948 字节 JPEG 比 PumpDev 早 153.99 秒、比秒级 blockTime 早 152.97 秒完整读取并解码。按事件分母实际命中 1/363（0.28%），成本 336 probe/命中。oracle 上界显示 54 个 scan-before 唯一 metadata 全部对应有效 token metadata 且当前可完整取图，其中 45 个 image multihash 也在事件前出现在 entries；这不证明事件前一定可下载。结论从“entries 不可用”修正为“entries 有真实提前覆盖，但当前瓶颈是候选筛选成本；只适合作低优先 shadow cache，下一步测分层/页级筛选的边际命中成本”。
+
+## [R247 · 全量 entries shadow 与 copycat 缓存对照](rounds/R247.md)
+
+2026-12-23 UTC。VM 10 分钟隔离实验不再随机筛选 entries：10,468 个唯一 sha256 multihash 全部按发布时间新优先进入 probe 队列，16 次/秒完成 9,089 个，仅 277 个（3.05%）验证为 token metadata，无 429。PumpDev 335 个事件、216 个唯一 metadata；首次使用的事件前完整图片命中 33/216（15.28%），领先 PumpDev 中位 142.94 秒。33/33 链上复核 mint/CID 一致，且完整图片相对秒级 blockTime 也全部提前，领先中位 142.90 秒。成本为 275.42 probe/首次预命中；未转化主要是 probe 排队，不是 metadata 识别。共享图片字节可复用，但正确就绪不早于当前 metadata 验证绑定。
+
+copycat/在途缓存是更大的成功率杠杆：119/335（35.52%）是窗口内重复 metadata，113/119 在事件到达时已 0 ms 命中；首次使用 baseline 图片就绪 P50 811.63 ms，重复事件 P50 0 ms。事件到达瞬间的正确图片就绪从 baseline+copycat 的 113/335（33.73%）提高到加 shadow 的 146/335（43.58%），但本窗口 3 秒成功率均停留在 295/335（88.06%）。关键限制：baseline 与 shadow 共用 Pinata gateway，baseline 绝对延迟受远端缓存预热混杂；真正瓶颈是接近 20 次/秒的 probe 能力和 97% 噪声候选，而不是磁盘空间。下一步测页级聚类/历史 copycat 特征和独立 baseline。
+
+## [R248 · 高并发 entries probe、Bitswap 兜底与独立基线](rounds/R248.md)
+
+2026-12-23 UTC。VM 10 分钟隔离实验把 probe 提升到 24 worker、配置 32 次/秒，并在 gateway 404 时用预连 Pinata Bitswap 即时兜底。12,340 个唯一 entries 全部完成首轮 probe，收尾队列 0；scan 到 probe P50/P90 从 R247 的 4,148/500,210 ms 降到 1,254/55,624 ms。实际扫描窗 HTTP 为 20.53/s、entries 输入 20.49/s，无 429，但不能证明公共 gateway 长期承受 32/s。
+
+scan-before 转化从 R247 的 33/41（80.49%）提高到 33/35（94.29%），启动 120 秒后热态为 30/31（96.77%）；剩余样本是启动 backlog 或仅 2.27 秒短领先，不是持续 probe 吞吐瓶颈。首次使用 metadata 的事件前完整图片命中 33/190（17.37%），33/33 链上复核 mint/CID 一致且早于秒级 blockTime，领先中位 146.16 秒。50 个初始 HTTP 404 中 38 个可由 Bitswap 立即验证，其中 32 个是 token metadata，证明 entries 可见时的 404 常是 gateway 复制滞后。
+
+覆盖率天花板没有消除：热态 scan-before 仍只有 31/142（21.83%），且 15 个 entries 页已早于事件发布却在事件后才扫描到。独立 Bitswap baseline metadata P50 79.90 ms，全部事件 3 秒正确图片率 267/271（98.52%）；shadow 的价值主要是首次事件 0 ms 就绪，copycat 重复事件 80/81 到达即命中。下一步应优化 entries 页发现/扫描延迟，而不是继续盲目提高 probe rate。
