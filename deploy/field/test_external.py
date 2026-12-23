@@ -38,6 +38,19 @@ def test_atomic_admission(tmp_path):
     store.db.close()
 
 
+def test_fieldstore_metadata_cache_entries(tmp_path):
+    store = service.FieldStore(str(tmp_path/'state.sqlite'), metadata_cache_entries=1)
+    store.metadata_cached('a', 'cid-a', 'ipfs://a')
+    store.metadata_cached('b', 'cid-b', 'ipfs://b')
+    assert not store.metadata_image('a')
+    assert store.metadata_image('b') == 'ipfs://b'
+    store.db.close()
+    disabled = service.FieldStore(str(tmp_path/'disabled.sqlite'), metadata_cache_entries=0)
+    disabled.metadata_cached('a', 'cid-a', 'ipfs://a')
+    assert not disabled.metadata_image('a')
+    disabled.db.close()
+
+
 def test_slot_taken_before_enqueue(tmp_path):
     class Busy(queue.Queue):
         def put_nowait(self,c):
