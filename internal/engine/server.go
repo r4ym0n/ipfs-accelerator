@@ -287,7 +287,7 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		}
 		return f, "join_" + f.origin
 	}
-	if f, tier := p.lookupTier(c, time.Now()); f != nil {
+	if f, tier := p.lookupTier(c, time.Now(), origin != "speculative"); f != nil {
 		count(tier)
 		return f, "recent"
 	}

@@ -109,6 +109,52 @@ func TestCopycatCacheSeparatesSpeculative(t *testing.T) {
 	}
 }
 
+func TestCopycatHitRenewsOnlyProvenHotEntries(t *testing.T) {
+	p := testPool()
+	p.copycat.hotTTL = 10 * time.Second
+	now := time.Now()
+	b := dag.NewRawNode([]byte("renewed"))
+	f := &flight{origin: "warm", priority: confirmed, blocks: []blocks.Block{b}}
+	f.bytes.Store(int64(len(b.RawData())))
+	p.remember(b.Cid(), f, now)
+	if hit, state := p.lookupTier(b.Cid(), now.Add(9*time.Second), true); hit != f || state != "recent_hot" {
+		t.Fatal(state)
+	}
+	if hit := p.lookup(b.Cid(), now.Add(15*time.Second)); hit != f {
+		t.Fatal("proven hit did not renew copycat entry")
+	}
+
+	p = testPool()
+	p.copycat.hotTTL = 10 * time.Second
+	p.remember(b.Cid(), f, now)
+	if hit, state := p.lookupTier(b.Cid(), now.Add(9*time.Second), false); hit != f || state != "recent_hot" {
+		t.Fatal(state)
+	}
+	if hit := p.lookup(b.Cid(), now.Add(11*time.Second)); hit != nil {
+		t.Fatal("speculative hit renewed copycat entry")
+	}
+}
+
+func TestCopycatProvenHitPromotesSpeculativeEntry(t *testing.T) {
+	p := testPool()
+	p.copycat = copycatCacheConfig{hotTTL: time.Minute, lowTTL: 10 * time.Second, hotEntries: 2, lowEntries: 2, hotBytes: 1 << 20, lowBytes: 1 << 20}
+	now := time.Now()
+	b := dag.NewRawNode([]byte("promote-on-hit"))
+	f := &flight{origin: "speculative", priority: speculative, blocks: []blocks.Block{b}}
+	f.bytes.Store(int64(len(b.RawData())))
+	p.remember(b.Cid(), f, now)
+	run := func(*flight) { t.Error("cache hit started a new download") }
+	if hit, state := p.launch(b.Cid(), "warm", false, run); hit != f || state != "recent" {
+		t.Fatal(state)
+	}
+	if len(p.recentHot) != 1 || len(p.recentLow) != 0 || p.retainedHot != f.bytes.Load() || p.retainedLow != 0 {
+		t.Fatal(len(p.recentHot), len(p.recentLow), p.retainedHot, p.retainedLow)
+	}
+	if hit := p.lookup(b.Cid(), now.Add(20*time.Second)); hit != f {
+		t.Fatal("promoted speculative entry did not receive hot TTL")
+	}
+}
+
 func TestCopycatCacheMarksConfirmedJoin(t *testing.T) {
 	p := testPool()
 	b := dag.NewRawNode([]byte("confirmed-retry"))
@@ -263,6 +309,25 @@ func TestTrustlessRootThenFile(t *testing.T) {
 				t.Fatal("slot leaked")
 			}
 		})
+	}
+}
+
+func TestVerifiedHTTPHitRenewsGatewayCache(t *testing.T) {
+	b := dag.NewRawNode([]byte("gateway-renewed"))
+	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.copycat.gatewayTTL = 30 * time.Second
+	now := time.Now()
+	g.keepFile(b.Cid(), readResult{gatewayReply: gatewayReply{data: []byte("abcd"), status: 200}, winner: "pinata"}, now)
+	if got := g.cachedFile(b.Cid(), now.Add(29*time.Second)); string(got) != "abcd" {
+		t.Fatal("cached response missing before expiry")
+	}
+	if got := g.cachedFile(b.Cid(), now.Add(35*time.Second)); string(got) != "abcd" {
+		t.Fatal("gateway cache hit did not renew expiry")
 	}
 }
 

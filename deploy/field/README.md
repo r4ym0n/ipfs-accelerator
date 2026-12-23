@@ -347,7 +347,7 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 - 给 ab 容器传入 -e AB_DECODE=1 可附加完整图片首帧解码检查，默认关闭。仅支持 JPEG/PNG/WebP/GIF，最多 1600 万像素。
 
 - GATEWAY_DAG_HTTP 默认 0。与 GATEWAY_FILEBASE_FALLBACK=1 同开允许验证平面 UnixFS 文件。若也开启 GATEWAY_PINATA_RAW 且专属网关可用，Pinata 同样可用该策略。已有根时按原始链接逐块验证文件。没有根时先取 raw 根，再取原文件，后者占用第二次 RPM。两次共用一个并发槽。整文件响应不会以根 CID 保存，后台共享下载可继续写回。嵌套目录与无法按标准编码还原的子块不适用。
-- recent 表示复用之前的成功任务。copycat 热缓存默认 300 秒、512 条、64 MiB；speculative 低优先缓存默认 30 秒、128 条、16 MiB，均可分别配置。缓存按已写回块的字节数计量，单任务最多 4 MiB，先入先出。不缓存失败或未写回任务。命中不刷新 TTL，不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin、fetchd HTTP 或已在进行的竞速。
+- recent 表示复用之前的成功任务。copycat 热缓存默认 300 秒、512 条、64 MiB；speculative 低优先缓存默认 30 秒、128 条、16 MiB，均可分别配置。缓存按已写回块的字节数计量，单任务最多 4 MiB。不缓存失败或未写回任务。热缓存被 confirmed/demand/链上重试命中后续期并移到最近使用位置，speculative 低优先缓存仍固定 TTL；低优先结果被非 speculative 命中会晋升热缓存。命中只复用 immutable 已验证内容，不改变原始 receipt，也不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin、fetchd HTTP 或已在进行的竞速。
 - recent_http 表示复用经过验证的 Pinata 或 Filebase 原图，默认 300 秒、256 个文件、48 MiB。三层引擎/HTTP 内容预算合计默认不超过 128 MiB，不含服务开销。该命中只表示网关可读，不代表 Kubo 已写回或完成 pin。
 
 ### 可选的公告原图预热

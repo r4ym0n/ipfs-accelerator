@@ -10,7 +10,7 @@ import (
 )
 
 // Protected by flights.Mutex. Keep only completed verified writes. A hit
-// reports the original receipt, never a fresh pin or renewed expiry.
+// reports the original receipt, while cache lifetime may be renewed.
 type recentFlight struct {
 	key    cid.Cid
 	task   *flight
@@ -120,16 +120,33 @@ func dropRecentFirst(rows []recentFlight, retained *int64) []recentFlight {
 	return rows[1:]
 }
 
-func lookupRecent(rows []recentFlight, retained *int64, c cid.Cid, now time.Time) ([]recentFlight, *flight) {
+func lookupRecent(rows []recentFlight, retained *int64, c cid.Cid, now time.Time) ([]recentFlight, int) {
 	for len(rows) > 0 && !rows[0].expiry.After(now) {
 		rows = dropRecentFirst(rows, retained)
 	}
 	for i := len(rows) - 1; i >= 0; i-- {
 		if rows[i].key.Equals(c) {
-			return rows, rows[i].task
+			return rows, i
 		}
 	}
-	return rows, nil
+	return rows, -1
+}
+
+func moveRecentBack(rows []recentFlight, index int, expiry time.Time) []recentFlight {
+	hit := rows[index]
+	hit.expiry = expiry
+	copy(rows[index:], rows[index+1:])
+	rows[len(rows)-1] = recentFlight{}
+	rows = rows[:len(rows)-1]
+	return append(rows, hit)
+}
+
+func takeRecent(rows []recentFlight, retained *int64, index int) ([]recentFlight, recentFlight) {
+	hit := rows[index]
+	*retained -= hit.task.bytes.Load()
+	copy(rows[index:], rows[index+1:])
+	rows[len(rows)-1] = recentFlight{}
+	return rows[:len(rows)-1], hit
 }
 
 func (p *flights) cacheConfig() copycatCacheConfig {
@@ -144,24 +161,47 @@ func (p *flights) observeCopycat() {
 	p.obs.copycatTier("speculative", len(p.recentLow), p.retainedLow)
 }
 
-func (p *flights) lookupTier(c cid.Cid, now time.Time) (*flight, string) {
-	rows, hot := lookupRecent(p.recentHot, &p.retainedHot, c, now)
+func (p *flights) lookupTier(c cid.Cid, now time.Time, nonSpeculative bool) (*flight, string) {
+	cfg := p.cacheConfig()
+	rows, hotIndex := lookupRecent(p.recentHot, &p.retainedHot, c, now)
 	p.recentHot = rows
-	rows, low := lookupRecent(p.recentLow, &p.retainedLow, c, now)
+	rows, lowIndex := lookupRecent(p.recentLow, &p.retainedLow, c, now)
 	p.recentLow = rows
+	if hotIndex >= 0 {
+		hit := p.recentHot[hotIndex].task
+		if nonSpeculative {
+			p.recentHot = moveRecentBack(p.recentHot, hotIndex, now.Add(cfg.hotTTL))
+		}
+		p.retained = p.retainedHot + p.retainedLow
+		p.observeCopycat()
+		return hit, "recent_hot"
+	}
+	if lowIndex >= 0 {
+		hit := p.recentLow[lowIndex].task
+		if nonSpeculative {
+			size := hit.bytes.Load()
+			if size <= cfg.hotBytes {
+				var row recentFlight
+				p.recentLow, row = takeRecent(p.recentLow, &p.retainedLow, lowIndex)
+				for len(p.recentHot) >= cfg.hotEntries || p.retainedHot+size > cfg.hotBytes {
+					p.recentHot = dropRecentFirst(p.recentHot, &p.retainedHot)
+				}
+				row.expiry = now.Add(cfg.hotTTL)
+				p.recentHot = append(p.recentHot, row)
+				p.retainedHot += size
+			}
+		}
+		p.retained = p.retainedHot + p.retainedLow
+		p.observeCopycat()
+		return hit, "recent_low"
+	}
 	p.retained = p.retainedHot + p.retainedLow
 	p.observeCopycat()
-	if hot != nil {
-		return hot, "recent_hot"
-	}
-	if low != nil {
-		return low, "recent_low"
-	}
 	return nil, ""
 }
 
 func (p *flights) lookup(c cid.Cid, now time.Time) *flight {
-	f, _ := p.lookupTier(c, now)
+	f, _ := p.lookupTier(c, now, false)
 	return f
 }
 
@@ -244,11 +284,17 @@ func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
 	for len(g.verified) > 0 && !g.verified[0].expiry.After(now) {
 		g.dropFile()
 	}
-	g.observeCopycat()
-	for _, file := range g.verified {
+	for i := len(g.verified) - 1; i >= 0; i-- {
+		file := g.verified[i]
 		if file.key.Equals(c) && len(file.body) <= g.limit {
+			file.expiry = now.Add(g.cacheConfig().gatewayTTL)
+			copy(g.verified[i:], g.verified[i+1:])
+			g.verified[len(g.verified)-1] = verifiedFile{}
+			g.verified = append(g.verified[:len(g.verified)-1], file)
+			g.observeCopycat()
 			return file.body
 		}
 	}
+	g.observeCopycat()
 	return nil
 }
