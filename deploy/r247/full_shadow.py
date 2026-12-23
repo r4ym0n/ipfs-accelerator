@@ -31,12 +31,13 @@ def content_key(cid):
 
 class RateLimiter:
     def __init__(self,rate):
-        self.rate=float(rate);self.tokens=float(rate);self.updated=time.monotonic();self.lock=threading.Lock()
+        self.rate=float(rate);self.capacity=max(1.0,self.rate);self.tokens=self.capacity
+        self.updated=time.monotonic();self.lock=threading.Lock()
     def acquire(self):
         while True:
             with self.lock:
                 now=time.monotonic()
-                self.tokens=min(self.rate,self.tokens+(now-self.updated)*self.rate)
+                self.tokens=min(self.capacity,self.tokens+(now-self.updated)*self.rate)
                 self.updated=now
                 if self.tokens>=1:
                     self.tokens-=1

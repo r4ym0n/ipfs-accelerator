@@ -13,6 +13,12 @@ class TestFull(unittest.TestCase):
         self.assertTrue(f.content_key(raw).startswith('85:'))
         self.assertTrue(f.content_key(pb).startswith('112:'))
 
+    def test_fractional_rate_limiter_grants_tokens(self):
+        limiter=f.RateLimiter(.5)
+        limiter.acquire()
+        limiter.updated-=4
+        limiter.acquire()
+
     def test_consider_enqueues_every_eligible_hash_once(self):
         state=f.State();q=queue.Queue(maxsize=4);mh=self.mh(b'x')
         info={'mh':mh,'t':1,'ad':'a','entries':'e','page':0,'last_modified':''}
