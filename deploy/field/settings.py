@@ -113,7 +113,7 @@ def config():
             ('ENGINE_COPYCAT_MAX_MB', 1, 1024, 64),
             ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
-            ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 5000, 1500),
+            ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
             ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
         try:

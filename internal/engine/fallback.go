@@ -33,7 +33,7 @@ func newFallback() *rawFallback {
 }
 
 func fallbackDelayFromEnv() (time.Duration, error) {
-	n, err := envBoundedInt("GATEWAY_FILEBASE_FALLBACK_MS", 1500, 0, 5000)
+	n, err := envBoundedInt("GATEWAY_FILEBASE_FALLBACK_MS", 1500, 0, 4000)
 	return time.Duration(n) * time.Millisecond, err
 }
 

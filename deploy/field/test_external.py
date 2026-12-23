@@ -110,7 +110,7 @@ def test_gateway_settings(monkeypatch):
                     API_PORT='18711',ENABLE_GATEWAY='1',GATEWAY_PORT='18080').items():
         monkeypatch.setenv(k,v)
     settings.config()
-    for port in ('8080','5001','18711','0','65536','bad'):
+    for port in ('8080','4001','18711','0','65536','bad'):
         monkeypatch.setenv('GATEWAY_PORT',port)
         with pytest.raises(settings.ConfigError) as err:
             settings.config()
@@ -162,7 +162,7 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '800')
     settings.config()
     assert settings.effective_features()['gateway']['filebase_delay_ms'] == 800
-    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '5001')
+    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '4001')
     with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
         settings.config()
 

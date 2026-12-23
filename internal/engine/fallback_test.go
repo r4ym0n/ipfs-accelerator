@@ -169,7 +169,7 @@ func TestFallbackDelayFromEnv(t *testing.T) {
 		{"", 1500 * time.Millisecond, false},
 		{"500", 500 * time.Millisecond, false},
 		{"0", 0, false},
-		{"5001", 0, true},
+		{"4001", 0, true},
 	} {
 		t.Run("value_"+x.value, func(t *testing.T) {
 			if x.value != "" {
