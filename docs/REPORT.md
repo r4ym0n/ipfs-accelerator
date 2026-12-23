@@ -765,3 +765,11 @@ VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，�
 2026-12-23 UTC。VM 10 分钟隔离实验不再随机筛选 entries：10,468 个唯一 sha256 multihash 全部按发布时间新优先进入 probe 队列，16 次/秒完成 9,089 个，仅 277 个（3.05%）验证为 token metadata，无 429。PumpDev 335 个事件、216 个唯一 metadata；首次使用的事件前完整图片命中 33/216（15.28%），领先 PumpDev 中位 142.94 秒。33/33 链上复核 mint/CID 一致，且完整图片相对秒级 blockTime 也全部提前，领先中位 142.90 秒。成本为 275.42 probe/首次预命中；未转化主要是 probe 排队，不是 metadata 识别。共享图片字节可复用，但正确就绪不早于当前 metadata 验证绑定。
 
 copycat/在途缓存是更大的成功率杠杆：119/335（35.52%）是窗口内重复 metadata，113/119 在事件到达时已 0 ms 命中；首次使用 baseline 图片就绪 P50 811.63 ms，重复事件 P50 0 ms。事件到达瞬间的正确图片就绪从 baseline+copycat 的 113/335（33.73%）提高到加 shadow 的 146/335（43.58%），但本窗口 3 秒成功率均停留在 295/335（88.06%）。关键限制：baseline 与 shadow 共用 Pinata gateway，baseline 绝对延迟受远端缓存预热混杂；真正瓶颈是接近 20 次/秒的 probe 能力和 97% 噪声候选，而不是磁盘空间。下一步测页级聚类/历史 copycat 特征和独立 baseline。
+
+## [R248 · 高并发 entries probe、Bitswap 兜底与独立基线](rounds/R248.md)
+
+2026-12-23 UTC。VM 10 分钟隔离实验把 probe 提升到 24 worker、配置 32 次/秒，并在 gateway 404 时用预连 Pinata Bitswap 即时兜底。12,340 个唯一 entries 全部完成首轮 probe，收尾队列 0；scan 到 probe P50/P90 从 R247 的 4,148/500,210 ms 降到 1,254/55,624 ms。实际扫描窗 HTTP 为 20.53/s、entries 输入 20.49/s，无 429，但不能证明公共 gateway 长期承受 32/s。
+
+scan-before 转化从 R247 的 33/41（80.49%）提高到 33/35（94.29%），启动 120 秒后热态为 30/31（96.77%）；剩余样本是启动 backlog 或仅 2.27 秒短领先，不是持续 probe 吞吐瓶颈。首次使用 metadata 的事件前完整图片命中 33/190（17.37%），33/33 链上复核 mint/CID 一致且早于秒级 blockTime，领先中位 146.16 秒。50 个初始 HTTP 404 中 38 个可由 Bitswap 立即验证，其中 32 个是 token metadata，证明 entries 可见时的 404 常是 gateway 复制滞后。
+
+覆盖率天花板没有消除：热态 scan-before 仍只有 31/142（21.83%），且 15 个 entries 页已早于事件发布却在事件后才扫描到。独立 Bitswap baseline metadata P50 79.90 ms，全部事件 3 秒正确图片率 267/271（98.52%）；shadow 的价值主要是首次事件 0 ms 就绪，copycat 重复事件 80/81 到达即命中。下一步应优化 entries 页发现/扫描延迟，而不是继续盲目提高 probe rate。
