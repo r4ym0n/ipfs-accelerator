@@ -126,7 +126,7 @@ type gatewayReply struct {
 }
 
 func gatewayDeadlineFromEnv() (time.Duration, error) {
-	n, err := envBoundedInt("GATEWAY_READ_DEADLINE_MS", 5000, 500, 30000)
+	n, err := envBoundedInt("GATEWAY_READ_DEADLINE_MS", 5000, 500, 10000)
 	return time.Duration(n) * time.Millisecond, err
 }
 

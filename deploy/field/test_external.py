@@ -190,6 +190,9 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '499')
     with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
         settings.config()
+    monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '10001')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
+        settings.config()
     monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5_000')
     with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
         settings.config()

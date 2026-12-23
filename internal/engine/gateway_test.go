@@ -148,7 +148,7 @@ func TestGatewayJoin(t *testing.T) {
 	}
 }
 func TestGatewayDeadlineConfig(t *testing.T) {
-	for _, value := range []string{"499", "30001", "bad", "1_000"} {
+	for _, value := range []string{"499", "10001", "bad", "1_000"} {
 		t.Setenv("GATEWAY_READ_DEADLINE_MS", value)
 		if _, err := newGateway("http://127.0.0.1:8080", nil); err == nil {
 			t.Fatalf("accepted deadline %q", value)
