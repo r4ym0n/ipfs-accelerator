@@ -15,6 +15,7 @@ def load_module(name, filename):
 obs = load_module("r249_obs", "observe_active_perception.py")
 scanner_compare = load_module("r249_scanner_compare", "compare_scanner_events.py")
 calldata = load_module("r249_calldata", "check_bsc_calldata.py")
+analyzer = load_module("r249_analyzer", "analyze_active_perception.py")
 
 CID = "bafkreibi4qdb4btsyyw3avl37pwycodexcr4tegsap5atvcy6weo3ydjrq"
 
@@ -101,3 +102,10 @@ def test_calldata_fallback_success_clears_error(monkeypatch):
     row = calldata.inspect(("0xabc", job))
     assert "error" not in row
     assert row["rpc"] == calldata.RPCS[1]
+
+
+def test_pending_denominator_is_empty_without_subscription():
+    confirmed = {"0xabc": [{"t": 50, "source": "bsc-wss-publicnode"}]}
+    assert analyzer.confirmed_after_pending_start(confirmed, 0) == set()
+    assert analyzer.confirmed_after_pending_start(confirmed, 100) == set()
+    assert analyzer.confirmed_after_pending_start(confirmed, 50) == {"0xabc"}

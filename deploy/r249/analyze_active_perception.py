@@ -39,6 +39,17 @@ def dist(values, scale=1.0):
     }
 
 
+def confirmed_after_pending_start(confirmed_by_tx, pending_start):
+    if not pending_start:
+        return set()
+    out = set()
+    for tx, evs in confirmed_by_tx.items():
+        chain_ws = [e["t"] for e in evs if e.get("source") in ("bsc-wss-publicnode", "bsc-wss-drpc")]
+        if chain_ws and min(chain_ws) >= pending_start:
+            out.add(tx)
+    return out
+
+
 def relation(event_t, entry):
     if not entry:
         return {"state": "not_observed"}
@@ -216,11 +227,7 @@ def main(path, out_json, out_csv):
     seen_but_not_exact = 0
     pending_unconfirmed = 0
     pending_method_counts = Counter()
-    confirmed_after_start = set()
-    for tx, evs in confirmed_by_tx.items():
-        chain_ws = [e["t"] for e in evs if e.get("source") in ("bsc-wss-publicnode", "bsc-wss-drpc")]
-        if chain_ws and (not pending_start or min(chain_ws) >= pending_start):
-            confirmed_after_start.add(tx)
+    confirmed_after_start = confirmed_after_pending_start(confirmed_by_tx, pending_start)
     for tx, prow in pending_by_tx.items():
         pending_method_counts[prow.get("method") or "unknown"] += 1
         evs = confirmed_by_tx.get(tx, [])
