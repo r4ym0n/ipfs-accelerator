@@ -520,7 +520,7 @@ async def watch_bsc_logs(source, url, end, meta_fetcher):
                              symbol=cand.symbol or "")
 
 
-async def watch_bsc_pending(source, url, end, meta_fetcher):
+async def watch_bsc_pending(source, url, end):
     async with websockets.connect(url, open_timeout=10, max_size=4 << 20) as ws:
         await ws.send(json.dumps({
             "jsonrpc": "2.0", "id": 1, "method": "eth_subscribe",
@@ -562,7 +562,6 @@ async def watch_bsc_pending(source, url, end, meta_fetcher):
                        "to": tx.get("to"), "direct_to_portal": direct_to_portal,
                        "method": input_hex[:10], "input_bytes": max(0, len(input_hex) // 2 - 1)}
                 emit(row)
-                meta_fetcher.submit("bsc", "pending:" + txhash, cids[0])
             now = time.time()
             if now - last_report >= 30:
                 emit({"kind": "pending_progress", "t": now, "source": source,
@@ -617,7 +616,7 @@ async def run(seconds, outpath):
         task("bsc-wss-drpc", lambda e: watch_bsc_logs(
             "bsc-wss-drpc", "wss://bsc.drpc.org", e, meta_fetcher)),
         task("bsc-pending-publicnode", lambda e: watch_bsc_pending(
-            "bsc-pending-publicnode", "wss://bsc-rpc.publicnode.com", e, meta_fetcher)),
+            "bsc-pending-publicnode", "wss://bsc-rpc.publicnode.com", e)),
         task("shrine-bnb", lambda e: watch_shrine(e, meta_fetcher)),
     ]
     try:
