@@ -260,6 +260,9 @@ def test_render_fetchd_prometheus():
             "feed_connections_bsc_bsc-flap-ws": 2,
             "preheat_solana_pumpdev_ok": 4,
             "preheat_solana_pumpdev_failed": 1,
+            "pin_background": 3,
+            "pin_background_refresh": 2,
+            "pin_background_failed": 1,
         },
         "images": {"ok": 2},
         "candidates": 6,
@@ -273,6 +276,9 @@ def test_render_fetchd_prometheus():
     assert 'ipfs_fetchd_preheat_total{chain="solana",source="pumpdev",ok="false"} 1' in text
     assert 'ipfs_fetchd_images{status="ok"} 2' in text
     assert 'ipfs_fetchd_metadata_cache_entries 8' in text
+    assert 'ipfs_fetchd_pin_background_total 3' in text
+    assert 'ipfs_fetchd_pin_background_refresh_total 2' in text
+    assert 'ipfs_fetchd_pin_background_failed_total 1' in text
 
 
 def test_retry_delay_fast_then_slow():
@@ -463,6 +469,59 @@ def test_direct_receipt_allows_65_blocks(monkeypatch):
 def test_direct_without_gateway():
     r=fetchd.race_verified([],timeout=1,direct=lambda:fetchd.FetchResult(200,b"",1,via="direct"))
     assert r.via=="direct"
+
+
+def test_verified_import_returns_before_pin(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: (object(), {}))
+    monkeypatch.setattr(proc, "trustless_candidates", lambda *args: [])
+    monkeypatch.setattr(proc, "wait_pin", lambda *args: (_ for _ in ()).throw(AssertionError("wait_pin called")))
+    monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
+    result = fetchd.FetchResult(200, b"image", 12, via="raw", winner="fallback-0")
+    monkeypatch.setattr(fetchd, "race_verified", lambda *args, **kwargs: result)
+    warm = proc.warm_cid(CID, timeout=1)
+    assert warm.ok and warm.pin_pending
+    assert warm.pin_ms == 0
+
+
+def test_background_pin_refreshes_without_blocking(tmp_path, monkeypatch):
+    import time
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    proc = fetchd.Processor(make_args(""), store)
+
+    class PendingThread:
+        def __init__(self, done=False):
+            self.done = done
+
+        def is_alive(self):
+            return not self.done
+
+        def join(self, timeout=None):
+            return None
+
+    pending = (PendingThread(), {"t0": time.time()})
+    calls = []
+
+    def start(cid, force=False):
+        calls.append((cid, force))
+        return PendingThread(done=True), {"ok": True}
+
+    monkeypatch.setattr(proc, "start_pin", start)
+    started = time.monotonic()
+    assert proc.background_pin(pending, CID)
+    assert time.monotonic() - started < 0.5
+    for _ in range(100):
+        if calls:
+            break
+        time.sleep(0.005)
+    assert calls == [(CID, True)]
+    counters = store.snapshot()["counters"]
+    assert counters["pin_background"] == 1
+    assert counters["pin_background_refresh"] == 1
+    assert "pin_background_failed" not in counters
 
 
 def test_pin_scoped_by_node(monkeypatch):

@@ -10,7 +10,7 @@ IPFS 两跳：metadata CID → JSON.image → image CID。每一跳：
   1. 后台立即 pin/add（本地 bitswap 通道）；
   2. 并发向上游 gateway 取可校验的字节：raw CID 直接按 hash 校验后 block/put，
      dag-pb 取 CAR（逐块校验后 dag/import）或取原文件按 CID 参数重算 hash 后 add；
-  3. 字节落进 kubo 后 pin 立即完成，不再等 bitswap。
+  3. 字节落进 kubo 后即可读取，pin 在后台收尾；只有竞速都失败时才短等 bitswap。
 普通 HTTPS 图片：下载校验后 ipfs add，生成我们自己的 CID。
 
 输出：
@@ -48,6 +48,7 @@ BSC_RPC = "https://bsc-rpc.publicnode.com"
 FLAP_PORTAL = "0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0"
 FLAP_TOPIC0 = "0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f699603"
 FLAP_GATEWAY = "https://flap.mypinata.cloud"
+PUMP_GATEWAY = "https://pump.mypinata.cloud"
 CHORD = "https://api.getchord.xyz"
 SHRINE_BNB_WS = "wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP"
 DEFAULT_FALLBACK_GATEWAYS = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -91,7 +92,7 @@ class FetchResult:
 
 @dataclass
 class Warm:
-    """单个 CID 预热结果。fetch_ms：拿到可校验字节；pin_ms：随后 pin 完成。"""
+    """单个 CID 预热结果。fetch_ms：拿到可校验字节；pin 在后台收尾。"""
     ok: bool
     via: str = ""
     winner: str = ""
@@ -101,6 +102,7 @@ class Warm:
     fetch_ms: int = 0
     pin_ms: int = 0
     total_ms: int = 0
+    pin_pending: bool = False
 
 
 def now_ms():
@@ -556,11 +558,12 @@ PIN_LOCK = threading.Lock()
 PINS = {}
 
 
-def start_pin(api_base, cid):
-    """后台 pin/add；同一 CID 在途或已成功时复用，重试不会重复发起。返回 (thread, box)。"""
+def start_pin(api_base, cid, force=False):
+    """后台 pin/add；同一 CID 在途或已成功时复用，重试不会重复发起。返回 (thread, box)。
+    force 只在内容已确认写入后使用：原 pin 可能仍在等 bitswap，新 pin 能直接看到本地块。"""
     with PIN_LOCK:
         cur = PINS.get((api_base, cid))
-        if cur and (cur[0].is_alive() or cur[1].get("ok")):
+        if cur and not force and (cur[0].is_alive() or cur[1].get("ok")):
             return cur
         box = {"t0": time.time()}
 
@@ -907,12 +910,12 @@ class Processor:
         self.store = store
         self.t = {}
 
-    def start_pin(self, cid):
+    def start_pin(self, cid, force=False):
         """后台立即触发 kubo pin/add：本地节点马上开始 bitswap 拉取（缓存抢先），
         与 HTTP race 并行。同一 CID 的在途 pin 跨 worker、跨重试复用。"""
         if not self.args.ipfs_api or not cid:
             return None
-        return start_pin(self.args.ipfs_api, cid)
+        return start_pin(self.args.ipfs_api, cid, force=force)
 
     def wait_pin(self, pin, cid, timeout):
         """等 pin 通道完成。返回 (ok, error)。
@@ -932,6 +935,31 @@ class Processor:
         if t.is_alive():
             return False, "pin_timeout"
         return False, "pin:" + str(box.get("error", "unknown"))[:100]
+
+    def background_pin(self, pin, cid):
+        """内容已验证写入后，不把 worker 阻塞在 pin 收尾上。
+        后台先给原 pin 一个短窗口；仍未完成就补一个能看到本地块的新 pin。"""
+        if pin is None:
+            return False
+        t, box = pin
+        if box.get("ok"):
+            return False
+        self.store.incr("pin_background")
+
+        def supervise():
+            t.join(0.1)
+            if box.get("ok"):
+                return
+            self.store.incr("pin_background_refresh")
+            refreshed = self.start_pin(cid, force=True)
+            if refreshed:
+                rt, rbox = refreshed
+                rt.join(2)
+                if not rbox.get("ok"):
+                    self.store.incr("pin_background_failed")
+
+        threading.Thread(target=supervise, daemon=True, name="pin-watch-" + cid[:12]).start()
+        return True
 
     def local_image(self, cid, ref=""):
         """从本地 gateway 读回已 pin 内容做图片校验。"""
@@ -1011,13 +1039,13 @@ class Processor:
         return out
 
     def warm_cid(self, cid, upstream_gateway="", timeout=25, max_bytes=MAX_IMAGE_BYTES):
-        """把一个无 path 的 CID 预热进本地 kubo 并 pin。
-        pin 通道（bitswap）与可校验 HTTP race 同时开始；race 胜出后字节已写入 kubo，pin 随即完成。"""
+        """把一个无 path 的 CID 预热进本地 kubo，并让 pin 在后台收尾。
+        pin 通道（bitswap）与可校验 HTTP race 同时开始；race 胜出后字节已写入 kubo，可直接读取。"""
         t0 = time.time()
         if ipfs_present(self.args.ipfs_api, cid):
-            ok, err = self.wait_pin(self.start_pin(cid), cid, self.args.pin_wait)
+            pending = self.background_pin(self.start_pin(cid), cid)
             ms = int((time.time() - t0) * 1000)
-            return Warm(ok, via="local", error=err, pin_ms=ms, total_ms=ms)
+            return Warm(True, via="local", pin_ms=0, total_ms=ms, pin_pending=pending)
         pin = self.start_pin(cid)
         parsed = decode_cid(cid)
         accelerator = getattr(self.args, "accelerator_socket", "")
@@ -1037,11 +1065,11 @@ class Processor:
         fetch_ms = int((time.time() - t0) * 1000)
         if r.via:
             self.store.incr("ipfs_import_" + r.via)
-            ok, err = self.wait_pin(pin, cid, min(2.0, self.args.pin_wait))
+            pending = self.background_pin(pin, cid)
             total = int((time.time() - t0) * 1000)
             body = r.body if r.via in ("raw", "readd") else b""
-            return Warm(ok, via=r.via, winner=r.winner, error=err, body=body, content_type=r.content_type,
-                        fetch_ms=fetch_ms, pin_ms=total - fetch_ms, total_ms=total)
+            return Warm(True, via=r.via, winner=r.winner, body=body, content_type=r.content_type,
+                        fetch_ms=fetch_ms, pin_ms=0, total_ms=total, pin_pending=pending)
         # 上游没有可校验字节（常见：刚发射，内容还没传播）：只给 bitswap 通道一个短窗口，
         # pin 在后台继续跑，worker 的短重试会复用它。
         ok, err = self.wait_pin(pin, cid, self.args.pin_rescue_wait)
@@ -1067,7 +1095,7 @@ class Processor:
         if cid and not path:
             self.t["meta_cid"] = cid
             w = self.warm_cid(cid, cand.upstream_gateway, timeout=self.args.meta_timeout, max_bytes=MAX_META_BYTES)
-            self.t.update(meta_ms=w.total_ms, meta_via=w.via, meta_winner=w.winner)
+            self.t.update(meta_ms=w.total_ms, meta_via=w.via, meta_winner=w.winner, meta_pin_pending=w.pin_pending)
             self.t["meta_status"] = "ok" if w.ok else "failed"
             self.store.incr("meta_pin_ok" if w.ok else "meta_pin_failed")
             if not w.ok:
@@ -1168,7 +1196,7 @@ class Processor:
 
     def process_cid_image(self, cand, key, cid, ref):
         w = self.warm_cid(cid, cand.upstream_gateway, timeout=self.args.race_timeout)
-        self.t.update(image_ms=w.fetch_ms, pin_ms=w.pin_ms, image_via=w.via, image_winner=w.winner)
+        self.t.update(image_ms=w.fetch_ms, pin_ms=w.pin_ms, pin_pending=w.pin_pending, image_via=w.via, image_winner=w.winner)
         if not w.ok:
             self.t["retryable"] = True
             self.finish(cand, key, "failed", cid=cid, error=w.error[:180], source_url=ref)
@@ -1626,7 +1654,8 @@ class PumpPortalWSSource(threading.Thread):
                         self.early.offer(uri)
                 cand = Candidate("pumpportal-ws", "solana", mint, mint,
                                  event.get("symbol") or "", image_ref=image,
-                                 metadata_ref=uri, event_ts=int(time.time()),
+                                 metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
+                                 event_ts=int(time.time()),
                                  event_key=str(event.get("signature") or mint))
                 emit_candidate(self.q, self.store, "pumpportal-ws", cand)
 
@@ -1750,6 +1779,9 @@ def render_fetchd_prometheus(snapshot):
         "candidates_seen": ("candidates_seen_total", "Candidates admitted for processing."),
         "direct_written": ("direct_written_total", "Successful direct accelerator writes."),
         "direct_miss": ("direct_miss_total", "Failed direct accelerator writes."),
+        "pin_background": ("pin_background_total", "Verified imports whose pin continued in the background."),
+        "pin_background_refresh": ("pin_background_refresh_total", "Pins refreshed after the original pin stayed pending."),
+        "pin_background_failed": ("pin_background_failed_total", "Background pin refreshes not known to complete."),
         "metadata_parse_cache_hit": ("metadata_parse_cache_hit_total", "Exact metadata parse cache hits."),
         "metadata_parse_cache_store": ("metadata_parse_cache_store_total", "Exact metadata parse cache stores."),
         "images_dedup_hit": ("images_dedup_hit_total", "Image deduplication hits."),

@@ -25,6 +25,7 @@ type fixtureHost struct {
 	mu     sync.Mutex
 	counts []int
 	nodes  map[cid.Cid]blocks.Block
+	delay  map[cid.Cid]time.Duration
 	s      *source
 }
 type fixtureStream struct {
@@ -51,13 +52,16 @@ func (s *fixtureStream) CloseWrite() error {
 	defer h.mu.Unlock()
 	h.counts = append(h.counts, len(m.Wantlist()))
 	for _, x := range m.Wantlist() {
+		if d := h.delay[x.Cid]; d > 0 {
+			time.Sleep(d)
+		}
 		h.s.deliver(x.Cid, h.nodes[x.Cid])
 	}
 	return nil
 }
 func fixtureDAG(t *testing.T, parts ...[]byte) (*dag.ProtoNode, *fixtureHost) {
 	t.Helper()
-	h := &fixtureHost{s: &source{addr: peer.AddrInfo{ID: "one"}, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}, nodes: map[cid.Cid]blocks.Block{}}
+	h := &fixtureHost{s: &source{addr: peer.AddrInfo{ID: "one"}, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}, nodes: map[cid.Cid]blocks.Block{}, delay: map[cid.Cid]time.Duration{}}
 	fs := unixfs.NewFSNode(unixfs.TFile)
 	for _, b := range parts {
 		fs.AddBlockSize(uint64(len(b)))
@@ -122,6 +126,32 @@ func TestBatchWire19(t *testing.T) {
 		t.Fatal("bad limit")
 	}
 }
+func TestAdaptiveBatchRootLatency(t *testing.T) {
+	for _, slow := range []bool{false, true} {
+		root, h := fixtureDAG(t, []byte("a"), []byte("b"), []byte("c"))
+		if slow {
+			h.delay[root.Cid()] = 150 * time.Millisecond
+		}
+		n := &Network{h: h, sources: map[peer.ID]*source{"one": h.s}}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		t.Setenv("ENABLE_DAG_BATCH", "auto")
+		if _, _, err := n.fetch(ctx, root.Cid(), maxBytes, false, func(blocks.Block) error { return nil }); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		cancel()
+		h.mu.Lock()
+		counts := append([]int(nil), h.counts...)
+		h.mu.Unlock()
+		if slow && (len(counts) != 2 || counts[0] != 1 || counts[1] != 3) {
+			t.Fatal("slow root should use one batch", counts)
+		}
+		if !slow && (len(counts) != 4 || counts[0] != 1 || counts[1] != 1 || counts[2] != 1 || counts[3] != 1) {
+			t.Fatal("fast root should keep per-block race", counts)
+		}
+	}
+}
+
 func TestBatchSelective(t *testing.T) {
 	a, b, c := dag.NewRawNode([]byte("a")), dag.NewRawNode([]byte("b")), dag.NewRawNode([]byte("c"))
 	n := &Network{sources: map[peer.ID]*source{"a": {addr: peer.AddrInfo{ID: "a"}}, "b": {addr: peer.AddrInfo{ID: "b"}}}}

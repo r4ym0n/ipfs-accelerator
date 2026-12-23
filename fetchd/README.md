@@ -40,11 +40,11 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
    | dag-pb（`Qm…` / `bafybei…`），上游专用 gateway | 原文件 | 按 CIDv0 / CIDv1+raw-leaves 参数 `add --only-hash` 重算，必须等于原 CID | `add` |
    | dag-pb，fallback gateway | `?format=car&dag-scope=all` | CAR 每个块 hash 校验，且包含目标 CID | `dag/import` |
 
-3. 字节进了本地 blockstore，第 1 步的 pin 随即完成；不再等 bitswap 找 provider。
+3. 字节进了本地 blockstore 后即可读取；worker 不再等待 pin 收尾。后台先给原 pin 100 ms，仍未完成则补一个能直接看到本地块的新 pin。
 4. 上游都没有可校验字节时（多见于刚发射，内容还没传播），只给 bitswap `PIN_RESCUE_WAIT` 秒，然后按 `RETRY_FAST`（默认 0.5/1/2/4/8 秒）短重试，再回到 `RETRY_MAX × RETRY_DELAY`。
-5. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片 pin 完成）。
+5. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片已验证可读；pin 可能仍后台收尾）。
 
-上游内容不需要信任：所有写入 Kubo 的字节都按 CID 校验过。带 path 的引用（`CID/xx.png`）和非 IPFS URL 保持旧逻辑。
+上游内容不需要信任：所有写入 Kubo 的字节都按 CID 校验过。pump.fun/Flap 事件分别使用 `pump.mypinata.cloud`/`flap.mypinata.cloud` 作为额外资速上游；它们只提供候选字节，不因发射台域名而跳过校验。带 path 的引用（`CID/xx.png`）和非 IPFS URL 保持旧逻辑。
 
 ## 外部 Kubo 与持久化调优
 
@@ -216,7 +216,7 @@ curl http://127.0.0.1:8711/health
 
 - `latency`：`meta_ms` / `image_ms` / `pin_ms` / `ready_ms` 按链的 p50/p90/p99，`ready_ms.source.*` 按来源，`event_lag_ms.source.*` 是链上时间戳到收到信号的延迟；
 - `source_race`：每个来源首到 token 的次数、作为重复到达的次数和平均落后毫秒；
-- counters 里的 `ipfs_import_raw/car/readd/bitswap` 是每种写入方式的次数，`meta_pin_ok/failed` 是 metadata pin 结果。
+- counters 里的 `ipfs_import_raw/car/readd/bitswap` 是每种写入方式的次数，`pin_background/refresh/failed` 是后台 pin 收尾计数，`meta_pin_ok/failed` 是 metadata 获取结果。
 
 ### 最近图片
 
