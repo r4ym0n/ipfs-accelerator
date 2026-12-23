@@ -759,3 +759,9 @@ VM 将 entries 探测中已验证的单块 metadata 直接写入本机 Kubo，�
 2026-12-22 UTC。VM 10 分钟隔离实验扫描 556 个 Pinata 广告/entries 页，去重 6593 个哈希，5% 随机 probe 336 个；18 个验证为 token metadata，18/18 图片完整解码。PumpDev 363 个事件中 56 个的 metadata 在扫描到的 entries 中先于事件出现，领先 P50 123.76 秒；唯一 metadata 口径 54/253（21.34%）。76 个事件的链上交易均确认 mint 与 CID 一致，PumpDev 相对 blockTime 中位晚 570.82 ms。
 
 随机 shadow 有 1 个完整真实命中：metadata 比 PumpDev 早 155.50 秒验证并写入隔离 Kubo，83,948 字节 JPEG 比 PumpDev 早 153.99 秒、比秒级 blockTime 早 152.97 秒完整读取并解码。按事件分母实际命中 1/363（0.28%），成本 336 probe/命中。oracle 上界显示 54 个 scan-before 唯一 metadata 全部对应有效 token metadata 且当前可完整取图，其中 45 个 image multihash 也在事件前出现在 entries；这不证明事件前一定可下载。结论从“entries 不可用”修正为“entries 有真实提前覆盖，但当前瓶颈是候选筛选成本；只适合作低优先 shadow cache，下一步测分层/页级筛选的边际命中成本”。
+
+## [R247 · 全量 entries shadow 与 copycat 缓存对照](rounds/R247.md)
+
+2026-12-23 UTC。VM 10 分钟隔离实验不再随机筛选 entries：10,468 个唯一 sha256 multihash 全部按发布时间新优先进入 probe 队列，16 次/秒完成 9,089 个，仅 277 个（3.05%）验证为 token metadata，无 429。PumpDev 335 个事件、216 个唯一 metadata；首次使用的事件前完整图片命中 34/216（15.74%），领先 PumpDev 中位 140.45 秒。34/34 链上复核 mint/CID 一致，且完整图片相对秒级 blockTime 也全部提前，领先中位 140.36 秒。成本为 267.32 probe/首次预命中；未转化主要是 probe 排队，不是 metadata 识别。
+
+copycat/LRU 是更大的成功率杠杆：119/335（35.52%）是窗口内重复 metadata，113/119 在事件到达时已 0 ms 命中；首次使用 baseline 图片就绪 P50 765.36 ms，重复事件 P50 0 ms。事件到达瞬间的正确图片就绪从 baseline+copycat 的 116/335（34.63%）提高到加 shadow 的 150/335（44.78%），但本窗口 3 秒成功率均停留在 295/335（88.06%）。关键限制：baseline 与 shadow 共用 Pinata gateway，baseline 绝对延迟受远端缓存预热混杂；真正瓶颈是接近 20 次/秒的 probe 能力和 97% 噪声候选，而不是磁盘空间。下一步测页级聚类/历史 copycat 特征和独立 baseline。

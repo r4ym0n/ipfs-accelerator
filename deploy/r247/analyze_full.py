@@ -1,5 +1,15 @@
 """Summarize R247 full-candidate shadow/copycat measurements."""
-import collections,email.utils,json,statistics,sys
+import collections,email.utils,json,os,statistics,sys
+
+ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'../..'))
+sys.path.insert(0,os.path.join(ROOT,'fetchd/src'))
+import fetchd
+
+def content_key(cid):
+    parsed=fetchd.decode_cid(cid or '')
+    if not parsed:return ''
+    mh=(bytes([parsed[1],len(parsed[2])])+parsed[2]).hex()
+    return str(parsed[0])+':'+mh
 
 def median(xs):
     return round(statistics.median(xs),2) if xs else None
@@ -40,11 +50,6 @@ def summarize(rows):
         elif r.get('kind')=='baseline_image_result' and r.get('meta_mh'):baseline_images[r['meta_mh']]=r
         elif r.get('kind')=='create':creates.append(r)
 
-    sys.path.insert(0,'deploy/r247')
-    try:
-        from full_shadow import content_key
-    except Exception:
-        content_key=lambda cid:cid or ''
     def content_index(images):
         out={}
         for row in images.values():
@@ -160,6 +165,10 @@ def summarize(rows):
       'shadow_within_1s':within('shadow_image_delay_ms',1000),'shadow_within_3s':within('shadow_image_delay_ms',3000),'shadow_within_5s':within('shadow_image_delay_ms',5000),
       'baseline_within_1s':within('baseline_image_delay_ms',1000),'baseline_within_3s':within('baseline_image_delay_ms',3000),'baseline_within_5s':within('baseline_image_delay_ms',5000),
       'combined_within_1s':within('combined_image_delay_ms',1000),'combined_within_3s':within('combined_image_delay_ms',3000),'combined_within_5s':within('combined_image_delay_ms',5000),
+      'first_events_baseline_ready_at_event':count(lambda r:r.get('baseline_image_delay_ms')==0,firsts),
+      'all_events_baseline_ready_at_event':count(lambda r:r.get('baseline_image_delay_ms')==0),
+      'first_events_combined_ready_at_event':count(lambda r:r.get('combined_image_delay_ms')==0,firsts),
+      'all_events_combined_ready_at_event':count(lambda r:r.get('combined_image_delay_ms')==0),
       'repeat_baseline_cache_before':count(lambda r:r.get('baseline_image_ready_before'),repeats),
       'repeat_combined_within_3s':within('combined_image_delay_ms',3000,repeats),
       'copycat_cache_hit_before':count(lambda r:r.get('baseline_image_ready_before') and not r.get('shadow_image_ready_before'),repeats),
