@@ -332,32 +332,35 @@ def ipni_json(session, key):
 
 def scan_ad(key, seen_at, source, status_info, stop, scanned, scanned_lock, depth=0):
     with scanned_lock:
-        if key in scanned:
+        previous_depth = scanned.get(key)
+        if previous_depth is not None and previous_depth <= depth:
             return
-        scanned.add(key)
+        scanned[key] = depth
+    rediscovered = previous_depth is not None
     session = requests.Session()
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
     try:
         ad, lastmod = ipni_json(session, key)
         entries_key = (ad.get("Entries") or {}).get("/", "")
         prev = (ad.get("PreviousID") or {}).get("/", "")
-        emit({"kind": "scan_ad", "t": seen_at, "ad": key, "source": source,
-              "provider": ad.get("Provider"), "last_modified": lastmod,
-              "last_modified_ts": parse_last_modified(lastmod), "entries": entries_key,
-              "prev": prev, "remove": bool(ad.get("IsRm")), "depth": depth,
-              "status_start": status_info.get("StartTime"), "status_end": status_info.get("EndTime"),
-              "status_ads_scanned": status_info.get("AdsScanned")})
-        for page_no in range(MAX_PAGES):
-            if not entries_key or stop.is_set():
-                break
-            page, page_lm = ipni_json(session, entries_key)
-            hashes = [base64.b64decode(item["/"]["bytes"] + "===").hex()
-                      for item in page.get("Entries") or []]
-            emit({"kind": "scan_page", "t": time.time(), "ad": key, "entries": entries_key,
-                  "page": page_no, "n": len(hashes), "mh": hashes,
-                  "last_modified": page_lm, "last_modified_ts": parse_last_modified(page_lm),
-                  "depth": depth})
-            entries_key = (page.get("Next") or {}).get("/")
+        if not rediscovered:
+            emit({"kind": "scan_ad", "t": seen_at, "ad": key, "source": source,
+                  "provider": ad.get("Provider"), "last_modified": lastmod,
+                  "last_modified_ts": parse_last_modified(lastmod), "entries": entries_key,
+                  "prev": prev, "remove": bool(ad.get("IsRm")), "depth": depth,
+                  "status_start": status_info.get("StartTime"), "status_end": status_info.get("EndTime"),
+                  "status_ads_scanned": status_info.get("AdsScanned")})
+            for page_no in range(MAX_PAGES):
+                if not entries_key or stop.is_set():
+                    break
+                page, page_lm = ipni_json(session, entries_key)
+                hashes = [base64.b64decode(item["/"]["bytes"] + "===").hex()
+                          for item in page.get("Entries") or []]
+                emit({"kind": "scan_page", "t": time.time(), "ad": key, "entries": entries_key,
+                      "page": page_no, "n": len(hashes), "mh": hashes,
+                      "last_modified": page_lm, "last_modified_ts": parse_last_modified(page_lm),
+                      "depth": depth})
+                entries_key = (page.get("Next") or {}).get("/")
         if prev and depth < MAX_BACKFILL and not stop.is_set():
             scan_ad(prev, time.time(), source + "/prev", status_info, stop, scanned, scanned_lock, depth + 1)
     except Exception as exc:
@@ -369,7 +372,7 @@ def scan_entries(seconds, stop):
     session = requests.Session()
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
     seen = set()
-    scanned = set()
+    scanned = {}
     scanned_lock = threading.Lock()
     end = time.monotonic() + seconds
     with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:

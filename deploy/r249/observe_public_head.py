@@ -18,7 +18,7 @@ spec.loader.exec_module(obs)
 def run(seconds, outpath):
     obs.OUT = obs.locked_output(outpath)
     stop = threading.Event()
-    scanned = set()
+    scanned = {}
     scanned_lock = threading.Lock()
     session = requests.Session()
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})

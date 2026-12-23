@@ -1,4 +1,5 @@
 import json
+import threading
 
 import importlib.util
 from pathlib import Path
@@ -66,3 +67,19 @@ def test_scanner_compare_ignores_events_after_head_shutdown(tmp_path):
     window = result["windows"]["head_plus_0"]
     assert window["unique_metadata"] == 1
     assert window["metadata"]["status_scan_before"] == 1
+
+
+def test_rediscovered_backfill_edge_resumes_predecessors(monkeypatch):
+    objects = {
+        "a": ({"Entries": {}, "PreviousID": {"/": "b"}}, ""),
+        "b": ({"Entries": {}, "PreviousID": {"/": "c"}}, ""),
+        "c": ({"Entries": {}, "PreviousID": {}}, ""),
+    }
+    monkeypatch.setattr(obs, "ipni_json", lambda _session, key: objects[key])
+    monkeypatch.setattr(obs, "emit", lambda _row: None)
+    scanned = {}
+    stop = threading.Event()
+    obs.scan_ad("a", 0, "test", {}, stop, scanned, threading.Lock(), obs.MAX_BACKFILL)
+    assert "b" not in scanned
+    obs.scan_ad("a", 0, "test", {}, stop, scanned, threading.Lock(), 0)
+    assert scanned["b"] == 1
