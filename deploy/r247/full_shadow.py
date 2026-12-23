@@ -131,6 +131,13 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
         if attempt==0:time.sleep(.75)
     row['rate_wait_ms']=round(rate_wait,2)
     if last_error:row['error']=last_error
+    if row.get('status')==404 and not data:
+        bitswap_start=time.monotonic();got=fetch_bitswap_block(api,cid,4096)
+        row['bitswap_fallback_ms']=round((time.monotonic()-bitswap_start)*1000,2)
+        for key in ('status','error'):
+            if key in got:row['bitswap_fallback_'+key]=got[key]
+        if got.get('verified'):
+            data=got.get('data',b'');row['transport']='bitswap_fallback'
     validated_t=None
     if data:
         row['read']=len(data)
@@ -162,7 +169,7 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
     row['ms']=round((time.monotonic()-mono)*1000,2)
     row['done_t']=time.time()
     retry_round=item.get('retry_round',0);row['retry_round']=retry_round
-    if row.get('status')==404 and retryq is not None and retry_round<2:
+    if row.get('status')==404 and not row.get('verified') and retryq is not None and retry_round<2:
         retry=dict(item);retry['retry_round']=retry_round+1
         retry['not_before']=time.time()+(30 if retry_round==0 else 60)
         try:
@@ -366,8 +373,8 @@ def join_queue_workers(q,workers,timeout,priority=False):
     for w in workers:w.join(max(0,deadline-time.monotonic()))
     return sum(w.is_alive() for w in workers)
 
-def connect_peer(api,peer):
-    row={'kind':'baseline_peer_connect','t':time.time(),'peer':peer}
+def connect_peer(api,peer,node):
+    row={'kind':'peer_connect','t':time.time(),'peer':peer,'node':node}
     mono=time.monotonic()
     try:
         r=requests.post(api+'/api/v0/swarm/connect',params={'arg':peer},timeout=(1,5))
@@ -393,7 +400,8 @@ def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n
             emit({'kind':'start','t':time.time(),'seconds':seconds,'backfill':backfill,'probe_workers':workers_n,
                   'probe_rate':rate,'drain':drain,'max_pages':base.MAX_PAGES,'max_image_bytes':base.MAX_IMAGE_BYTES,
                   'baseline_transport':baseline_transport,'baseline_workers':baseline_workers_n})
-            if baseline_transport=='bitswap':connect_peer(event_api,PINATA_PEER)
+            connect_peer(shadow_api,PINATA_PEER,'shadow')
+            if baseline_transport=='bitswap':connect_peer(event_api,PINATA_PEER,'event')
             scan=threading.Thread(target=base.scan_loop,args=(seconds,state,probeq,stop),daemon=True)
             scan.start()
             limiter=RateLimiter(rate)

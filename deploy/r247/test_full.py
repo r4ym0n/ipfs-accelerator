@@ -46,7 +46,8 @@ class TestFull(unittest.TestCase):
         item={'mh':mh,'t':1,'ad':'a','page':0,'last_modified':''}
         r=mock.Mock();r.status_code=404;r.raw=mock.Mock();r.raw.read.return_value=b''
         session=mock.Mock();session.get.return_value=r
-        f.probe_one(item,'http://kubo',state,imageq,mock.Mock(),session,retryq)
+        with mock.patch.object(f,'fetch_bitswap_block',return_value={'error':'missing'}):
+            f.probe_one(item,'http://kubo',state,imageq,mock.Mock(),session,retryq)
         row=state.probes[mh]
         self.assertEqual(row['attempts'],1)
         self.assertEqual(row['retry_scheduled'],1)
@@ -54,6 +55,18 @@ class TestFull(unittest.TestCase):
         retry=retryq.get_nowait()
         self.assertEqual(retry['retry_round'],1)
         self.assertGreater(retry['not_before'],1)
+
+    def test_probe_404_bitswap_fallback_can_validate_block(self):
+        data=b'meta';mh=self.mh(data);state=f.State();imageq=queue.Queue();retryq=queue.Queue()
+        item={'mh':mh,'t':1,'ad':'a','page':0,'last_modified':''}
+        r=mock.Mock();r.status_code=404;r.raw=mock.Mock();r.raw.read.return_value=b''
+        session=mock.Mock();session.get.return_value=r
+        with mock.patch.object(f,'fetch_bitswap_block',return_value={'status':200,'data':data,'verified':True}):
+            f.probe_one(item,'http://kubo',state,imageq,mock.Mock(),session,retryq)
+        row=state.probes[mh]
+        self.assertTrue(row['verified'])
+        self.assertEqual(row['transport'],'bitswap_fallback')
+        self.assertTrue(retryq.empty())
 
     def test_bitswap_baseline_transport_does_not_use_gateway(self):
         mh=self.mh(b'meta');cid=f.probe.rawcid(mh);state=f.State();q=queue.Queue()

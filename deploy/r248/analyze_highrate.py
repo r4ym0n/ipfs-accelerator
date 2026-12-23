@@ -26,19 +26,32 @@ def summarize(path):
     scan_seconds=(scan_end.get('t')-start.get('t')) if start and scan_end else None
     probe_span=(max(r['t'] for r in probes)-min(r['t'] for r in probes)) if len(probes)>1 else None
     final_by_mh={r.get('mh'):r for r in probes}
+    first_by_mh={}
+    for row in probes:first_by_mh.setdefault(row.get('mh'),row)
     initial_404={r.get('mh') for r in initial_probe_rows if r.get('status')==404}
-    retry_converted=sum(1 for mh in initial_404 if final_by_mh.get(mh,{}).get('verified'))
-    retry_available=sum(1 for mh in initial_404 if final_by_mh.get(mh,{}).get('status') in (200,206))
+    bitswap_fallback_verified=sum(1 for mh in initial_404 if first_by_mh.get(mh,{}).get('transport')=='bitswap_fallback' and first_by_mh.get(mh,{}).get('verified'))
+    retry_converted=sum(1 for mh in initial_404 if not first_by_mh.get(mh,{}).get('verified') and final_by_mh.get(mh,{}).get('verified'))
+    retry_available=sum(1 for mh in initial_404 if not first_by_mh.get(mh,{}).get('verified') and final_by_mh.get(mh,{}).get('status') in (200,206))
     http_requests=sum(r.get('attempts',1) for r in probes)
     scan_end_t=scan_end.get('t')
     scan_initial=[r for r in initial_probe_rows if scan_end_t and r.get('t',0)<=scan_end_t]
     scan_http_requests=sum(r.get('attempts',1) for r in scan_initial)
+    entry_first_scan={}
+    for row in rows:
+        if row.get('kind')=='scan_page':
+            for mh in row.get('mh') or []:entry_first_scan.setdefault(mh,row['t'])
+    warm_entry_rates={}
+    for warm in (30,60):
+        if scan_end_t and scan_end_t>start.get('t',0)+warm:
+            warm_entry_rates[str(warm)]=round(sum(1 for t in entry_first_scan.values() if t>=start.get('t',0)+warm)/(scan_end_t-start.get('t',0)-warm),2)
     out.update({
       'baseline_transport':start.get('baseline_transport'),
       'baseline_worker_count':start.get('baseline_workers'),
-      'baseline_peer_connect':next((r for r in rows if r.get('kind')=='baseline_peer_connect'),None),
+      'baseline_peer_connect':next((r for r in rows if r.get('kind')=='peer_connect' and r.get('node')=='event'),None),
+      'shadow_peer_connect':next((r for r in rows if r.get('kind')=='peer_connect' and r.get('node')=='shadow'),None),
       'scan_seconds':round(scan_seconds,2) if scan_seconds else None,
       'entries_per_scan_second':round(out.get('entry_hashes_unique',0)/scan_seconds,2) if scan_seconds else None,
+      'entries_per_scan_second_after_warmup':warm_entry_rates,
       'scan_window_probe_rate':round(len(scan_initial)/scan_seconds,2) if scan_seconds else None,
       'scan_window_http_rate':round(scan_http_requests/scan_seconds,2) if scan_seconds else None,
       'probe_achieved_rate':round(len(probes)/probe_span,2) if probe_span else None,
@@ -47,6 +60,8 @@ def summarize(path):
       'probe_attempts':dict(collections.Counter(str(r.get('attempts',1)) for r in probes)),
       'probe_retry_rounds':dict(collections.Counter(str(r.get('retry_round',0)) for r in probes)),
       'initial_404':len(initial_404),
+      'initial_404_bitswap_fallback_verified':bitswap_fallback_verified,
+      'bitswap_fallback_ms_p50':median([r.get('bitswap_fallback_ms') for r in initial_probe_rows if r.get('bitswap_fallback_ms') is not None]),
       'initial_404_retry_converted':retry_converted,
       'initial_404_retry_available':retry_available,
       'probe_http_requests':http_requests,
