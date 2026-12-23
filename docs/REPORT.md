@@ -773,3 +773,7 @@ copycat/在途缓存是更大的成功率杠杆：119/335（35.52%）是窗口�
 scan-before 转化从 R247 的 33/41（80.49%）提高到 33/35（94.29%），启动 120 秒后热态为 30/31（96.77%）；剩余样本是启动 backlog 或仅 2.27 秒短领先，不是持续 probe 吞吐瓶颈。首次使用 metadata 的事件前完整图片命中 33/190（17.37%），33/33 链上复核 mint/CID 一致且早于秒级 blockTime，领先中位 146.16 秒。50 个初始 HTTP 404 中 38 个可由 Bitswap 立即验证，其中 32 个是 token metadata，证明 entries 可见时的 404 常是 gateway 复制滞后。
 
 覆盖率天花板没有消除：热态 scan-before 仍只有 31/142（21.83%），且 15 个 entries 页已早于事件发布却在事件后才扫描到。独立 Bitswap baseline metadata P50 79.90 ms，全部事件 3 秒正确图片率 267/271（98.52%）；shadow 的价值主要是首次事件 0 ms 就绪，copycat 重复事件 80/81 到达即命中。下一步应优化 entries 页发现/扫描延迟，而不是继续盲目提高 probe rate。
+
+## [R249 · Solana/BSC WebSocket 触发与 copycat 实时复用](rounds/R249.md)
+
+2026-12-23 UTC。VM 用隔离 Kubo 同时订阅 Solana PumpDev 与 BSC Flap WebSocket，282 秒内处理 161 个 Solana、46 个 BSC accepted unique token；Solana attempt 1 成功 157/161，BSC 46/46。exact metadata cache 命中合计 37/203 个成功 attempt 1（18.23%），Solana 后续命中 P50 9 ms、BSC P50 10 ms，而无缓存分别为 280 ms、93 ms。同一 metadata 配对后，Solana 首次 P50 118 ms、后续 9 ms；BSC 首次 P50 93 ms、后续 10 ms。结论：链上 WS 的直接价值是提前完成第一次已验证 seed，copycat 再把 immutable metadata→image 绑定和已验证图片复用到后续 copycat；这不是 Kubo block cache 自动提供的语义缓存。
