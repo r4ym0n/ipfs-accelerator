@@ -49,7 +49,20 @@ func (w *writer) emit(row map[string]any) {
 }
 
 type source struct {
-	addr peer.AddrInfo
+	addr    peer.AddrInfo
+	mu      sync.Mutex
+	waiting map[cid.Cid]map[chan blocks.Block]bool
+}
+
+func (s *source) deliver(c cid.Cid, b blocks.Block) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch := range s.waiting[c] {
+		select {
+		case ch <- b:
+		default:
+		}
+	}
 }
 
 type observer struct {
@@ -65,8 +78,9 @@ type observer struct {
 	probeOn    bool
 	trackWants bool
 
-	probeMu sync.Mutex
-	probed  map[string]bool
+	probeMu    sync.Mutex
+	probed     map[string]bool
+	probeLocks map[string]*sync.Mutex
 }
 
 func (o *observer) sourceFor(id peer.ID, addr peer.AddrInfo) *source {
@@ -76,7 +90,7 @@ func (o *observer) sourceFor(id peer.ID, addr peer.AddrInfo) *source {
 	if src != nil {
 		return src
 	}
-	src = &source{addr: addr}
+	src = &source{addr: addr, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	o.sourcesMu.Lock()
 	if existing := o.sources[id]; existing != nil {
 		o.sourcesMu.Unlock()
@@ -85,6 +99,21 @@ func (o *observer) sourceFor(id peer.ID, addr peer.AddrInfo) *source {
 	o.sources[id] = src
 	o.sourcesMu.Unlock()
 	return src
+}
+
+func (o *observer) deliver(remote peer.ID, m msg.BitSwapMessage) {
+	o.sourcesMu.RLock()
+	src := o.sources[remote]
+	o.sourcesMu.RUnlock()
+	if src == nil {
+		return
+	}
+	for _, b := range m.Blocks() {
+		src.deliver(b.Cid(), b)
+	}
+	for _, c := range m.DontHaves() {
+		src.deliver(c, nil)
+	}
 }
 
 func (o *observer) noteWant(remote peer.ID, c cid.Cid) {
@@ -185,15 +214,28 @@ func (o *observer) match(remote peer.ID, c cid.Cid, cancel bool) {
 
 func (o *observer) probe(ctx context.Context, remote peer.ID, c cid.Cid, trigger string) {
 	key := remote.String() + "|" + c.String() + "|" + trigger
+	inflightKey := remote.String() + "|" + c.String()
 	o.probeMu.Lock()
-	if o.probed[key] || len(o.probeCh) == cap(o.probeCh) {
+	if o.probed[key] {
 		o.probeMu.Unlock()
 		return
 	}
 	o.probed[key] = true
-	o.probeCh <- struct{}{}
+	keyMu := o.probeLocks[inflightKey]
+	if keyMu == nil {
+		keyMu = &sync.Mutex{}
+		o.probeLocks[inflightKey] = keyMu
+	}
 	o.probeMu.Unlock()
-	defer func() { <-o.probeCh }()
+
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	select {
+	case o.probeCh <- struct{}{}:
+		defer func() { <-o.probeCh }()
+	default:
+		return
+	}
 
 	o.sourcesMu.RLock()
 	src := o.sources[remote]
@@ -231,6 +273,21 @@ func (o *observer) probe(ctx context.Context, remote peer.ID, c cid.Cid, trigger
 }
 
 func (o *observer) ask(ctx context.Context, src *source, c cid.Cid) (blocks.Block, error) {
+	ch := make(chan blocks.Block, 1)
+	src.mu.Lock()
+	if src.waiting[c] == nil {
+		src.waiting[c] = make(map[chan blocks.Block]bool)
+	}
+	src.waiting[c][ch] = true
+	src.mu.Unlock()
+	defer func() {
+		src.mu.Lock()
+		defer src.mu.Unlock()
+		delete(src.waiting[c], ch)
+		if len(src.waiting[c]) == 0 {
+			delete(src.waiting, c)
+		}
+	}()
 	if err := o.h.Connect(ctx, src.addr); err != nil {
 		return nil, err
 	}
@@ -248,7 +305,6 @@ func (o *observer) ask(ctx context.Context, src *source, c cid.Cid) (blocks.Bloc
 	defer st.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = st.SetWriteDeadline(deadline)
-		_ = st.SetReadDeadline(deadline)
 	}
 	m := msg.New(false)
 	m.AddEntry(c, 1, pb.Message_Wantlist_Block, true)
@@ -256,20 +312,26 @@ func (o *observer) ask(ctx context.Context, src *source, c cid.Cid) (blocks.Bloc
 		return nil, err
 	}
 	_ = st.CloseWrite()
+	go readResponses(st, src)
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case b := <-ch:
+		return b, nil
+	}
+}
+
+func readResponses(s network.Stream, src *source) {
 	for {
-		response, _, err := msg.FromNet(st)
+		m, _, err := msg.FromNet(s)
 		if err != nil {
-			return nil, err
+			return
 		}
-		for _, b := range response.Blocks() {
-			if b.Cid().Equals(c) {
-				return b, nil
-			}
+		for _, b := range m.Blocks() {
+			src.deliver(b.Cid(), b)
 		}
-		for _, missing := range response.DontHaves() {
-			if missing.Equals(c) {
-				return nil, nil
-			}
+		for _, c := range m.DontHaves() {
+			src.deliver(c, nil)
 		}
 	}
 }
@@ -328,6 +390,7 @@ func (o *observer) observeStream(proto protocol.ID, s network.Stream) {
 			})
 			return
 		}
+		o.deliver(remoteID, m)
 		entries := m.Wantlist()
 		blocks := m.Blocks()
 		haves := m.Haves()
@@ -445,11 +508,12 @@ func main() {
 		targets:    make(map[cid.Cid]bool),
 		wantPeers:  make(map[cid.Cid]map[peer.ID]bool),
 		probed:     make(map[string]bool),
+		probeLocks: make(map[string]*sync.Mutex),
 		probeOn:    *probe,
 		trackWants: *targetsPath != "",
 	}
 	for _, info := range peers {
-		o.sources[info.ID] = &source{addr: info}
+		o.sources[info.ID] = &source{addr: info, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}
 	for _, proto := range protocols {
 		p := proto
