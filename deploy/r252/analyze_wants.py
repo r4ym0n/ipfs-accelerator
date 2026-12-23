@@ -227,7 +227,8 @@ def main():
     if len(sys.argv) > 3:
         with open(sys.argv[3], "w", encoding="utf-8") as f:
             f.write(data + "\n")
-    print(data[:4000])
+    else:
+        print(data)
 
 
 if __name__ == "__main__":
