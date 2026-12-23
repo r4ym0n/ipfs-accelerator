@@ -21,7 +21,11 @@ def summarize(path):
     firsts=[r for r in out['correlated'] if r.get('first')]
     scan_firsts=[r for r in firsts if r.get('entry_before_scan')]
     hit_firsts=[r for r in scan_firsts if r.get('shadow_image_ready_before')]
+    warm_firsts=[r for r in firsts if start.get('t') and r.get('t',0)>=start['t']+120]
+    warm_scan_firsts=[r for r in scan_firsts if start.get('t') and r.get('t',0)>=start['t']+120]
+    warm_hit_firsts=[r for r in warm_scan_firsts if r.get('shadow_image_ready_before')]
     initial_probe_rows=[r for r in probes if not r.get('retry_round')]
+    warm_probe_delays=[r.get('scan_to_probe_ms') for r in initial_probe_rows if start.get('t') and r.get('entry_t',0)>=start['t']+120 and isinstance(r.get('scan_to_probe_ms'),(int,float))]
     service=[r['ms']/1000 for r in initial_probe_rows if isinstance(r.get('ms'),(int,float))]
     scan_seconds=(scan_end.get('t')-start.get('t')) if start and scan_end else None
     probe_span=(max(r['t'] for r in probes)-min(r['t'] for r in probes)) if len(probes)>1 else None
@@ -76,8 +80,18 @@ def summarize(path):
       'baseline_ms_p50':median([r.get('ms') for r in baselines if r.get('ms') is not None]),
       'baseline_ms_p90':pct([r.get('ms') for r in baselines if r.get('ms') is not None],.9),
       'first_scan_before':len(scan_firsts),
+      'scan_before_lead_ms_p50':median([r.get('entry_scan_lead_ms') for r in scan_firsts if r.get('entry_scan_lead_ms') is not None]),
+      'scan_before_lead_ms_p90':pct([r.get('entry_scan_lead_ms') for r in scan_firsts if r.get('entry_scan_lead_ms') is not None],.9),
+      'scan_before_hit_lead_ms_p50':median([r.get('entry_scan_lead_ms') for r in hit_firsts if r.get('entry_scan_lead_ms') is not None]),
       'first_scan_before_shadow_hit':len(hit_firsts),
       'scan_before_conversion_pct':round(len(hit_firsts)/len(scan_firsts)*100,2) if scan_firsts else None,
+      'warm120_scan_to_probe_ms_p50':median(warm_probe_delays),
+      'warm120_scan_to_probe_ms_p90':pct(warm_probe_delays,.9),
+      'warm120_firsts':len(warm_firsts),
+      'warm120_scan_coverage_pct':round(len(warm_scan_firsts)/len(warm_firsts)*100,2) if warm_firsts else None,
+      'warm120_scan_before':len(warm_scan_firsts),
+      'warm120_scan_before_shadow_hit':len(warm_hit_firsts),
+      'warm120_scan_before_conversion_pct':round(len(warm_hit_firsts)/len(warm_scan_firsts)*100,2) if warm_scan_firsts else None,
     })
     misses=[]
     probe_by_mh={r.get('mh'):r for r in probes}
