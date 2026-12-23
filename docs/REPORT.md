@@ -773,3 +773,11 @@ copycat/在途缓存是更大的成功率杠杆：119/335（35.52%）是窗口�
 scan-before 转化从 R247 的 33/41（80.49%）提高到 33/35（94.29%），启动 120 秒后热态为 30/31（96.77%）；剩余样本是启动 backlog 或仅 2.27 秒短领先，不是持续 probe 吞吐瓶颈。首次使用 metadata 的事件前完整图片命中 33/190（17.37%），33/33 链上复核 mint/CID 一致且早于秒级 blockTime，领先中位 146.16 秒。50 个初始 HTTP 404 中 38 个可由 Bitswap 立即验证，其中 32 个是 token metadata，证明 entries 可见时的 404 常是 gateway 复制滞后。
 
 覆盖率天花板没有消除：热态 scan-before 仍只有 31/142（21.83%），且 15 个 entries 页已早于事件发布却在事件后才扫描到。独立 Bitswap baseline metadata P50 79.90 ms，全部事件 3 秒正确图片率 267/271（98.52%）；shadow 的价值主要是首次事件 0 ms 就绪，copycat 重复事件 80/81 到达即命中。下一步应优化 entries 页发现/扫描延迟，而不是继续盲目提高 probe rate。
+
+## [R249 · 主动感知时间轴：多源链上事件、BSC pending 与 entries/head 扫描](rounds/R249.md)
+
+2026-12-23 UTC。VM 10 分钟同时观测 PumpDev/PumpPortal/Solana logsSubscribe、BSC 双 WSS/Shrine、BSC full-transaction pending、cid.contact scan-status 与 Pinata 公开 `/head`。热态 Solana 149 个 IPFS metadata token 中 PumpDev 覆盖 149/149，direct chain 148/149；PumpDev 领先 direct chain P50 232.73 ms，direct chain 只适合冗余校验/兜底。BSC 三路 IPFS 覆盖均 53/53，publicnode 稳定先于 drpc，Shrine 部分 token 更快；多源去重仍必要。
+
+BSC pending 可高精度提取明文 metadata CID，但 69 个确认交易只有 23 个 calldata 明文含准确 CID；pending 精确命中 16/16、对 plaintext-capable 召回 16/23，领先 confirmed log P50 仅 156.16 ms，却消耗全量 mempool 平均 2.872 Mbps。不建议接入生产。
+
+entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，而 entries object Last-Modified 到扫描 P50 6,570.88 ms，主要发生在广告链引用/可见之前。包含 `PreviousID` 回补后，公开 `/head` 看到 status 全部 377 个广告和 99.62% multihash；head-as-scanner 热启动后 metadata scan-before 集合与 status 完全相同。R245 的“多分片链”在本窗口应修正为同一收敛链上的并行扫描区间。热态首次使用 metadata 的 scan-before 为 16/152（10.53%），理想零扫描延迟上限 32/152（21.05%）；下一轮应做生产形 `/head` checkpoint/backfill 加分层 probe 成本测量，不做 pending。
