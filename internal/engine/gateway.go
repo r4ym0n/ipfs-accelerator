@@ -37,6 +37,7 @@ type gatewayReader struct {
 	client          *http.Client
 	acquire         acquire
 	copycat         copycatCacheConfig
+	deadline        time.Duration
 	obs             *observations
 	jobs, followers int
 	log             *slog.Logger
@@ -56,7 +57,11 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	deadline, err := gatewayDeadlineFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
@@ -118,6 +123,11 @@ type gatewayReply struct {
 	data   []byte
 	status int
 	stream *handoff
+}
+
+func gatewayDeadlineFromEnv() (time.Duration, error) {
+	n, err := envBoundedInt("GATEWAY_READ_DEADLINE_MS", 5000, 500, 30000)
+	return time.Duration(n) * time.Millisecond, err
 }
 
 func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
@@ -236,6 +246,11 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Accelerator-Bitswap", reply.direct)
 	h.Set("X-Accelerator-Written", strconv.FormatInt(written, 10))
 	h.Set("X-Accelerator-Age", strconv.FormatInt(age, 10))
+	h.Set("X-Accelerator-Deadline-Ms", strconv.FormatInt(g.deadline.Milliseconds(), 10))
+	h.Set("X-Accelerator-Queue-Ms", strconv.FormatInt(reply.queueMS, 10))
+	if reply.warmLeadSet {
+		h.Set("X-Accelerator-Warm-Lead-Ms", strconv.FormatInt(reply.warmLeadMS, 10))
+	}
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	fetchMS := time.Since(t).Milliseconds()
@@ -243,7 +258,11 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	stats := &responseStats{ResponseWriter: w}
 	w = stats
 	defer func() {
-		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "bitswap", reply.direct, "written", written, "age_ms", age, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
+		var warmLead any
+		if reply.warmLeadSet {
+			warmLead = reply.warmLeadMS
+		}
+		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "bitswap", reply.direct, "written", written, "age_ms", age, "deadline_ms", g.deadline.Milliseconds(), "warm_lead_ms", warmLead, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
 	}()
 	if reply.stream != nil {
 		g.streamKubo(stats, r, "/ipfs/"+c.String(), reply.stream)
@@ -272,13 +291,15 @@ type sharedRead struct {
 	cancel   context.CancelFunc
 	readers  int
 	reserved bool
+	queued   bool
 	result   readResult
 }
 type readResult struct {
 	gatewayReply
 	winner, state, direct string
 	written, age          int64
-	queueMS               int64
+	queueMS, warmLeadMS   int64
+	warmLeadSet           bool
 }
 
 // Reserve up to 24 independent payloads, including files still being sent.
@@ -292,35 +313,59 @@ func (g *gatewayReader) admit(c cid.Cid) (*sharedRead, bool, string) {
 	return g.admitRead(c, false)
 }
 
+func (g *gatewayReader) countReadAdmission(result string) {
+	if g.obs != nil {
+		g.obs.readAdmissions.WithLabelValues(result).Inc()
+	}
+}
+
+func (g *gatewayReader) observeReaders() {
+	if g.obs == nil {
+		return
+	}
+	g.obs.readers.WithLabelValues("jobs").Set(float64(g.jobs))
+	g.obs.readers.WithLabelValues("followers").Set(float64(g.followers))
+	g.obs.readers.WithLabelValues("reserved").Set(float64(len(g.slots)))
+	g.obs.readers.WithLabelValues("capacity").Set(float64(cap(g.slots)))
+}
+
 func (g *gatewayReader) admitRead(c cid.Cid, preview bool) (*sharedRead, bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if j := g.active[c]; j != nil {
 		if g.followers >= maxReadFollowers {
+			g.countReadAdmission("followers_full")
 			return nil, false, "followers_full"
 		}
 		g.followers++
 		j.readers++
+		g.observeReaders()
+		g.countReadAdmission("join")
 		return j, true, ""
 	}
 	if time.Now().Before(g.failures[c].retry) {
+		g.countReadAdmission("retry_later")
 		return nil, false, "retry_later"
 	}
 	if g.jobs >= maxReadJobs+maxQueuedReads {
+		g.countReadAdmission("queue_full")
 		return nil, false, "queue_full"
 	}
 	g.jobs++
-	ctx, cancel := context.WithTimeout(context.Background(), 4500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), g.deadline)
 	if preview {
 		ctx = context.WithValue(ctx, previewRequest{}, true)
 	}
-	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1}
-	g.active[c] = j
+	reserved := false
 	select {
 	case g.slots <- struct{}{}:
-		j.reserved = true
+		reserved = true
 	default:
 	}
+	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1, reserved: reserved, queued: !reserved}
+	g.active[c] = j
+	g.observeReaders()
+	g.countReadAdmission("start")
 	go g.runRead(ctx, c, j)
 	return j, false, ""
 }
@@ -330,6 +375,7 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 	j.readers--
 	if j.readers > 0 {
 		g.followers--
+		g.observeReaders()
 		return
 	}
 	j.result.stream.discard()
@@ -337,13 +383,18 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 	if j.reserved {
 		<-g.slots
 	}
+	g.observeReaders()
 	if g.active[c] == j {
 		delete(g.active, c)
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
 	}
 }
-func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
+func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...time.Time) (out readResult) {
 	started := time.Now()
+	demandAt := started
+	if len(demandTimes) != 0 {
+		demandAt = demandTimes[0]
+	}
 	out.winner = "none"
 	out.direct = "not_started"
 	out.status = 502
@@ -357,6 +408,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	var f *flight
 	var grace, delay <-chan time.Time
 	var fallback <-chan []byte
+	warmCounted := false
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
@@ -364,6 +416,22 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 			peer = f.ready
 			if peer == nil {
 				peer = f.done
+			}
+			if out.state == "recent" || strings.HasPrefix(out.state, "join_") {
+				if readyNS := f.readyAt.Load(); readyNS != 0 {
+					out.warmLeadMS = demandAt.Sub(time.Unix(0, readyNS)).Milliseconds()
+					out.warmLeadSet = true
+				}
+				if g.obs != nil && !warmCounted {
+					warmCounted = true
+					readiness := "pending"
+					select {
+					case <-f.ready:
+						readiness = "ready"
+					default:
+					}
+					g.obs.warmJoins.WithLabelValues(out.state, readiness).Inc()
+				}
 			}
 			out.written = f.bytes.Load()
 			out.age = time.Since(f.started).Milliseconds()
@@ -377,6 +445,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 	directReady := func() bool {
 		peer = nil
 		out.direct = directResult(f.err)
+		if readyNS := f.readyAt.Load(); readyNS != 0 && strings.HasPrefix(out.state, "join_") {
+			out.warmLeadMS = demandAt.Sub(time.Unix(0, readyNS)).Milliseconds()
+			out.warmLeadSet = true
+		}
 		if f.err == nil {
 			body, e := fileBytesLimit(c, f.blocks, g.limit)
 			if e == nil {
@@ -498,7 +570,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid) (out readResult) {
 		select {
 		case <-ctx.Done():
 			if g.obs != nil {
-				g.obs.deadline504.WithLabelValues(out.direct, strconv.FormatBool(fallbackStarted), strconv.FormatBool(pinStarted)).Inc()
+				g.obs.deadline504.WithLabelValues(out.state, out.direct, strconv.FormatBool(fallbackStarted), strconv.FormatBool(pinStarted)).Inc()
 			}
 			out.gatewayReply = gatewayReply{status: 504}
 			return

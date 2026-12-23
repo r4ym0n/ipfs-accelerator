@@ -46,6 +46,7 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	})
 	f.err, f.blocks, f.peer, f.count = err, bs, peer, len(bs)
 	f.fetchTime = time.Since(f.started)
+	f.readyAt.Store(time.Now().UnixNano())
 	close(f.ready)
 	close(queue)
 	<-drained

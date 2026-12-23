@@ -183,6 +183,16 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '1_500')
     with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
         settings.config()
+    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')
+    monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5000')
+    settings.config()
+    assert settings.effective_features()['gateway']['read_deadline_ms'] == 5000
+    monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '499')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
+        settings.config()
+    monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5_000')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
+        settings.config()
 
 
 def test_gateway_bind(monkeypatch):
