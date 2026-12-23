@@ -114,6 +114,7 @@ def config():
             ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
             ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
+            ('GATEWAY_READ_DEADLINE_MS', 500, 10000, 5000),
             ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
         try:
@@ -224,6 +225,7 @@ def effective_features():
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
                      ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
                      filebase_delay_ms=int(os.getenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')) if filebase else None,
+                     read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None,
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
         preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),

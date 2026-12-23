@@ -64,14 +64,27 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 			} else {
 				<-g.slots
 			}
+			g.observeReaders()
 			g.mu.Unlock()
 		case <-time.After(queueBudget):
 		case <-ctx.Done():
 		}
 	}
 	queued := time.Since(j.started)
+	queueOutcome := "immediate"
+	if j.queued {
+		queueOutcome = "queue_timeout"
+		if j.reserved {
+			queueOutcome = "queued"
+		} else if ctx.Err() != nil {
+			queueOutcome = "deadline"
+		}
+	}
+	if g.obs != nil {
+		g.obs.readQueue.WithLabelValues(queueOutcome).Observe(queued.Seconds())
+	}
 	if j.reserved && ctx.Err() == nil {
-		result = g.fetch(ctx, c)
+		result = g.fetch(ctx, c, j.started)
 	}
 	result.queueMS = queued.Milliseconds()
 	g.mu.Lock()

@@ -1,9 +1,11 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -145,6 +147,132 @@ func TestGatewayJoin(t *testing.T) {
 		}
 	}
 }
+func TestGatewayDeadlineConfig(t *testing.T) {
+	for _, value := range []string{"499", "10001", "bad", "1_000"} {
+		t.Setenv("GATEWAY_READ_DEADLINE_MS", value)
+		if _, err := newGateway("http://127.0.0.1:8080", nil); err == nil {
+			t.Fatalf("accepted deadline %q", value)
+		}
+	}
+	t.Setenv("GATEWAY_READ_DEADLINE_MS", "700")
+	b := dag.NewRawNode([]byte("deadline"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.deadline != 700*time.Millisecond {
+		t.Fatal(g.deadline)
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 200 || w.Header().Get("X-Accelerator-Deadline-Ms") != "700" {
+		t.Fatal(w.Code, w.Header())
+	}
+}
+
+func TestGatewayDeadline504Metric(t *testing.T) {
+	b := dag.NewRawNode([]byte("deadline-504"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.deadline = 20 * time.Millisecond
+	g.obs = newObservations()
+	started := time.Now()
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 504 || time.Since(started) > 500*time.Millisecond {
+		t.Fatal(w.Code, time.Since(started))
+	}
+	recorder := httptest.NewRecorder()
+	g.obs.handler.ServeHTTP(recorder, httptest.NewRequest("GET", "/v1/metrics", nil))
+	if !strings.Contains(recorder.Body.String(), `deadline_504_total{direct="busy",fallback="false",flight="busy",pinata="false"} 1`) {
+		t.Fatal(recorder.Body.String())
+	}
+}
+
+func TestWarmJoinMetricsAndLead(t *testing.T) {
+	for _, initiallyReady := range []bool{true, false} {
+		b := dag.NewRawNode([]byte("warm-lead"))
+		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+		f := &flight{origin: "warm", started: time.Now(), ready: make(chan struct{})}
+		if initiallyReady {
+			f.blocks = []blocks.Block{b}
+			f.readyAt.Store(time.Now().Add(-40 * time.Millisecond).UnixNano())
+			close(f.ready)
+		} else {
+			go func() {
+				time.Sleep(20 * time.Millisecond)
+				f.blocks = []blocks.Block{b}
+				f.readyAt.Store(time.Now().UnixNano())
+				close(f.ready)
+			}()
+		}
+		g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_warm" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		g.obs = newObservations()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		result := g.fetch(ctx, b.Cid())
+		cancel()
+		up.Close()
+		if result.status != 200 || result.winner != "bitswap" || !result.warmLeadSet {
+			t.Fatalf("%+v", result)
+		}
+		if initiallyReady != (result.warmLeadMS > 0) {
+			t.Fatalf("ready=%v lead=%d", initiallyReady, result.warmLeadMS)
+		}
+		w := httptest.NewRecorder()
+		g.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
+		readiness := "pending"
+		if initiallyReady {
+			readiness = "ready"
+		}
+		if !strings.Contains(w.Body.String(), `warm_joins_total{readiness="`+readiness+`",state="join_warm"} 1`) {
+			t.Fatal(w.Body.String())
+		}
+	}
+}
+
+func TestGatewayReadQueueMetrics(t *testing.T) {
+	b := dag.NewRawNode([]byte("queued"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.obs = newObservations()
+	for len(g.slots) < cap(g.slots) {
+		g.slots <- struct{}{}
+	}
+	replies := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+		replies <- w
+	}()
+	time.Sleep(20 * time.Millisecond)
+	<-g.slots
+	w := <-replies
+	if w.Code != 200 || w.Header().Get("X-Accelerator-Deadline-Ms") != "5000" {
+		t.Fatal(w.Code, w.Header())
+	}
+	recorder := httptest.NewRecorder()
+	g.obs.handler.ServeHTTP(recorder, httptest.NewRequest("GET", "/v1/metrics", nil))
+	metrics := recorder.Body.String()
+	for _, want := range []string{`gateway_read_admissions_total{result="start"} 1`, `gateway_read_queue_seconds_count{outcome="queued"} 1`} {
+		if !strings.Contains(metrics, want) {
+			t.Fatalf("missing %s in %s", want, metrics)
+		}
+	}
+}
+
 func TestGatewayBoundary(t *testing.T) {
 	if _, e := newGateway("https://example.org", nil); e == nil {
 		t.Fatal("accepted remote")

@@ -244,6 +244,7 @@ type flight struct {
 	blocks       []blocks.Block
 	done         chan struct{}
 	started      time.Time
+	readyAt      atomic.Int64
 	bytes        atomic.Int64
 	count        int
 	err          error
@@ -310,6 +311,7 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		select {
 		case <-f.ready:
 		default:
+			f.readyAt.Store(time.Now().UnixNano())
 			close(f.ready)
 		}
 		p.Lock()

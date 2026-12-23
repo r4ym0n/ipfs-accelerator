@@ -13,8 +13,9 @@ import (
 type observations struct {
 	admissions, promotions, finishes, responses, delivered       *prometheus.CounterVec
 	fallbackTriggered, fallbackWon, fallbackResults, deadline504 *prometheus.CounterVec
-	active, copycatEntries, copycatBytes                         *prometheus.GaugeVec
-	latency                                                      *prometheus.HistogramVec
+	readAdmissions, warmJoins                                    *prometheus.CounterVec
+	active, copycatEntries, copycatBytes, readers                *prometheus.GaugeVec
+	latency, readQueue                                           *prometheus.HistogramVec
 	handler                                                      http.Handler
 }
 
@@ -34,19 +35,26 @@ func newObservations() *observations {
 		fallbackTriggered: counter("fallback_triggered_total", "External HTTP fallback reads started.", "peer"),
 		fallbackWon:       counter("fallback_won_total", "External HTTP fallback reads that supplied the winning response.", "peer"),
 		fallbackResults:   counter("fallback_results_total", "External HTTP fallback read outcomes.", "peer", "result"),
-		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "direct", "fallback", "pinata"),
+		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "flight", "direct", "fallback", "pinata"),
+		readAdmissions:    counter("gateway_read_admissions_total", "Shared gateway read admission outcomes.", "result"),
+		warmJoins:         counter("warm_joins_total", "Gateway reads joining or reusing an existing engine flight by readiness.", "state", "readiness"),
 		active:            prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_active", Help: "Direct tasks including pending writes."}, []string{"priority"}),
 		copycatEntries:    prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_copycat_entries", Help: "Verified copycat cache entries by tier."}, []string{"tier"}),
 		copycatBytes:      prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_copycat_bytes", Help: "Verified copycat cache bytes by tier."}, []string{"tier"}),
+		readers:           prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_gateway_readers", Help: "Shared gateway read jobs, followers and reserved payload slots."}, []string{"kind"}),
 		latency:           prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "ipfs_accelerator_gateway_duration_seconds", Help: "Time spent serving public requests, including writes.", Buckets: []float64{.005, .025, .1, .2, .5, 1, 2, 3, 5, 10}}, []string{"route"}),
+		readQueue:         prometheus.NewHistogramVec(prometheus.HistogramOpts{Name: "ipfs_accelerator_gateway_read_queue_seconds", Help: "Time an independent gateway read waited for a payload slot.", Buckets: []float64{0, .005, .025, .05, .1, .15, .2, .5, 1}}, []string{"outcome"}),
 	}
-	reg.MustRegister(o.active, o.copycatEntries, o.copycatBytes, o.latency)
+	reg.MustRegister(o.active, o.copycatEntries, o.copycatBytes, o.readers, o.latency, o.readQueue)
 	for p := background; p <= demandPriority; p++ {
 		o.active.WithLabelValues(p.String()).Set(0)
 	}
 	for _, tier := range []string{"hot", "speculative", "gateway"} {
 		o.copycatEntries.WithLabelValues(tier).Set(0)
 		o.copycatBytes.WithLabelValues(tier).Set(0)
+	}
+	for _, kind := range []string{"jobs", "followers", "reserved", "capacity"} {
+		o.readers.WithLabelValues(kind).Set(0)
 	}
 	o.handler = promhttp.HandlerFor(reg, promhttp.HandlerOpts{DisableCompression: true, MaxRequestsInFlight: 2})
 	return o
