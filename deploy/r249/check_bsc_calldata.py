@@ -56,6 +56,7 @@ def inspect(item):
                 raise ValueError("missing transaction")
             inp = txobj.get("input") or ""
             plaintext = obs.extract_ipfs_texts(inp)
+            row.pop("error", None)
             row.update({
                 "to": txobj.get("to"), "method": inp[:10], "input_bytes": max(0, len(inp) // 2 - 1),
                 "plaintext_cids": plaintext,

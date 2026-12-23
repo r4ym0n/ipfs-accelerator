@@ -14,6 +14,7 @@ def load_module(name, filename):
 
 obs = load_module("r249_obs", "observe_active_perception.py")
 scanner_compare = load_module("r249_scanner_compare", "compare_scanner_events.py")
+calldata = load_module("r249_calldata", "check_bsc_calldata.py")
 
 CID = "bafkreibi4qdb4btsyyw3avl37pwycodexcr4tegsap5atvcy6weo3ydjrq"
 
@@ -83,3 +84,20 @@ def test_rediscovered_backfill_edge_resumes_predecessors(monkeypatch):
     assert "b" not in scanned
     obs.scan_ad("a", 0, "test", {}, stop, scanned, threading.Lock(), 0)
     assert scanned["b"] == 1
+
+
+def test_calldata_fallback_success_clears_error(monkeypatch):
+    calls = []
+
+    def fake_fetch(rpc, tx):
+        calls.append((rpc, tx))
+        if len(calls) == 1:
+            return None
+        return {"input": "0x", "to": "0x0"}
+
+    monkeypatch.setattr(calldata, "fetch_tx", fake_fetch)
+    monkeypatch.setattr(calldata.time, "sleep", lambda _seconds: None)
+    job = {"tx": "0xabc", "tokens": set(), "metadata_cids": set(), "sources": set()}
+    row = calldata.inspect(("0xabc", job))
+    assert "error" not in row
+    assert row["rpc"] == calldata.RPCS[1]
