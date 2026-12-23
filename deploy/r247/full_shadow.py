@@ -315,7 +315,7 @@ def join_queue_workers(q,workers,timeout,priority=False):
     return sum(w.is_alive() for w in workers)
 
 def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n=8,rate=12.0,drain=60):
-    os.makedirs(os.path.dirname(outpath),exist_ok=True)
+    os.makedirs(os.path.dirname(outpath) or '.',exist_ok=True)
     suffix=str(os.getpid());shadow_name='r247-shadow-'+suffix;event_name='r247-event-'+suffix
     shadow_api=event_api=None
     signal.signal(signal.SIGTERM,lambda signum,frame:sys.exit(128+signum))
