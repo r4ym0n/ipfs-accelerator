@@ -32,7 +32,7 @@ def load(path):
     return rows
 
 def summarize(rows):
-    entries={};probes={};shadow_images={};baseline_meta={};baseline_images={};creates=[]
+    entries={};probes={};initial_probes={};shadow_images={};baseline_meta={};baseline_images={};creates=[]
     counts=collections.Counter(r.get('kind') for r in rows)
     start=next((r for r in rows if r.get('kind')=='start'),{})
     summary=next((r for r in rows if r.get('kind')=='summary'),{})
@@ -44,7 +44,9 @@ def summarize(rows):
                 info={'scan_t':r['t'],'published_t':lm,'ad':r.get('ad'),'page':r.get('page'),'index':i,'n':r.get('n')}
                 if mh not in entries:entries[mh]=info
                 elif lm and (not entries[mh].get('published_t') or lm<entries[mh]['published_t']):entries[mh]['published_t']=lm
-        elif r.get('kind')=='probe_result' and r.get('mh'):probes[r['mh']]=r
+        elif r.get('kind')=='probe_result' and r.get('mh'):
+            probes[r['mh']]=r
+            initial_probes.setdefault(r['mh'],r)
         elif r.get('kind')=='image_result' and r.get('meta_mh'):shadow_images[r['meta_mh']]=r
         elif r.get('kind')=='baseline_metadata_result' and r.get('mh'):baseline_meta.setdefault(r['mh'],r)
         elif r.get('kind')=='baseline_image_result' and r.get('meta_mh'):baseline_images[r['meta_mh']]=r
@@ -124,7 +126,7 @@ def summarize(rows):
     baseline_statuses=collections.Counter(str(r.get('status')) for r in baseline_meta.values() if r.get('status'))
     fresh_scan_delays=[];backlog_scan_delays=[];steady_scan_delays=[];startup_scan_delays=[]
     warm_t=(start.get('t') or 0)+30
-    for p in probes.values():
+    for p in initial_probes.values():
         lm=parse_http_date(p.get('entry_last_modified',''))
         delay=p.get('scan_to_probe_ms')
         if lm and isinstance(delay,(int,float)):
@@ -143,17 +145,17 @@ def summarize(rows):
       'scan_ads':counts['scan_ad'],'scan_pages':counts['scan_page'],'scan_truncated':counts['scan_truncated'],
       'entry_hashes_unique':len(entries),'probes':len(probes),'probe_rate_config':start.get('probe_rate'),
       'probe_statuses':dict(probe_statuses),'probe_errors':dict(probe_errors),'verified_kinds':dict(probe_kinds),
-      'probe_ms_p50':median([r.get('ms') for r in probes.values() if r.get('ms') is not None]),
-      'probe_ms_p90':pct([r.get('ms') for r in probes.values() if r.get('ms') is not None],.9),
-      'scan_to_probe_ms_p50':median([r.get('scan_to_probe_ms') for r in probes.values() if r.get('scan_to_probe_ms') is not None]),
-      'scan_to_probe_ms_p90':pct([r.get('scan_to_probe_ms') for r in probes.values() if r.get('scan_to_probe_ms') is not None],.9),
-      'scan_to_probe_ms_max':max([r.get('scan_to_probe_ms') for r in probes.values() if r.get('scan_to_probe_ms') is not None] or [None]),
+      'probe_ms_p50':median([r.get('ms') for r in initial_probes.values() if r.get('ms') is not None]),
+      'probe_ms_p90':pct([r.get('ms') for r in initial_probes.values() if r.get('ms') is not None],.9),
+      'scan_to_probe_ms_p50':median([r.get('scan_to_probe_ms') for r in initial_probes.values() if r.get('scan_to_probe_ms') is not None]),
+      'scan_to_probe_ms_p90':pct([r.get('scan_to_probe_ms') for r in initial_probes.values() if r.get('scan_to_probe_ms') is not None],.9),
+      'scan_to_probe_ms_max':max([r.get('scan_to_probe_ms') for r in initial_probes.values() if r.get('scan_to_probe_ms') is not None] or [None]),
       'fresh_scan_to_probe_ms_p50':median(fresh_scan_delays),'fresh_scan_to_probe_ms_p90':pct(fresh_scan_delays,.9),
       'backlog_scan_to_probe_ms_p50':median(backlog_scan_delays),'backlog_scan_to_probe_ms_p90':pct(backlog_scan_delays,.9),
       'steady_scan_to_probe_ms_p50':median(steady_scan_delays),'steady_scan_to_probe_ms_p90':pct(steady_scan_delays,.9),
       'startup_scan_to_probe_ms_p50':median(startup_scan_delays),'startup_scan_to_probe_ms_p90':pct(startup_scan_delays,.9),
-      'probe_rate_wait_ms_p50':median([r.get('rate_wait_ms') for r in probes.values() if r.get('rate_wait_ms') is not None]),
-      'probe_rate_wait_ms_p90':pct([r.get('rate_wait_ms') for r in probes.values() if r.get('rate_wait_ms') is not None],.9),
+      'probe_rate_wait_ms_p50':median([r.get('rate_wait_ms') for r in initial_probes.values() if r.get('rate_wait_ms') is not None]),
+      'probe_rate_wait_ms_p90':pct([r.get('rate_wait_ms') for r in initial_probes.values() if r.get('rate_wait_ms') is not None],.9),
       'probe_read_bytes':sum(r.get('read',0) for r in probes.values()),
       'token_metadata_validated':sum(1 for r in probes.values() if r.get('content_kind') in ('raw_token_ipfs','pb_token_ipfs')),
       'shadow_images_attempted':len(shadow_images),'shadow_images_complete':len(complete_shadow),

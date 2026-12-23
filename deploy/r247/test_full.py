@@ -1,4 +1,5 @@
 import hashlib,queue,unittest
+from unittest import mock
 import analyze_full,full_shadow as f,multichain_shadow as base
 
 class TestFull(unittest.TestCase):
@@ -26,6 +27,43 @@ class TestFull(unittest.TestCase):
         self.assertEqual(q.qsize(),1)
         self.assertEqual(state.counts['entry_duplicates'],1)
         self.assertEqual(state.counts['probe_enqueued'],1)
+
+    def test_probe_retries_transient_500_once(self):
+        mh=self.mh(b'meta');state=f.State();q=queue.Queue()
+        item={'mh':mh,'t':1,'ad':'a','page':0,'last_modified':''}
+        def response(status):
+            r=mock.Mock();r.status_code=status;r.raw=mock.Mock();r.raw.read.return_value=b'';return r
+        session=mock.Mock();session.get.side_effect=[response(500),response(206)]
+        with mock.patch.object(f.time,'sleep'):
+            f.probe_one(item,'http://kubo',state,q,mock.Mock(),session)
+        row=state.probes[mh]
+        self.assertEqual(row['attempts'],2)
+        self.assertEqual(row['status'],206)
+        self.assertEqual(session.get.call_count,2)
+
+    def test_probe_404_is_delayed_retry_not_immediate_retry(self):
+        mh=self.mh(b'meta');state=f.State();imageq=queue.Queue();retryq=queue.Queue()
+        item={'mh':mh,'t':1,'ad':'a','page':0,'last_modified':''}
+        r=mock.Mock();r.status_code=404;r.raw=mock.Mock();r.raw.read.return_value=b''
+        session=mock.Mock();session.get.return_value=r
+        f.probe_one(item,'http://kubo',state,imageq,mock.Mock(),session,retryq)
+        row=state.probes[mh]
+        self.assertEqual(row['attempts'],1)
+        self.assertEqual(row['retry_scheduled'],1)
+        self.assertEqual(session.get.call_count,1)
+        retry=retryq.get_nowait()
+        self.assertEqual(retry['retry_round'],1)
+        self.assertGreater(retry['not_before'],1)
+
+    def test_bitswap_baseline_transport_does_not_use_gateway(self):
+        mh=self.mh(b'meta');cid=f.probe.rawcid(mh);state=f.State();q=queue.Queue()
+        job={'cid':cid,'mh':mh,'mint':'m','event_t':1.0}
+        with mock.patch.object(f,'fetch_bitswap_block',return_value={'error':'missing'}) as bitswap,\
+             mock.patch.object(f,'fetch_exact_block') as gateway:
+            f.baseline_one(job,'http://kubo',state,q,mock.Mock(),'bitswap')
+        self.assertEqual(bitswap.call_count,3)
+        gateway.assert_not_called()
+        self.assertEqual(state.baseline_meta[mh]['transport'],'bitswap')
 
     def test_repeat_metrics_stay_empty_without_repeat_events(self):
         mh=self.mh(b'meta')

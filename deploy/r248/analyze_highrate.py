@@ -1,0 +1,78 @@
+"""R248 high-rate shadow summary, extending the R247 full-candidate analysis."""
+import collections,json,os,statistics,sys
+
+ROOT=os.path.abspath(os.path.join(os.path.dirname(__file__),'../..'))
+sys.path.insert(0,os.path.join(ROOT,'deploy/r247'))
+sys.path.insert(0,os.path.join(ROOT,'deploy/r246'))
+import analyze_full
+
+def median(xs):return round(statistics.median(xs),2) if xs else None
+def pct(xs,q):
+    if not xs:return None
+    xs=sorted(xs);return round(xs[min(len(xs)-1,int((len(xs)-1)*q))],2)
+
+def summarize(path):
+    rows=analyze_full.load(path)
+    out=analyze_full.summarize(rows)
+    start=next((r for r in rows if r.get('kind')=='start'),{})
+    scan_end=next((r for r in rows if r.get('kind')=='scan_end'),{})
+    probes=[r for r in rows if r.get('kind')=='probe_result']
+    baselines=[r for r in rows if r.get('kind')=='baseline_metadata_result']
+    firsts=[r for r in out['correlated'] if r.get('first')]
+    scan_firsts=[r for r in firsts if r.get('entry_before_scan')]
+    hit_firsts=[r for r in scan_firsts if r.get('shadow_image_ready_before')]
+    initial_probe_rows=[r for r in probes if not r.get('retry_round')]
+    service=[r['ms']/1000 for r in initial_probe_rows if isinstance(r.get('ms'),(int,float))]
+    scan_seconds=(scan_end.get('t')-start.get('t')) if start and scan_end else None
+    probe_span=(max(r['t'] for r in probes)-min(r['t'] for r in probes)) if len(probes)>1 else None
+    final_by_mh={r.get('mh'):r for r in probes}
+    initial_404={r.get('mh') for r in initial_probe_rows if r.get('status')==404}
+    retry_converted=sum(1 for mh in initial_404 if final_by_mh.get(mh,{}).get('verified'))
+    http_requests=sum(r.get('attempts',1) for r in probes)
+    out.update({
+      'baseline_transport':start.get('baseline_transport'),
+      'baseline_worker_count':start.get('baseline_workers'),
+      'baseline_peer_connect':next((r for r in rows if r.get('kind')=='baseline_peer_connect'),None),
+      'scan_seconds':round(scan_seconds,2) if scan_seconds else None,
+      'probe_achieved_rate':round(len(probes)/probe_span,2) if probe_span else None,
+      'probe_http_achieved_rate':round(http_requests/probe_span,2) if probe_span else None,
+      'probe_mean_ms':round(statistics.mean(r['ms'] for r in initial_probe_rows if r.get('ms') is not None),2) if initial_probe_rows else None,
+      'probe_attempts':dict(collections.Counter(str(r.get('attempts',1)) for r in probes)),
+      'probe_retry_rounds':dict(collections.Counter(str(r.get('retry_round',0)) for r in probes)),
+      'initial_404':len(initial_404),
+      'initial_404_retry_converted':retry_converted,
+      'probe_http_requests':http_requests,
+      'requests_per_first_shadow_image':round(http_requests/len(hit_firsts),2) if hit_firsts else None,
+      'probe_worker_estimated_capacity':round(start.get('probe_workers',0)/statistics.mean(service),2) if service else None,
+      'baseline_errors':dict(collections.Counter(r.get('error') for r in baselines if r.get('error'))),
+      'baseline_attempts':dict(collections.Counter(str(r.get('attempts')) for r in baselines)),
+      'baseline_verified':sum(bool(r.get('verified')) for r in baselines),
+      'baseline_ms_p50':median([r.get('ms') for r in baselines if r.get('ms') is not None]),
+      'baseline_ms_p90':pct([r.get('ms') for r in baselines if r.get('ms') is not None],.9),
+      'first_scan_before':len(scan_firsts),
+      'first_scan_before_shadow_hit':len(hit_firsts),
+      'scan_before_conversion_pct':round(len(hit_firsts)/len(scan_firsts)*100,2) if scan_firsts else None,
+    })
+    misses=[]
+    probe_by_mh={r.get('mh'):r for r in probes}
+    for row in scan_firsts:
+        if row.get('shadow_image_ready_before'):continue
+        probe=probe_by_mh.get(row['mh'])
+        item={'mint':row.get('mint'),'mh':row.get('mh'),'entry_scan_lead_ms':row.get('entry_scan_lead_ms')}
+        if not probe:item['reason']='not_probed'
+        else:
+            item.update({'status':probe.get('status'),'content_kind':probe.get('content_kind'),
+                         'scan_to_probe_ms':probe.get('scan_to_probe_ms'),'validated_delta_s':round((probe.get('validated_t') or probe.get('done_t',0))-row['t'],2) if probe.get('verified') else None})
+            if row.get('shadow_image_done_t'):item['image_delta_s']=round(row['shadow_image_done_t']-row['t'],2)
+            item['reason']='late_or_incomplete'
+        misses.append(item)
+    out['scan_before_misses']=misses
+    return out
+
+def main(path,outpath=None):
+    result=summarize(path)
+    text=json.dumps(result,ensure_ascii=False,sort_keys=True,separators=(',',':'))
+    if outpath:open(outpath,'w').write(text+'\n')
+    else:print(text)
+
+if __name__=='__main__':main(sys.argv[1],sys.argv[2] if len(sys.argv)>2 else None)

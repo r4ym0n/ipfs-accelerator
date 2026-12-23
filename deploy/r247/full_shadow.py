@@ -14,6 +14,7 @@ for path in (ROOT+'/fetchd/src',ROOT+'/deploy/field',ROOT+'/deploy/r129',ROOT+'/
 import fetchd,probe,multichain_shadow as base
 
 GATEWAY=base.GATEWAY
+PINATA_PEER='/dns4/bitswap-v3.pinata.cloud/tcp/443/wss/p2p/Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
 base_emit=base.emit
 
 def emit(row):
@@ -100,7 +101,7 @@ def write_block(api,cid,block):
         return 'written' if fetchd.same_cid(json.loads(receipt).get('Key',''),cid) else 'wrong_receipt'
     except Exception:return 'failed'
 
-def probe_one(item,api,state,imageq,limiter,session):
+def probe_one(item,api,state,imageq,limiter,session,retryq=None):
     mh=item['mh'];started=time.time()
     row={'kind':'probe_result','t':started,'mh':mh,'ad':item['ad'],'page':item['page'],
          'entry_t':item['t'],'entry_last_modified':item.get('last_modified',''),
@@ -109,19 +110,27 @@ def probe_one(item,api,state,imageq,limiter,session):
     except ValueError:
         row['error']='multihash';row['done_t']=time.time();emit(row);return
     row['cid']=cid
-    rate_start=time.monotonic();limiter.acquire()
-    row['rate_wait_ms']=round((time.monotonic()-rate_start)*1000,2)
-    mono=time.monotonic()
-    try:
-        r=session.get(GATEWAY+'/ipfs/'+cid+'?format=raw',stream=True,timeout=(2,4),
-                      headers={'Accept':'application/vnd.ipld.raw','Range':'bytes=0-4095','User-Agent':'ipfs-accelerator-lab/1'})
-        row['status']=r.status_code
-        data=b''
-        if r.status_code in (200,206):
-            r.raw.decode_content=True;data=r.raw.read(4096)
-        r.close()
-    except Exception as e:
-        row['error']=type(e).__name__;data=b''
+    mono=time.monotonic();data=b'';last_error='';rate_wait=0.0;quick_transient={429,500,502,503,504};saw429=False
+    for attempt in range(2):
+        rate_start=time.monotonic();limiter.acquire()
+        rate_wait+=(time.monotonic()-rate_start)*1000
+        last_error=''
+        try:
+            r=session.get(GATEWAY+'/ipfs/'+cid+'?format=raw',stream=True,timeout=(2,4),
+                          headers={'Accept':'application/vnd.ipld.raw','Range':'bytes=0-4095','User-Agent':'ipfs-accelerator-lab/1'})
+            row['status']=r.status_code
+            if r.status_code==429:saw429=True
+            data=b''
+            if r.status_code in (200,206):
+                r.raw.decode_content=True;data=r.raw.read(4096)
+            r.close()
+        except Exception as e:
+            last_error=type(e).__name__;data=b''
+        row['attempts']=attempt+1
+        if row.get('status') in (200,206) or (row.get('status') not in quick_transient and not last_error):break
+        if attempt==0:time.sleep(.75)
+    row['rate_wait_ms']=round(rate_wait,2)
+    if last_error:row['error']=last_error
     validated_t=None
     if data:
         row['read']=len(data)
@@ -149,20 +158,42 @@ def probe_one(item,api,state,imageq,limiter,session):
                             row['image_queued']='full'
                             with state.lock:state.counts['image_queue_drop']=state.counts.get('image_queue_drop',0)+1
                     else:row['image_queued']='duplicate'
-    if row.get('status')==429:limiter.backoff(10)
+    if saw429:limiter.backoff(10)
     row['ms']=round((time.monotonic()-mono)*1000,2)
     row['done_t']=time.time()
+    retry_round=item.get('retry_round',0);row['retry_round']=retry_round
+    if row.get('status')==404 and retryq is not None and retry_round<2:
+        retry=dict(item);retry['retry_round']=retry_round+1
+        retry['not_before']=time.time()+(15 if retry_round==0 else 30)
+        try:
+            retryq.put_nowait(retry);row['retry_scheduled']=retry['retry_round']
+            with state.lock:state.counts['retry_scheduled']=state.counts.get('retry_scheduled',0)+1
+        except queue.Full:
+            with state.lock:state.counts['retry_queue_drop']=state.counts.get('retry_queue_drop',0)+1
     with state.lock:state.probes[mh]=row.copy()
     emit(row)
 
-def probe_workers(n,probeq,api,state,imageq,rate):
-    limiter=RateLimiter(rate)
+def retry_workers(n,retryq,api,state,imageq,limiter):
+    def run():
+        session=requests.Session();session.headers.update({'User-Agent':'ipfs-accelerator-lab/1'})
+        while True:
+            item=retryq.get()
+            if item is None:return
+            wait=item.get('not_before',0)-time.time()
+            if wait>0:time.sleep(wait)
+            probe_one(item,api,state,imageq,limiter,session,retryq)
+    workers=[threading.Thread(target=run,daemon=True) for _ in range(n)]
+    for w in workers:w.start()
+    return workers
+
+def probe_workers(n,probeq,api,state,imageq,rate,limiter=None,retryq=None):
+    limiter=limiter or RateLimiter(rate)
     def run():
         session=requests.Session();session.headers.update({'User-Agent':'ipfs-accelerator-lab/1'})
         while True:
             item=probeq.get()
             if item[2] is None:return
-            probe_one(item[2],api,state,imageq,limiter,session)
+            probe_one(item[2],api,state,imageq,limiter,session,retryq)
     workers=[threading.Thread(target=run,daemon=True) for _ in range(n)]
     for w in workers:w.start()
     return workers
@@ -197,7 +228,23 @@ def fetch_exact_block(session,cid,max_bytes=65536):
     out['verified']=bool(data) and fetchd.verify_block(fetchd.decode_cid(cid),data)
     return out
 
-def baseline_one(job,api,state,imageq,session):
+def fetch_bitswap_block(api,cid,max_bytes=65536):
+    out={}
+    try:
+        r=requests.post(api+'/api/v0/block/get',params={'arg':cid},stream=True,timeout=(1,5))
+        out['status']=r.status_code
+        data=b''
+        if r.status_code==200:data=r.raw.read(max_bytes+1)
+        r.close()
+    except Exception as e:
+        return {'error':type(e).__name__}
+    if len(data)>max_bytes:
+        out['error']='too_large';return out
+    out['data']=data
+    out['verified']=bool(data) and fetchd.verify_block(fetchd.decode_cid(cid),data)
+    return out
+
+def baseline_one(job,api,state,imageq,session,transport='gateway'):
     cid=job['cid'];mh=job['mh'];started=time.time();mono=time.monotonic()
     row={'kind':'baseline_metadata_result','t':started,'event_t':job['event_t'],'mint':job['mint'],'cid':cid,'mh':mh,
          'queue_ms':round((started-job['event_t'])*1000,2)}
@@ -209,8 +256,9 @@ def baseline_one(job,api,state,imageq,session):
     except ValueError:pass
     got={};transient={401,403,404,429,500,502,503,504}
     for attempt in range(3):
-        got=fetch_exact_block(session,fetch_cid)
-        if got.get('verified') or (got.get('status') not in transient and not got.get('error')):break
+        got=fetch_bitswap_block(api,fetch_cid) if transport=='bitswap' else fetch_exact_block(session,fetch_cid)
+        retry=not got.get('verified') if transport=='bitswap' else got.get('status') in transient or bool(got.get('error'))
+        if got.get('verified') or not retry:break
         if attempt<2:time.sleep(.5*(attempt+1))
     row['attempts']=attempt+1
     for key in ('status','error'):
@@ -239,18 +287,19 @@ def baseline_one(job,api,state,imageq,session):
                         row['image_queued']='full'
                         with state.lock:state.counts['baseline_image_queue_drop']=state.counts.get('baseline_image_queue_drop',0)+1
                 else:row['image_queued']='duplicate'
+    row['transport']=transport
     row['ms']=round((time.monotonic()-mono)*1000,2)
     row['done_t']=time.time()
     with state.lock:state.baseline_meta[mh]=row.copy()
     emit(row)
 
-def baseline_workers(n,eventq,api,state,imageq):
+def baseline_workers(n,eventq,api,state,imageq,transport='gateway'):
     def run():
         session=requests.Session();session.headers.update({'User-Agent':'ipfs-accelerator-lab/1'})
         while True:
             job=eventq.get()
             if job is None:return
-            baseline_one(job,api,state,imageq,session)
+            baseline_one(job,api,state,imageq,session,transport)
     workers=[threading.Thread(target=run,daemon=True) for _ in range(n)]
     for w in workers:w.start()
     return workers
@@ -264,8 +313,11 @@ def pre_state(state,mh,now):
         write_done=prow.get('metadata_write_done_t') or prow.get('done_t',0)
         if prow.get('metadata_write')=='written' and write_done<now:
             row['shadow_metadata_ready_before']=True;row['shadow_metadata_lead_ms']=round((now-write_done)*1000,2)
-    if irow and irow.get('complete') and irow.get('done_t',0)<now:
-        row['shadow_image_ready_before']=True;row['shadow_image_lead_ms']=round((now-irow['done_t'])*1000,2)
+    if irow and irow.get('complete'):
+        bind_t=(prow or {}).get('validated_t') or (prow or {}).get('metadata_write_done_t') or (prow or {}).get('done_t',0)
+        ready_t=max(irow.get('done_t',0),bind_t)
+        if bind_t and ready_t<now:
+            row['shadow_image_ready_before']=True;row['shadow_image_lead_ms']=round((now-ready_t)*1000,2)
     return row
 
 async def listen(seconds,state,eventq):
@@ -314,9 +366,19 @@ def join_queue_workers(q,workers,timeout,priority=False):
     for w in workers:w.join(max(0,deadline-time.monotonic()))
     return sum(w.is_alive() for w in workers)
 
-def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n=8,rate=12.0,drain=60):
+def connect_peer(api,peer):
+    row={'kind':'baseline_peer_connect','t':time.time(),'peer':peer}
+    mono=time.monotonic()
+    try:
+        r=requests.post(api+'/api/v0/swarm/connect',params={'arg':peer},timeout=(1,5))
+        row['status']=r.status_code;row['ok']='success' in r.text.lower()
+    except Exception as e:row['error']=type(e).__name__
+    row['ms']=round((time.monotonic()-mono)*1000,2)
+    emit(row)
+
+def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n=8,rate=12.0,drain=60,baseline_transport='gateway',baseline_workers_n=2,name_prefix='r247'):
     os.makedirs(os.path.dirname(outpath) or '.',exist_ok=True)
-    suffix=str(os.getpid());shadow_name='r247-shadow-'+suffix;event_name='r247-event-'+suffix
+    suffix=str(os.getpid());shadow_name=name_prefix+'-shadow-'+suffix;event_name=name_prefix+'-event-'+suffix
     shadow_api=event_api=None
     signal.signal(signal.SIGTERM,lambda signum,frame:sys.exit(128+signum))
     stop=threading.Event()
@@ -326,15 +388,19 @@ def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n
         with base.locked_output(outpath) as out:
             base.OUT=out
             state=State();state.max_backfill=backfill
-            probeq=queue.PriorityQueue(maxsize=32768);imageq=queue.Queue(maxsize=1024)
+            probeq=queue.PriorityQueue(maxsize=32768);retryq=queue.Queue(maxsize=2048);imageq=queue.Queue(maxsize=1024)
             eventq=queue.Queue(maxsize=1024);baseline_imageq=queue.Queue(maxsize=1024)
             emit({'kind':'start','t':time.time(),'seconds':seconds,'backfill':backfill,'probe_workers':workers_n,
-                  'probe_rate':rate,'drain':drain,'max_pages':base.MAX_PAGES,'max_image_bytes':base.MAX_IMAGE_BYTES})
+                  'probe_rate':rate,'drain':drain,'max_pages':base.MAX_PAGES,'max_image_bytes':base.MAX_IMAGE_BYTES,
+                  'baseline_transport':baseline_transport,'baseline_workers':baseline_workers_n})
+            if baseline_transport=='bitswap':connect_peer(event_api,PINATA_PEER)
             scan=threading.Thread(target=base.scan_loop,args=(seconds,state,probeq,stop),daemon=True)
             scan.start()
-            probes=probe_workers(workers_n,probeq,shadow_api,state,imageq,rate)
+            limiter=RateLimiter(rate)
+            probes=probe_workers(workers_n,probeq,shadow_api,state,imageq,rate,limiter,retryq)
+            retryers=retry_workers(2,retryq,shadow_api,state,imageq,limiter)
             imagers=[threading.Thread(target=image_worker,args=(imageq,shadow_api,state,False),daemon=True) for _ in range(2)]
-            baselines=baseline_workers(2,eventq,event_api,state,baseline_imageq)
+            baselines=baseline_workers(baseline_workers_n,eventq,event_api,state,baseline_imageq,baseline_transport)
             baseline_imagers=[threading.Thread(target=image_worker,args=(baseline_imageq,event_api,state,True),daemon=True) for _ in range(2)]
             for w in imagers+baseline_imagers:w.start()
             try:asyncio.run(listen(seconds,state,eventq))
@@ -342,13 +408,14 @@ def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n
                 stop.set();scan.join(timeout=20)
                 scan_alive=scan.is_alive()
                 probe_alive=join_queue_workers(probeq,probes,drain,True)
+                retry_alive=join_queue_workers(retryq,retryers,drain)
                 baseline_alive=join_queue_workers(eventq,baselines,max(10,drain//3))
                 image_alive=join_queue_workers(imageq,imagers,max(10,drain//2))
                 baseline_image_alive=join_queue_workers(baseline_imageq,baseline_imagers,max(10,drain//2))
-                unfinished={'scan':scan_alive,'probe_workers':probe_alive,'baseline_workers':baseline_alive,
+                unfinished={'scan':scan_alive,'probe_workers':probe_alive,'retry_workers':retry_alive,'baseline_workers':baseline_alive,
                             'image_workers':image_alive,'baseline_image_workers':baseline_image_alive,
-                            'probe_queue':probeq.qsize(),'image_queue':imageq.qsize(),'event_queue':eventq.qsize(),'baseline_image_queue':baseline_imageq.qsize()}
-                if scan_alive or probe_alive or baseline_alive or image_alive or baseline_image_alive:
+                            'probe_queue':probeq.qsize(),'retry_queue':retryq.qsize(),'image_queue':imageq.qsize(),'event_queue':eventq.qsize(),'baseline_image_queue':baseline_imageq.qsize()}
+                if scan_alive or probe_alive or retry_alive or baseline_alive or image_alive or baseline_image_alive:
                     emit({'kind':'warning','reason':'shutdown_workers_unfinished',**unfinished})
                 emit({'kind':'shutdown','t':time.time(),**unfinished})
             with state.lock:counts=dict(state.counts)
@@ -368,4 +435,7 @@ if __name__=='__main__':
          int(sys.argv[3]) if len(sys.argv)>3 else 24,
          int(sys.argv[4]) if len(sys.argv)>4 else 8,
          float(sys.argv[5]) if len(sys.argv)>5 else 12.0,
-         int(sys.argv[6]) if len(sys.argv)>6 else 60)
+         int(sys.argv[6]) if len(sys.argv)>6 else 60,
+         sys.argv[7] if len(sys.argv)>7 else 'gateway',
+         int(sys.argv[8]) if len(sys.argv)>8 else 2,
+         sys.argv[9] if len(sys.argv)>9 else 'r247')
