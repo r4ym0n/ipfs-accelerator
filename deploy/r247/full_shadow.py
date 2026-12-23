@@ -33,20 +33,25 @@ def content_key(cid):
 class RateLimiter:
     def __init__(self,rate):
         self.rate=float(rate);self.capacity=max(1.0,self.rate);self.tokens=self.capacity
-        self.updated=time.monotonic();self.lock=threading.Lock()
+        self.updated=time.monotonic();self.cooldown_until=0.0;self.lock=threading.Lock()
     def acquire(self):
         while True:
             with self.lock:
                 now=time.monotonic()
-                self.tokens=min(self.capacity,self.tokens+(now-self.updated)*self.rate)
-                self.updated=now
-                if self.tokens>=1:
-                    self.tokens-=1
-                    return
-                wait=(1-self.tokens)/self.rate
+                if now<self.cooldown_until:
+                    wait=self.cooldown_until-now
+                else:
+                    self.tokens=min(self.capacity,self.tokens+(now-self.updated)*self.rate)
+                    self.updated=now
+                    if self.tokens>=1:
+                        self.tokens-=1
+                        return
+                    wait=(1-self.tokens)/self.rate
             time.sleep(min(wait,.25))
     def backoff(self,seconds):
-        with self.lock:self.tokens=min(self.tokens,0)-self.rate*seconds
+        with self.lock:
+            self.cooldown_until=max(self.cooldown_until,time.monotonic()+seconds)
+            self.tokens=0.0;self.updated=self.cooldown_until
 
 class State:
     def __init__(self):
@@ -58,7 +63,7 @@ class State:
         self.event_counts={};self.baseline_jobs=set()
         self.baseline_meta={};self.baseline_images={};self.baseline_image_jobs=set()
         self.max_probe_queue=0;self.max_image_queue=0;self.max_event_queue=0
-        self.probe_seq=0
+        self.probe_seq=0;self.retry_pending=0;self.retry_inflight=0
 
     def probe_priority(self,info):
         try:published=email.utils.parsedate_to_datetime(info.get('last_modified','')).timestamp()
@@ -101,6 +106,18 @@ def write_block(api,cid,block):
         return 'written' if fetchd.same_cid(json.loads(receipt).get('Key',''),cid) else 'wrong_receipt'
     except Exception:return 'failed'
 
+def schedule_retry(retry,delay,retryq,state):
+    with state.lock:state.retry_pending+=1
+    def fire():
+        with state.lock:
+            state.retry_pending-=1;state.retry_inflight+=1
+        retryq.put(retry)
+    timer=threading.Timer(delay,fire);timer.daemon=True
+    try:timer.start();return True
+    except Exception:
+        with state.lock:state.retry_pending-=1
+        return False
+
 def probe_one(item,api,state,imageq,limiter,session,retryq=None):
     mh=item['mh'];started=time.time()
     row={'kind':'probe_result','t':started,'mh':mh,'ad':item['ad'],'page':item['page'],
@@ -110,16 +127,17 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
     except ValueError:
         row['error']='multihash';row['done_t']=time.time();emit(row);return
     row['cid']=cid
-    mono=time.monotonic();data=b'';last_error='';rate_wait=0.0;quick_transient={429,500,502,503,504};saw429=False
+    mono=time.monotonic();data=b'';last_error='';rate_wait=0.0;quick_transient={429,500,502,503,504};attempt_ts=[]
     for attempt in range(2):
         rate_start=time.monotonic();limiter.acquire()
         rate_wait+=(time.monotonic()-rate_start)*1000
         last_error=''
+        attempt_ts.append(time.time())
         try:
             r=session.get(GATEWAY+'/ipfs/'+cid+'?format=raw',stream=True,timeout=(2,4),
                           headers={'Accept':'application/vnd.ipld.raw','Range':'bytes=0-4095','User-Agent':'ipfs-accelerator-lab/1'})
             row['status']=r.status_code
-            if r.status_code==429:saw429=True
+            if r.status_code==429:limiter.backoff(10)
             data=b''
             if r.status_code in (200,206):
                 r.raw.decode_content=True;data=r.raw.read(4096)
@@ -130,6 +148,7 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
         if row.get('status') in (200,206) or (row.get('status') not in quick_transient and not last_error):break
         if attempt==0:time.sleep(.75)
     row['rate_wait_ms']=round(rate_wait,2)
+    row['attempt_ts']=attempt_ts
     if last_error:row['error']=last_error
     if row.get('status')==404 and not data:
         bitswap_start=time.monotonic();got=fetch_bitswap_block(api,cid,4096)
@@ -165,18 +184,14 @@ def probe_one(item,api,state,imageq,limiter,session,retryq=None):
                             row['image_queued']='full'
                             with state.lock:state.counts['image_queue_drop']=state.counts.get('image_queue_drop',0)+1
                     else:row['image_queued']='duplicate'
-    if saw429:limiter.backoff(10)
     row['ms']=round((time.monotonic()-mono)*1000,2)
     row['done_t']=time.time()
     retry_round=item.get('retry_round',0);row['retry_round']=retry_round
     if row.get('status')==404 and not row.get('verified') and retryq is not None and retry_round<2:
         retry=dict(item);retry['retry_round']=retry_round+1
-        retry['not_before']=time.time()+(30 if retry_round==0 else 60)
-        try:
-            retryq.put_nowait(retry);row['retry_scheduled']=retry['retry_round']
+        if schedule_retry(retry,30 if retry_round==0 else 60,retryq,state):
+            row['retry_scheduled']=retry['retry_round']
             with state.lock:state.counts['retry_scheduled']=state.counts.get('retry_scheduled',0)+1
-        except queue.Full:
-            with state.lock:state.counts['retry_queue_drop']=state.counts.get('retry_queue_drop',0)+1
     with state.lock:state.probes[mh]=row.copy()
     emit(row)
 
@@ -186,9 +201,9 @@ def retry_workers(n,retryq,api,state,imageq,limiter):
         while True:
             item=retryq.get()
             if item is None:return
-            wait=item.get('not_before',0)-time.time()
-            if wait>0:time.sleep(wait)
-            probe_one(item,api,state,imageq,limiter,session,retryq)
+            try:probe_one(item,api,state,imageq,limiter,session,retryq)
+            finally:
+                with state.lock:state.retry_inflight-=1
     workers=[threading.Thread(target=run,daemon=True) for _ in range(n)]
     for w in workers:w.start()
     return workers
@@ -373,6 +388,17 @@ def join_queue_workers(q,workers,timeout,priority=False):
     for w in workers:w.join(max(0,deadline-time.monotonic()))
     return sum(w.is_alive() for w in workers)
 
+def join_retry_workers(q,workers,timeout,state):
+    deadline=time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        with state.lock:pending=state.retry_pending;inflight=state.retry_inflight
+        if not pending and not inflight:break
+        time.sleep(.1)
+    for _ in workers:q.put(None)
+    for w in workers:w.join(max(0,deadline-time.monotonic()))
+    with state.lock:pending=state.retry_pending;inflight=state.retry_inflight
+    return sum(w.is_alive() for w in workers),pending,inflight
+
 def connect_peer(api,peer,node):
     row={'kind':'peer_connect','t':time.time(),'peer':peer,'node':node}
     mono=time.monotonic()
@@ -395,7 +421,7 @@ def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n
         with base.locked_output(outpath) as out:
             base.OUT=out
             state=State();state.max_backfill=backfill
-            probeq=queue.PriorityQueue(maxsize=32768);retryq=queue.Queue(maxsize=2048);imageq=queue.Queue(maxsize=1024)
+            probeq=queue.PriorityQueue(maxsize=32768);retryq=queue.Queue();imageq=queue.Queue(maxsize=1024)
             eventq=queue.Queue(maxsize=1024);baseline_imageq=queue.Queue(maxsize=1024)
             emit({'kind':'start','t':time.time(),'seconds':seconds,'backfill':backfill,'probe_workers':workers_n,
                   'probe_rate':rate,'drain':drain,'max_pages':base.MAX_PAGES,'max_image_bytes':base.MAX_IMAGE_BYTES,
@@ -416,14 +442,15 @@ def main(seconds=600,outpath='runs/r247/full-shadow.jsonl',backfill=24,workers_n
                 stop.set();scan.join(timeout=20)
                 scan_alive=scan.is_alive()
                 probe_alive=join_queue_workers(probeq,probes,drain,True)
-                retry_alive=join_queue_workers(retryq,retryers,drain)
+                retry_alive,retry_pending,retry_inflight=join_retry_workers(retryq,retryers,drain,state)
                 baseline_alive=join_queue_workers(eventq,baselines,max(10,drain//3))
                 image_alive=join_queue_workers(imageq,imagers,max(10,drain//2))
                 baseline_image_alive=join_queue_workers(baseline_imageq,baseline_imagers,max(10,drain//2))
-                unfinished={'scan':scan_alive,'probe_workers':probe_alive,'retry_workers':retry_alive,'baseline_workers':baseline_alive,
+                unfinished={'scan':scan_alive,'probe_workers':probe_alive,'retry_workers':retry_alive,'retry_pending':retry_pending,
+                            'retry_inflight':retry_inflight,'baseline_workers':baseline_alive,
                             'image_workers':image_alive,'baseline_image_workers':baseline_image_alive,
                             'probe_queue':probeq.qsize(),'retry_queue':retryq.qsize(),'image_queue':imageq.qsize(),'event_queue':eventq.qsize(),'baseline_image_queue':baseline_imageq.qsize()}
-                if scan_alive or probe_alive or retry_alive or baseline_alive or image_alive or baseline_image_alive:
+                if scan_alive or probe_alive or retry_alive or retry_pending or retry_inflight or baseline_alive or image_alive or baseline_image_alive:
                     emit({'kind':'warning','reason':'shutdown_workers_unfinished',**unfinished})
                 emit({'kind':'shutdown','t':time.time(),**unfinished})
             with state.lock:counts=dict(state.counts)

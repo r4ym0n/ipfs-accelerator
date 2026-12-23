@@ -52,9 +52,8 @@ class TestFull(unittest.TestCase):
         self.assertEqual(row['attempts'],1)
         self.assertEqual(row['retry_scheduled'],1)
         self.assertEqual(session.get.call_count,1)
-        retry=retryq.get_nowait()
-        self.assertEqual(retry['retry_round'],1)
-        self.assertGreater(retry['not_before'],1)
+        self.assertEqual(state.retry_pending,1)
+        self.assertTrue(retryq.empty())
 
     def test_probe_404_bitswap_fallback_can_validate_block(self):
         data=b'meta';mh=self.mh(data);state=f.State();imageq=queue.Queue();retryq=queue.Queue()
@@ -67,6 +66,23 @@ class TestFull(unittest.TestCase):
         self.assertTrue(row['verified'])
         self.assertEqual(row['transport'],'bitswap_fallback')
         self.assertTrue(retryq.empty())
+
+    def test_retry_shutdown_drains_cascading_retry(self):
+        state=f.State();retryq=queue.Queue();imageq=queue.Queue();item={'mh':self.mh(b'meta'),'t':1,'ad':'a','page':0,'retry_round':1}
+        def cascading(item,api,state,imageq,limiter,session,retryq):
+            if item.get('retry_round')==1:
+                retry=dict(item);retry['retry_round']=2
+                f.schedule_retry(retry,0,retryq,state)
+        with mock.patch.object(f,'probe_one',side_effect=cascading):
+            workers=f.retry_workers(1,retryq,'http://kubo',state,imageq,mock.Mock())
+            f.schedule_retry(item,.01,retryq,state)
+            alive,pending,inflight=f.join_retry_workers(retryq,workers,2,state)
+        self.assertEqual((alive,pending,inflight),(0,0,0))
+
+    def test_rate_limiter_cooldown_blocks_immediate_retry(self):
+        limiter=f.RateLimiter(100);limiter.backoff(.03)
+        start=f.time.monotonic();limiter.acquire()
+        self.assertGreaterEqual(f.time.monotonic()-start,.025)
 
     def test_bitswap_baseline_transport_does_not_use_gateway(self):
         mh=self.mh(b'meta');cid=f.probe.rawcid(mh);state=f.State();q=queue.Queue()
