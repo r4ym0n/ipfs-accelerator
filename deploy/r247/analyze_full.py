@@ -88,9 +88,11 @@ def summarize(rows):
         if sim:
             row['shadow_image_complete']=bool(sim.get('complete'))
             row['shadow_image_done_t']=sim.get('done_t')
-            if sim.get('complete'):
-                row['shadow_image_delay_ms']=max(0,round((sim.get('done_t',0)-c['t'])*1000,2))
-                row['shadow_image_ready_before']=sim.get('done_t',0)<c['t']
+            bind_t=(p or {}).get('validated_t') or (p or {}).get('metadata_write_done_t') or (p or {}).get('done_t',0)
+            ready_t=max(sim.get('done_t',0),bind_t)
+            if sim.get('complete') and bind_t:
+                row['shadow_image_delay_ms']=max(0,round((ready_t-c['t'])*1000,2))
+                row['shadow_image_ready_before']=ready_t<c['t']
         bm=baseline_meta.get(mh)
         bim=image_for(bm,baseline_images,baseline_by_content,mh)
         if bm:
@@ -99,9 +101,11 @@ def summarize(rows):
         if bim:
             row['baseline_image_complete']=bool(bim.get('complete'))
             row['baseline_image_done_t']=bim.get('done_t')
-            if bim.get('complete'):
-                row['baseline_image_delay_ms']=max(0,round((bim.get('done_t',0)-c['t'])*1000,2))
-                row['baseline_image_ready_before']=bim.get('done_t',0)<c['t']
+            bind_t=(bm or {}).get('validated_t') or (bm or {}).get('metadata_write_done_t') or (bm or {}).get('done_t',0)
+            ready_t=max(bim.get('done_t',0),bind_t)
+            if bim.get('complete') and bind_t:
+                row['baseline_image_delay_ms']=max(0,round((ready_t-c['t'])*1000,2))
+                row['baseline_image_ready_before']=ready_t<c['t']
         delays=[]
         if isinstance(row.get('shadow_image_delay_ms'),(int,float)):delays.append(row['shadow_image_delay_ms'])
         if isinstance(row.get('baseline_image_delay_ms'),(int,float)):delays.append(row['baseline_image_delay_ms'])

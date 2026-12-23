@@ -33,6 +33,22 @@ class TestFull(unittest.TestCase):
         result=analyze_full.summarize(rows)
         self.assertEqual(result['repeat_combined_within_3s'],0)
 
+    def test_shared_image_waits_for_metadata_binding(self):
+        mh1=self.mh(b'meta1');mh2=self.mh(b'meta2');image=f.probe.rawcid(self.mh(b'image'))
+        rows=[
+            {'kind':'probe_result','t':1.0,'mh':mh1,'validated_t':1.1,'done_t':1.2,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image},
+            {'kind':'image_result','t':1.2,'meta_mh':mh1,'image':image,'complete':True,'done_t':2.0},
+            {'kind':'baseline_image_result','t':1.2,'meta_mh':mh1,'image':image,'complete':True,'done_t':2.0},
+            {'kind':'probe_result','t':8.5,'mh':mh2,'validated_t':9.0,'done_t':9.2,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image},
+            {'kind':'baseline_metadata_result','t':8.0,'event_t':8.0,'mint':'b','cid':'cid','mh':mh2,'validated_t':10.0,'done_t':10.1,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image},
+            {'kind':'create','t':8.0,'mint':'b','cid':'cid','mh':mh2,'repeat':False},
+        ]
+        row=analyze_full.summarize(rows)['correlated'][0]
+        self.assertEqual(row['shadow_image_delay_ms'],1000.0)
+        self.assertEqual(row['baseline_image_delay_ms'],2000.0)
+        self.assertFalse(row.get('shadow_image_ready_before'))
+        self.assertFalse(row.get('baseline_image_ready_before'))
+
     def test_analyze_shadow_baseline_and_copycat(self):
         mh=self.mh(b'meta');image=f.probe.rawcid(self.mh(b'image'))
         rows=[
@@ -41,7 +57,7 @@ class TestFull(unittest.TestCase):
             {'kind':'image_result','t':1.2,'meta_mh':mh,'image':image,'complete':True,'done_t':1.5,'bytes':1000},
             {'kind':'create','t':2.0,'mint':'a','cid':'cid','mh':mh,'repeat':False},
             {'kind':'create','t':4.0,'mint':'b','cid':'cid','mh':mh,'repeat':True},
-            {'kind':'baseline_metadata_result','t':2.0,'event_t':2.0,'mint':'a','cid':'cid','mh':mh,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image},
+            {'kind':'baseline_metadata_result','t':2.0,'event_t':2.0,'mint':'a','cid':'cid','mh':mh,'validated_t':2.2,'done_t':2.3,'content_kind':'raw_token_ipfs','metadata_write':'written','image':image},
             {'kind':'baseline_image_result','t':2.1,'meta_mh':mh,'image':image,'complete':True,'done_t':3.5,'bytes':1000},
         ]
         result=analyze_full.summarize(rows)
