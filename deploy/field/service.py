@@ -39,8 +39,8 @@ def parse(event):
 
 
 class FieldStore(f.Store):
-    def __init__(self,path):
-        super().__init__(path)
+    def __init__(self,path,metadata_cache_entries=10000):
+        super().__init__(path,metadata_cache_entries=metadata_cache_entries)
         self.logo_feed = logo_feed.configured()
         mode = self.db.execute("pragma journal_mode=WAL").fetchone()[0]
         self.db.execute("pragma synchronous=FULL")
