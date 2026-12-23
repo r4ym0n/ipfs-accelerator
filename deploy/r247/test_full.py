@@ -27,6 +27,12 @@ class TestFull(unittest.TestCase):
         self.assertEqual(state.counts['entry_duplicates'],1)
         self.assertEqual(state.counts['probe_enqueued'],1)
 
+    def test_repeat_metrics_stay_empty_without_repeat_events(self):
+        mh=self.mh(b'meta')
+        rows=[{'kind':'create','t':2.0,'mint':'a','cid':'cid','mh':mh,'repeat':False}]
+        result=analyze_full.summarize(rows)
+        self.assertEqual(result['repeat_combined_within_3s'],0)
+
     def test_analyze_shadow_baseline_and_copycat(self):
         mh=self.mh(b'meta');image=f.probe.rawcid(self.mh(b'image'))
         rows=[

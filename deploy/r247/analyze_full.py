@@ -109,7 +109,7 @@ def summarize(rows):
         correlated.append(row)
 
     def count(pred,rows=correlated):return sum(1 for r in rows if pred(r))
-    def within(field,ms,rows=None):return count(lambda r:isinstance(r.get(field),(int,float)) and r[field]<=ms,rows or correlated)
+    def within(field,ms,rows=None):return count(lambda r:isinstance(r.get(field),(int,float)) and r[field]<=ms,correlated if rows is None else rows)
     firsts=[r for r in correlated if r.get('first')]
     repeats=[r for r in correlated if r.get('repeat')]
     complete_shadow=[r for r in shadow_images.values() if r.get('complete')]
