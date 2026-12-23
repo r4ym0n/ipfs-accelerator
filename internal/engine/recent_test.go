@@ -180,14 +180,19 @@ func TestCopycatCacheMarksConfirmedJoin(t *testing.T) {
 }
 
 func TestCopycatSkipsFilesOverGatewayLimit(t *testing.T) {
-	t.Setenv("GATEWAY_MAX_FILE_MB", "1")
 	p := testPool()
+	p.copycat.fileLimit = 1 << 20
 	oversized := dag.NewRawNode(make([]byte, (1<<20)+1))
 	f := &flight{origin: "speculative", priority: speculative, blocks: []blocks.Block{oversized}}
 	f.bytes.Store(int64(len(oversized.RawData())))
 	p.remember(oversized.Cid(), f, time.Now())
 	if p.lookup(oversized.Cid(), time.Now()) != nil {
 		t.Fatal("oversized speculative file entered copycat cache")
+	}
+	preheat := testPool()
+	preheat.remember(oversized.Cid(), f, time.Now())
+	if preheat.lookup(oversized.Cid(), time.Now()) != f {
+		t.Fatal("preheat-only cache applied gateway file limit")
 	}
 
 	parts := [][]byte{make([]byte, 256<<10), make([]byte, 256<<10), make([]byte, 256<<10), make([]byte, 256<<10)}

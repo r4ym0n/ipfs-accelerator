@@ -18,6 +18,7 @@ type recentFlight struct {
 }
 
 type copycatCacheConfig struct {
+	fileLimit      int
 	hotTTL         time.Duration
 	lowTTL         time.Duration
 	gatewayTTL     time.Duration
@@ -31,6 +32,7 @@ type copycatCacheConfig struct {
 
 func defaultCopycatCacheConfig() copycatCacheConfig {
 	return copycatCacheConfig{
+		fileLimit:      maxBytes,
 		hotTTL:         300 * time.Second,
 		lowTTL:         30 * time.Second,
 		gatewayTTL:     300 * time.Second,
@@ -84,6 +86,9 @@ func copycatConfigFromEnv() (copycatCacheConfig, error) {
 
 func (c copycatCacheConfig) normalized() copycatCacheConfig {
 	d := defaultCopycatCacheConfig()
+	if c.fileLimit <= 0 {
+		c.fileLimit = d.fileLimit
+	}
 	if c.hotTTL <= 0 {
 		c.hotTTL = d.hotTTL
 	}
@@ -209,13 +214,9 @@ func hotRecent(f *flight) bool {
 	return f.hotEvidence || f.priority >= confirmed || f.origin != "speculative"
 }
 
-func cacheableFile(c cid.Cid, f *flight) bool {
+func cacheableFile(c cid.Cid, f *flight, limit int) bool {
 	size := f.bytes.Load()
 	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 || size > maxBytes {
-		return false
-	}
-	limit, err := gatewayLimit()
-	if err != nil {
 		return false
 	}
 	return fileSizeWithinLimit(c, f.blocks, limit)
@@ -223,10 +224,10 @@ func cacheableFile(c cid.Cid, f *flight) bool {
 
 func (p *flights) remember(c cid.Cid, f *flight, now time.Time) {
 	size := f.bytes.Load()
-	if !cacheableFile(c, f) {
+	cfg := p.cacheConfig()
+	if !cacheableFile(c, f, cfg.fileLimit) {
 		return
 	}
-	cfg := p.cacheConfig()
 	if hotRecent(f) {
 		if size > cfg.hotBytes {
 			return
