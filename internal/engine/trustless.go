@@ -313,7 +313,10 @@ func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []by
 	matched := false
 	for _, combo := range combos {
 		got, err := kuboAdd(ctx, r.kubo, r.kuboBase, body, combo.version, combo.rawLeaves, true)
-		if err == nil && got.Equals(root) {
+		if err != nil {
+			return nil, err
+		}
+		if got.Equals(root) {
 			matched = true
 			written, err := kuboAdd(ctx, r.kubo, r.kuboBase, body, combo.version, combo.rawLeaves, false)
 			if err != nil {
