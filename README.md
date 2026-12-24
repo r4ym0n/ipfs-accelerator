@@ -1,6 +1,6 @@
 # ipfs-accelerator
 
-候选版本 0.4.0-rc.4 的共享任务接口与指标见 [v0.4](docs/V0.4.md)，回归见 [R236](docs/rounds/R236.md)，香港实时对照见 [R235](docs/rounds/R235.md)。下文 RC.6 为基线。
+候选版本 0.4.0-rc.5 的共享任务接口与指标见 [v0.4](docs/V0.4.md)，回归见 [R236](docs/rounds/R236.md)，香港实时对照见 [R235](docs/rounds/R235.md)。下文 RC.6 为基线。
 
 研究优先降低 5 秒仍无正确头像的比例，兼看 3 秒、10 秒和最终失败率。见[实时双节点对照](docs/rounds/R183.md)。见[长尾基线](docs/rounds/R175.md)。
 
@@ -35,7 +35,7 @@ docker compose logs -f --tail 100 accelerator
 
 加速器启动时用自己的 libp2p 身份预连 Pinata 和 WN6。通过 .env 的 ACCELERATOR_EXTRA_PEERS 追加 Bitswap 源，ACCELERATOR_PEERS 可替换默认列表。详见[直连实测](docs/rounds/R151.md)。
 
-VM 上生成预编译发布目录可执行 ./deploy/production/package.sh，产物为 dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64。现场无需安装 Go。
+VM 上生成预编译发布目录可执行 ./deploy/production/package.sh，产物为 dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64。现场无需安装 Go。
 
 ## 历史研究工作区与原生接入
 

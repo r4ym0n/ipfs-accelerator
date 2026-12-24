@@ -5,7 +5,7 @@ if [ -x .tools/go/bin/go ]; then
   export PATH="$PWD/.tools/go/bin:$PATH" GOPATH="$PWD/.tools/gopath" GOCACHE="$PWD/.tools/cache"
 fi
 export GOTOOLCHAIN=local GOOS=linux GOARCH=amd64
-stage=dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64
+stage=dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64
 mkdir -p "$stage"
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$stage/acceleratord" ./cmd/accelerator
 # BSC chainfeed types pull BLS code that requires cgo; netgo+static keeps release binaries portable.
