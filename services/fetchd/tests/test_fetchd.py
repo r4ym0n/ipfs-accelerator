@@ -1,5 +1,6 @@
 import base64
 import json
+import pytest
 import os
 import sys
 
@@ -379,6 +380,73 @@ def test_unbound_cid_signal_prewarms_without_token(tmp_path):
     assert store.speculative_hints.calls == [(CID, False), (CID, True)]
 
 
+
+
+def test_unbound_intake_dedupes_repeated_content(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    sig = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    first = store.admission(queue.Queue(), sig)
+    duplicate = store.admission(queue.Queue(), sig)
+    assert first.image_hint_offered
+    assert duplicate.reason == "unbound_duplicate"
+    assert not duplicate.image_hint_offered
+    assert store.speculative_hints.calls == [(CID, False)]
+    intake = store.snapshot()["intake"]
+    assert intake["unbound_duplicate"] == 1 and intake["unbound_refs_admitted"] == 1
+
+
+def test_unbound_intake_rate_limit_is_per_source_and_trust(tmp_path, monkeypatch):
+    import queue
+    monkeypatch.setenv("INTAKE_UNBOUND_RATE_PER_SEC", "1")
+    monkeypatch.setenv("INTAKE_UNBOUND_BURST", "1")
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    cid2 = CID[:-1] + "5"
+    one = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    two = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=cid2)
+    other = fetchd.Signal("want-have", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=cid2)
+    assert store.admission(queue.Queue(), one).reason == "unbound_speculative"
+    limited = store.admission(queue.Queue(), two)
+    assert limited.reason == "unbound_rate_limited"
+    assert not limited.image_hint_offered
+    assert store.snapshot()["intake"]["unbound_dedupe_entries"] == 1
+    assert store.admission(queue.Queue(), other).reason == "unbound_speculative"
+    intake = store.snapshot()["intake"]
+    assert intake["unbound_rate_limited"] == 1
+    assert intake["unbound_rate_limited_ipni:speculative"] == 1
+
+
+def test_declared_source_spec_describes_signal_shape():
+    src = fetchd.PumpPortalWSSource(None, None, "wss://user:secret@example.com/ws", name="pumpdev")
+    row = fetchd.describe_source(src)
+    assert row["chain"] == "solana" and row["kind"] == "websocket"
+    assert row["signals"] == ["token_event/confirmed"]
+    assert row["binds_tokens"] is True
+    assert row["endpoint"] == "wss://example.com"
+    assert "secret" not in json.dumps(row)
+
+
+def test_register_sources_registers_declared_signal_aliases(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    src = fetchd.BscFlapWSSource(None, store, "wss://example.com")
+    fetchd.register_sources([src])
+    assert store.source_specs["bsc-flap-ws"] is src.source_spec
+    assert store.source_specs["bsc-flap"] is src.source_spec
+
+    good = fetchd.Signal("bsc-flap", "bsc", "0xabc", "0xabc", metadata_ref="ipfs://" + CID)
+    q = queue.Queue()
+    assert store.admission(q, good).accepted
+
+    bad = fetchd.Signal("bsc-flap", "bsc", "0xabc", "0xabc", kind=fetchd.KIND_IMAGE,
+                        trust=fetchd.TRUST_HINT, image_ref="ipfs://" + CID)
+    rejected = store.admission(None, bad)
+    assert rejected.reason == "undeclared_source_shape"
+    assert store.snapshot()["intake"]["source_shape_rejected"] == 1
+
+
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
     from types import SimpleNamespace
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
@@ -453,6 +521,8 @@ def test_render_fetchd_prometheus():
         "images": {"ok": 2},
         "candidates": 6,
         "metadata_cache": 8,
+        "intake": {"unbound_refs_admitted": 9, "unbound_duplicate": 2,
+                   "unbound_rate_limited": 1, "source_shape_rejected": 3, "unbound_dedupe_entries": 4},
     })
     assert 'ipfs_fetchd_candidates_seen_total 7' in text
     assert 'ipfs_fetchd_feed_events_total{chain="solana",source="pumpdev"} 5' in text
@@ -465,6 +535,11 @@ def test_render_fetchd_prometheus():
     assert 'ipfs_fetchd_pin_background_total 3' in text
     assert 'ipfs_fetchd_pin_background_refresh_total 2' in text
     assert 'ipfs_fetchd_pin_background_failed_total 1' in text
+    assert 'ipfs_fetchd_intake_unbound_refs_admitted_total 9' in text
+    assert 'ipfs_fetchd_intake_unbound_duplicate_total 2' in text
+    assert 'ipfs_fetchd_intake_unbound_rate_limited_total 1' in text
+    assert 'ipfs_fetchd_intake_source_shape_rejected_total 3' in text
+    assert 'ipfs_fetchd_intake_unbound_dedupe_entries 4' in text
 
 
 def test_retry_delay_fast_then_slow():

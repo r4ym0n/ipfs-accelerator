@@ -13,7 +13,7 @@ if __package__:
     from .fetchd_core import *  # noqa: F401,F403
     from .fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                 RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
-                                SolanaLogsWSSource)
+                                SolanaLogsWSSource, register_sources)
     from .fetchd_processor import EarlyRoots, worker
     from .fetchd_store import Store
     from .fetchd_transport import wait_ipfs
@@ -21,7 +21,7 @@ else:
     from fetchd_core import *  # noqa: F401,F403
     from fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
-                               SolanaLogsWSSource)
+                               SolanaLogsWSSource, register_sources)
     from fetchd_processor import EarlyRoots, worker
     from fetchd_store import Store
     from fetchd_transport import wait_ipfs
@@ -98,6 +98,18 @@ def render_fetchd_prometheus(snapshot):
             if outcome and sep and source:
                 add("ipfs_fetchd_preheat_total", "Completed preheat attempts.", "counter", value,
                     {"chain": chain, "source": source, "ok": "true" if outcome == "ok" else "false"})
+
+    intake = snapshot.get("intake", {})
+    for key, suffix, help_text in (
+            ("unbound_refs_admitted", "intake_unbound_refs_admitted_total", "Unbound content references admitted to speculative prewarming."),
+            ("unbound_duplicate", "intake_unbound_duplicate_total", "Unbound content references suppressed by short-term dedupe."),
+            ("unbound_rate_limited", "intake_unbound_rate_limited_total", "Unbound signals suppressed by source/trust rate limits."),
+            ("source_shape_rejected", "intake_source_shape_rejected_total", "Signals rejected because a registered source emitted an undeclared kind/trust shape.")):
+        if key in intake:
+            add("ipfs_fetchd_" + suffix, help_text, "counter", intake[key])
+    if "unbound_dedupe_entries" in intake:
+        add("ipfs_fetchd_intake_unbound_dedupe_entries", "Live unbound intake dedupe keys.", "gauge",
+            intake["unbound_dedupe_entries"])
 
     for status, count in snapshot.get("images", {}).items():
         add("ipfs_fetchd_images", "Rows in the image result store by status.", "gauge", count, {"status": status})
@@ -324,6 +336,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
         rh_tags = [x.strip() for x in args.robinhood_tags.split(",") if x.strip()]
         sources.append(RobinhoodChordSource(q, store, interval=args.robinhood_interval,
                                             base_url=args.chord_base, tags=rh_tags))
+    register_sources(sources)
     (startup_func or source_startup)(sources)
     for src in sources:
         src.start()

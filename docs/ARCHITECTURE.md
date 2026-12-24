@@ -35,7 +35,7 @@ Signal {
 }
 ```
 
-`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。当前 admission 已按这个语义收口：`confirmed` 的 token 事件才写入 token ownership 和持久处理队列；非 confirmed 输入不入队、不占 token binding，但其中的 CID/metadata/image 引用可以立即走 speculative prewarm。confirmed metadata 的提前预热也由 admission 统一路由，不再由 source adapter 直接触发。
+`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。当前 admission 已按这个语义收口：`confirmed` 的 token 事件才写入 token ownership 和持久处理队列；非 confirmed 输入不入队、不占 token binding，但其中的 CID/metadata/image 引用可以立即走 speculative prewarm。confirmed metadata 的提前预热也由 admission 统一路由，不再由 source adapter 直接触发。未绑定引用在进入预热前先经过 source+trust 令牌桶和短 TTL 内容去重；这些是资源安全阀，不改变 trust 语义。
 
 硬边界：
 
@@ -96,8 +96,8 @@ Signal {
 
 新增 WebSocket、DA、NewBlock decoder 或 want/have 输入时，只允许做三件事：
 
-1. 实现 source adapter；
+1. 实现 source adapter，并显式声明 `SourceSpec`（chain、transport、可能输出的 kind/trust、是否会绑定 token）；
 2. 输出统一 `Signal` 并准确标注 `trust`；
-3. 接入统一 admission/binding。
+3. 接入统一 admission/binding；非 confirmed 输入必须接受统一限速和短期去重。
 
-新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行 pin/download 逻辑。这样第一层才能横向扩展，而第二、第三层保持稳定。
+新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行 pin/download 逻辑。注册后的 source 只能发送自己 `SourceSpec` 声明过的 kind/trust 组合；未声明形状属于 adapter bug，会在 admission 被拒绝并计数，不进入去重、绑定或下载。这样第一层才能横向扩展，而第二、第三层保持稳定。

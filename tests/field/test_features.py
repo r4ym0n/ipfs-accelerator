@@ -54,7 +54,8 @@ def test_legacy_target(configured):
 
 
 @pytest.mark.parametrize('name,value', [('IMAGE_PREFETCH_MB', '17'), ('IMAGE_PREFETCH_MB', '04'),
-                                        ('ENABLE_DAG_HTTP', 'true'), ('ENABLE_DAG_BATCH', 'yes')])
+                                        ('ENABLE_DAG_HTTP', 'true'), ('ENABLE_DAG_BATCH', 'yes'),
+                                        ('INTAKE_UNBOUND_RATE_PER_SEC', '1001'), ('INTAKE_UNBOUND_BURST', '0')])
 def test_invalid_engine_config(configured, name, value):
     with pytest.raises(settings.ConfigError) as err:
         configured(**{name: value})

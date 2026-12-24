@@ -44,11 +44,12 @@ class FieldStore(f.Store):
         emit("sqlite",journal=mode,synchronous="FULL")
 
 
-    def offer_image(self, cand):
-        offered = super().offer_image(cand)
+    def offer_image(self, cand, ref=None):
+        offered = super().offer_image(cand, ref=ref)
+        ref = cand.image_ref if ref is None else ref
         emit('image_hint', chain=cand.chain, source=cand.source, token=cand.token,
              offered=offered, has_metadata=bool(cand.metadata_ref),
-             cid=f.cid_from_ref(f.image_hint(cand.image_ref)),
+             cid=f.cid_from_ref(f.image_hint(ref)),
              age_ms=round((time.monotonic_ns()-cand.received_ns)/1e6,3) if cand.received_ns else None)
         return offered
 
@@ -182,6 +183,10 @@ class Processor(f.Processor):
 
 class Source(f.PumpPortalWSSource):
     default_source_name = 'pumpdev'
+    source_spec = f.SourceSpec('solana', 'websocket', (
+        (f.KIND_TOKEN_EVENT, f.TRUST_CONFIRMED),
+        (f.KIND_IMAGE, f.TRUST_HINT),
+    ))
 
     def feed_fields(self):
         fields = dict(chain='solana', source=self.source_name)

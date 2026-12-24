@@ -210,3 +210,14 @@ def test_startup_sources_logs_sanitized_rows(monkeypatch):
     assert fields['sources'] == [dict(source='pumpdev', chain='solana', kind='websocket',
                                       status='starting', endpoint='wss://example.com:443')]
     assert 'secret' not in json.dumps(fields) and 'token=1' not in json.dumps(fields)
+
+def test_declared_field_source_specs():
+    shrine = bsc.Feed('shrine-bnb', None, None, None, service.root)
+    assert [x for x in shrine.source_spec.signals] == [
+        (service.f.KIND_TOKEN_EVENT, service.f.TRUST_CONFIRMED),
+        (service.f.KIND_IMAGE, service.f.TRUST_HINT)]
+    assert shrine.source_spec.binds_tokens
+
+    pump = service.Source(None, None, 'wss://example.com', name='pumpdev')
+    assert pump.source_spec.transport == 'websocket'
+    assert (service.f.KIND_IMAGE, service.f.TRUST_HINT) in pump.source_spec.signals

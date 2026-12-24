@@ -44,6 +44,17 @@ SIGNAL_KINDS = frozenset((KIND_TOKEN_EVENT, KIND_METADATA, KIND_IMAGE, KIND_UNKN
 SIGNAL_TRUSTS = frozenset((TRUST_CONFIRMED, TRUST_SPECULATIVE, TRUST_HINT))
 
 @dataclass(frozen=True)
+class SourceSpec:
+    """Declared first-layer source shape: transport plus the Signal kind/trust pairs it may emit."""
+    chain: str
+    transport: str
+    signals: tuple[tuple[str, str], ...]
+
+    @property
+    def binds_tokens(self):
+        return (KIND_TOKEN_EVENT, TRUST_CONFIRMED) in self.signals
+
+@dataclass(frozen=True)
 class Signal:
     """First-layer input contract: source evidence before admission or retry state."""
     source: str

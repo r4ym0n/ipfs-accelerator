@@ -116,7 +116,11 @@ def config():
             ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
             ('GATEWAY_READ_DEADLINE_MS', 500, 10000, 5000),
             ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
-            ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000)]:
+            ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000),
+            ('INTAKE_UNBOUND_DEDUPE_SECONDS', 0, 3600, 60),
+            ('INTAKE_UNBOUND_DEDUPE_ENTRIES', 1, 100000, 10000),
+            ('INTAKE_UNBOUND_RATE_PER_SEC', 0, 1000, 8),
+            ('INTAKE_UNBOUND_BURST', 1, 1000, 16)]:
         try:
             raw = os.getenv(field, str(default))
             if not re.fullmatch(r'[+-]?[0-9]+', raw):

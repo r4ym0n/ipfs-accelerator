@@ -4,33 +4,108 @@ import queue
 import sqlite3
 import threading
 import time
+from collections import Counter, OrderedDict
 from dataclasses import replace
 
 if __package__:
     from .fetchd_core import (
         Admission, AdmissionFull, KIND_IMAGE, KIND_METADATA, KIND_TOKEN_EVENT, KIND_UNKNOWN,
-        TRUST_CONFIRMED, candidate_from_signal, now_ms, log,
+        TRUST_CONFIRMED, candidate_from_signal, image_key, now_ms, log,
     )
 else:
     from fetchd_core import (
         Admission, AdmissionFull, KIND_IMAGE, KIND_METADATA, KIND_TOKEN_EVENT, KIND_UNKNOWN,
-        TRUST_CONFIRMED, candidate_from_signal, now_ms, log,
+        TRUST_CONFIRMED, candidate_from_signal, image_key, now_ms, log,
     )
+
+
+def env_int(name, default):
+    try:
+        return int(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
 class Store:
     speculative_hints = None
 
-    def offer_image(self, cand):
-        ref = cand.image_ref or (cand.cid if cand.kind in (KIND_IMAGE, KIND_UNKNOWN) else "")
+    def image_hint_ref(self, cand):
+        return cand.image_ref or (cand.cid if cand.kind in (KIND_IMAGE, KIND_UNKNOWN) else "")
+
+    def offer_image_ref(self, cand, ref):
         return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=False))
+
+    def offer_image(self, cand, ref=None):
+        return self.offer_image_ref(cand, self.image_hint_ref(cand) if ref is None else ref)
 
     def metadata_hint_ref(self, cand):
         if cand.metadata_ref:
             return cand.metadata_ref
         return cand.cid if cand.kind == KIND_METADATA else ""
 
-    def offer_speculative_metadata(self, cand):
-        ref = self.metadata_hint_ref(cand)
+    def offer_speculative_metadata_ref(self, ref):
         return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=True))
+
+    def offer_speculative_metadata(self, cand):
+        return self.offer_speculative_metadata_ref(self.metadata_hint_ref(cand))
+
+    def unbound_refs(self, cand):
+        refs = []
+        for ref, mode in ((self.image_hint_ref(cand), "image"), (self.metadata_hint_ref(cand), "metadata")):
+            item = (ref, mode)
+            if ref and item not in refs:
+                refs.append(item)
+        return refs
+
+    def admit_unbound_refs(self, source, trust, refs):
+        """Deduplicate and rate-limit unbound work atomically.
+
+        Duplicates never consume rate tokens, and rate-limited references are not
+        inserted into the dedupe window, so a later retry can still be admitted.
+        """
+        if not refs:
+            return "ok", []
+        now = time.monotonic()
+        with self.intake_lock:
+            while self.unbound_seen and next(iter(self.unbound_seen.values())) <= now:
+                self.unbound_seen.popitem(last=False)
+            unseen = []
+            local = set()
+            for ref, mode in refs:
+                key = image_key(ref) + ":" + mode
+                if key in local or (key in self.unbound_seen and self.unbound_seen[key] > now):
+                    self.intake_stats["unbound_duplicate"] += 1
+                    continue
+                local.add(key)
+                unseen.append((ref, mode, key))
+            if not unseen:
+                return "duplicate", []
+            if self.unbound_rate > 0:
+                bucket = source + ":" + trust
+                tokens, updated = self.unbound_buckets.get(bucket, (float(self.unbound_burst), now))
+                tokens = min(float(self.unbound_burst), tokens + max(0.0, now - updated) * self.unbound_rate)
+                if tokens < 1.0:
+                    self.unbound_buckets[bucket] = (tokens, now)
+                    self.intake_stats["unbound_rate_limited"] += 1
+                    self.intake_stats["unbound_rate_limited_" + bucket] += 1
+                    return "rate_limited", []
+                self.unbound_buckets[bucket] = (tokens - 1.0, now)
+            if self.unbound_dedupe_seconds > 0:
+                expiry = now + self.unbound_dedupe_seconds
+                for _, _, key in unseen:
+                    self.unbound_seen[key] = expiry
+                    self.unbound_seen.move_to_end(key)
+                while len(self.unbound_seen) > self.unbound_dedupe_entries:
+                    self.unbound_seen.popitem(last=False)
+            self.intake_stats["unbound_refs_admitted"] += len(unseen)
+            return "ok", [(ref, mode) for ref, mode, _ in unseen]
+
+    def register_source(self, name, spec):
+        self.source_specs[name] = spec
+
+    def validate_source_shape(self, cand):
+        spec = self.source_specs.get(cand.source)
+        return not spec or (cand.kind, cand.trust) in spec.signals
 
     def register_metadata_prewarmer(self, chain, prewarmer):
         self.metadata_prewarmers[chain] = prewarmer
@@ -55,13 +130,29 @@ class Store:
     def admission(self, q, cand, counter_source=None):
         """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
         cand = candidate_from_signal(cand)
-        image_hint_offered = self.offer_image(cand)
-        metadata_hint_offered = False
         source = cand.source or "unknown"
+        if not self.validate_source_shape(cand):
+            with self.intake_lock:
+                self.intake_stats["source_shape_rejected"] += 1
+                self.intake_stats["source_shape_rejected_" + source] += 1
+            return Admission(False, "undeclared_source_shape", source, cand.seen_ms or now_ms())
         if cand.trust != TRUST_CONFIRMED:
-            metadata_hint_offered = self.offer_speculative_metadata(cand)
+            refs = self.unbound_refs(cand)
+            decision, allowed = self.admit_unbound_refs(source, cand.trust, refs)
+            if decision == "rate_limited":
+                return Admission(False, "unbound_rate_limited", source, cand.seen_ms or now_ms())
+            if decision == "duplicate":
+                return Admission(False, "unbound_duplicate", source, cand.seen_ms or now_ms())
+            image_ref = self.image_hint_ref(cand)
+            metadata_ref = self.metadata_hint_ref(cand)
+            image_hint_offered = (self.offer_image(cand, image_ref)
+                                  if (image_ref, "image") in allowed else False)
+            metadata_hint_offered = (self.offer_speculative_metadata_ref(metadata_ref)
+                                     if (metadata_ref, "metadata") in allowed else False)
             return Admission(False, "unbound_" + cand.trust, source, cand.seen_ms or now_ms(), 0,
                              image_hint_offered, metadata_hint_offered)
+        image_hint_offered = self.offer_image(cand)
+        metadata_hint_offered = False
         # Transitional timing parity: Solana warms metadata before dedupe;
         # BSC historically waits until token ownership is accepted.
         if cand.chain != "bsc":
@@ -139,6 +230,15 @@ class Store:
     def __init__(self, path, metadata_cache_entries=10000):
         self.metadata_cache_entries = max(0, int(metadata_cache_entries or 0))
         self.metadata_prewarmers = {}
+        self.source_specs = {}
+        self.unbound_dedupe_seconds = max(0, env_int("INTAKE_UNBOUND_DEDUPE_SECONDS", 60))
+        self.unbound_dedupe_entries = max(1, env_int("INTAKE_UNBOUND_DEDUPE_ENTRIES", 10000))
+        self.unbound_rate = max(0, env_int("INTAKE_UNBOUND_RATE_PER_SEC", 8))
+        self.unbound_burst = max(1, env_int("INTAKE_UNBOUND_BURST", 16))
+        self.intake_lock = threading.Lock()
+        self.unbound_seen = OrderedDict()
+        self.unbound_buckets = {}
+        self.intake_stats = Counter()
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -313,6 +413,12 @@ class Store:
         with self.lock:
             counters = dict(self.db.execute("select key,value from counters"))
             imgs = dict(self.db.execute("select status,count(*) from images group by status"))
-            return {"counters": counters, "images": imgs,
+            with self.intake_lock:
+                now = time.monotonic()
+                while self.unbound_seen and next(iter(self.unbound_seen.values())) <= now:
+                    self.unbound_seen.popitem(last=False)
+                intake = dict(self.intake_stats)
+                intake["unbound_dedupe_entries"] = len(self.unbound_seen)
+            return {"counters": counters, "images": imgs, "intake": intake,
                     "candidates": self.db.execute("select count(*) from candidates").fetchone()[0],
                     "metadata_cache": self.db.execute("select count(*) from metadata_cache").fetchone()[0]}
