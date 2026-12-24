@@ -789,3 +789,9 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 ## [R251 · 多块图片 DAG batch 与额外 Filebase Bitswap 对照](rounds/R251.md)
 
 2026-12-23 UTC。VM 用 R250 的 18 个多块 dag-pb 图片 CID 在三个冷隔离 Kubo 上顺序回放。当前逐块竞速 P50 100 ms、P90 979 ms、mean 377.7 ms；现有 DAG batch P50 190 ms、P90 824 ms、mean 314.7 ms。按 root winner 分组后，Pinata 样本 batch mean 从 805.6 ms 降到 623.0 ms，但 WN6 样本从 105.5 ms 拖到 118.5 ms；事后按 provider 选择的 oracle 为 P50 100 ms、P90 824 ms、mean 306.7 ms。结论是 batch 不应全局默认开启，应按 root 响应延迟/provider health 自适应。额外 Filebase Bitswap peer 18 个样本 0 次成为 root winner，整体 P50/mean 反而变差，不支持加入默认 peers。第一次 seed 的瓶颈主要是网络取数和 dag-pb 尾部，不是队列。本文档因 main 并行 R249 而从原临时编号 R250 重编。
+
+## [R252 · inbound Bitswap want 需求信号与热点 peer 反向供块](rounds/R252.md)
+
+2026-12-23 UTC。VM 用无监听地址的隔离 Bitswap observer 验证入站 wantlist 是否能识别 memecoin 热点 peer。排除自身 fetch 混杂的控制窗内，347 个唯一 metadata 中 269 个（77.52%）被候选 peer 主动 want，任一 peer 最早 want 相对链上事件 P50 仅 +13 ms；322 个唯一 image 中 240 个（74.53%）被 want，最早 P50 +224 ms。WAA 与 WN6 的唯一 want CID 中约 80% 可精确归入当窗 metadata/image/DAG，适合作为高精度需求过滤器；WPt metadata 覆盖 70.9%，与 WN6 union 达 264/347。
+
+反向 probe 结果要求分开评分：WN6 block 成功率 72.2%、P50 27 ms；WPt 86.4%、P50 170 ms 且 cancel 后 322/322 有块；WMW/WPW 有块率高但 inbound 覆盖窄；WAA 虽是高精度需求信号，reverse block 只有 35.2%，不能当主要 source。结论是 inbound want 可用于 peer scoring 与下一 outbound race 候选选择，暂不支持 unsolicited push。`want-have` 不代表缺块或持有，持有能力必须单独 probe。
