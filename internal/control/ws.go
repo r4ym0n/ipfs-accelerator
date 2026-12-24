@@ -13,8 +13,10 @@ import (
 )
 
 type wsConnection struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
+	conn      *websocket.Conn
+	mu        sync.Mutex
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func dialWebsocket(ctx context.Context, rawURL string) (*wsConnection, error) {
@@ -28,10 +30,13 @@ func dialWebsocket(ctx context.Context, rawURL string) (*wsConnection, error) {
 		return nil, err
 	}
 	conn.SetReadLimit(2 << 20)
-	wrapped := &wsConnection{conn: conn}
+	wrapped := &wsConnection{conn: conn, done: make(chan struct{})}
 	go func() {
-		<-ctx.Done()
-		_ = conn.Close()
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-wrapped.done:
+		}
 	}()
 	return wrapped, nil
 }
@@ -77,7 +82,10 @@ func (w *wsConnection) readJSON(out any) error {
 	return json.Unmarshal(raw, out)
 }
 
-func (w *wsConnection) close() error { return w.conn.Close() }
+func (w *wsConnection) close() error {
+	w.closeOnce.Do(func() { close(w.done) })
+	return w.conn.Close()
+}
 
 func reconnect(ctx context.Context, name string, sink CandidateSink, initial, limit time.Duration, listen func(context.Context) error) {
 	backoff := initial
