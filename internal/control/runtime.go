@@ -42,6 +42,7 @@ type RuntimeConfig struct {
 	EnableFourMeme    bool
 	FourMemeAPIBase   string
 	ShadowPythonAPI   string
+	ShadowChains      []string
 }
 
 func DefaultRuntimeConfig() RuntimeConfig {
@@ -244,7 +245,7 @@ func StartRuntime(parent context.Context, config RuntimeConfig) (*Runtime, error
 	started := time.Now()
 	var shadow *ShadowAuditor
 	if config.ShadowPythonAPI != "" {
-		shadow, err = NewShadowAuditor(store, config.ShadowPythonAPI)
+		shadow, err = NewShadowAuditor(store, config.ShadowPythonAPI, config.ShadowChains...)
 		if err != nil {
 			cancel()
 			_ = store.Close()

@@ -122,3 +122,27 @@ func TestShadowAuditorBidirectionalCompare(t *testing.T) {
 		t.Fatalf("rows=%+v", report.Rows)
 	}
 }
+
+func TestShadowAuditorChainFilter(t *testing.T) {
+	store := shadowTestStore(t)
+	finishShadowToken(t, store, "solana", "both", "ok", testImageCID)
+	finishShadowToken(t, store, "bsc", "goonly", "ok", testImageCID)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"tokens": []map[string]any{
+			{"chain": "solana", "token": "both", "status": "ok", "cid": testImageCID, "updated_at": time.Now().Unix()},
+		}})
+	}))
+	defer server.Close()
+	auditor, err := NewShadowAuditor(store, server.URL, "solana")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditor.grace = 0
+	report, err := auditor.CompareOnce(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Compared != 1 || report.Matches != 1 || report.GoMissing != 0 || report.PythonMissing != 0 {
+		t.Fatalf("report=%+v", report)
+	}
+}

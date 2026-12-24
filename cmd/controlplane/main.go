@@ -112,6 +112,7 @@ func main() {
 	logoMetadata := flag.Bool("logo-metadata", envBool("LOGO_METADATA", false), "offer metadata through enhanced sidecar")
 	logoPort := flag.Int("logo-port", envInt("LOGO_PORT", defaults.LogoPort), "enhanced sidecar loopback port")
 	shadowPythonAPI := flag.String("shadow-python-api", envString("SHADOW_PYTHON_API", ""), "optional loopback Python control API for active-active shadow comparison")
+	shadowChains := flag.String("shadow-chains", envString("SHADOW_CHAINS", ""), "optional comma separated chain filter for shadow comparison")
 	flag.Parse()
 
 	if *socket == "" {
@@ -146,6 +147,7 @@ func main() {
 	config.LogoPort = *logoPort
 	config.UnifiedSocket = envString("UNIFIED_SOCKET", "")
 	config.ShadowPythonAPI = *shadowPythonAPI
+	config.ShadowChains = csv(*shadowChains)
 	config.EnableSolana = *enableFeed && *enableSolana
 	config.PumpPortalWS = csv(*pumpWS)
 	config.SolanaWSS = csv(*solanaWSS)

@@ -40,6 +40,7 @@ type ShadowReport struct {
 type ShadowAuditor struct {
 	store     *Store
 	pythonAPI string
+	chains    map[string]bool
 	client    *http.Client
 	interval  time.Duration
 	grace     time.Duration
@@ -62,12 +63,23 @@ func validateShadowAPI(raw string) error {
 	return nil
 }
 
-func NewShadowAuditor(store *Store, pythonAPI string) (*ShadowAuditor, error) {
+func NewShadowAuditor(store *Store, pythonAPI string, chains ...string) (*ShadowAuditor, error) {
 	if err := validateShadowAPI(pythonAPI); err != nil {
 		return nil, err
 	}
-	return &ShadowAuditor{store: store, pythonAPI: pythonAPI, client: &http.Client{Timeout: 2500 * time.Millisecond},
+	allowed := map[string]bool{}
+	for _, chain := range chains {
+		chain = strings.ToLower(strings.TrimSpace(chain))
+		if chain != "" {
+			allowed[chain] = true
+		}
+	}
+	return &ShadowAuditor{store: store, pythonAPI: pythonAPI, chains: allowed, client: &http.Client{Timeout: 2500 * time.Millisecond},
 		interval: 30 * time.Second, grace: 60 * time.Second}, nil
+}
+
+func (s *ShadowAuditor) chainAllowed(chain string) bool {
+	return len(s.chains) == 0 || s.chains[strings.ToLower(chain)]
 }
 
 func (s *ShadowAuditor) Report() ShadowReport {
@@ -219,17 +231,30 @@ func (s *ShadowAuditor) CompareOnce(ctx context.Context) (ShadowReport, error) {
 	now := time.Now().Unix()
 	report := ShadowReport{CheckedAt: now}
 	pythonRows, bidirectional, pythonErr := s.pythonRecent(ctx)
-	if pythonErr == nil && bidirectional {
+	if pythonErr != nil {
+		report.FetchErrors = 1
+		s.mu.Lock()
+		s.report = report
+		s.mu.Unlock()
+		return report, nil
+	}
+	if bidirectional {
 		report.Bidirectional = true
 		goByKey := map[string]RecentToken{}
 		pythonByKey := map[string]shadowPythonToken{}
 		keys := map[string]bool{}
 		for _, row := range goRows {
+			if !s.chainAllowed(row.Chain) {
+				continue
+			}
 			key := shadowTokenKey(row.Chain, row.Token)
 			goByKey[key] = row
 			keys[key] = true
 		}
 		for _, row := range pythonRows {
+			if !s.chainAllowed(row.Chain) {
+				continue
+			}
 			key := shadowTokenKey(row.Chain, row.Token)
 			pythonByKey[key] = row
 			keys[key] = true
@@ -267,6 +292,9 @@ func (s *ShadowAuditor) CompareOnce(ctx context.Context) (ShadowReport, error) {
 		}
 	} else {
 		for _, row := range goRows {
+			if !s.chainAllowed(row.Chain) {
+				continue
+			}
 			if now-row.UpdatedAt < int64(s.grace/time.Second) {
 				continue
 			}
