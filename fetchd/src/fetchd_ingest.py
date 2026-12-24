@@ -1,0 +1,463 @@
+"""Launchpad, chain and polling input adapters."""
+import json
+import logging
+import threading
+import time
+import urllib.parse
+from dataclasses import replace
+
+if __package__:
+    from .fetchd_core import *  # noqa: F401,F403
+    from .fetchd_transport import bsc_rpc, json_get, post_json
+else:
+    from fetchd_core import *  # noqa: F401,F403
+    from fetchd_transport import bsc_rpc, json_get, post_json
+
+log = logging.getLogger("fetchd")
+def emit_candidate(q, store, source_name, cand):
+    """先按来源事件去重，再按 token 跨来源去重：发射台 WS 与链上事件谁先到用谁，后到的只记领先量。"""
+    result = store.admission(q, cand, counter_source=source_name)
+    token = cand.token or cand.key
+    if result.reason == "duplicate_token":
+        log.info("candidate dup source=%s chain=%s token=%s first=%s lag_ms=%d",
+                 cand.source, cand.chain, token[:80], result.first_source, result.lag_ms)
+    elif result.reason == "takeover":
+        log.info("candidate takeover source=%s chain=%s token=%s first=%s failed",
+                 cand.source, cand.chain, token[:80], result.first_source)
+    elif result.reason == "queue_full":
+        log.warning("queue full; dropped candidate source=%s chain=%s token=%s",
+                    cand.source, cand.chain, token[:80])
+    if result.accepted:
+        log.info("candidate source=%s chain=%s token=%s symbol=%s image=%s metadata=%s",
+                 cand.source, cand.chain, token[:80], cand.symbol[:40],
+                 describe_ref(cand.image_ref), describe_ref(cand.metadata_ref))
+    return result.accepted
+
+def source_endpoint(src):
+    for attr in ("wss_url", "endpoint", "base_url"):
+        value = getattr(src, attr, "")
+        if value:
+            return value
+    args = getattr(src, "args", None)
+    if args:
+        if getattr(src, "name", "") == "bsc-flap-rpc":
+            return getattr(args, "bsc_rpc", "")
+        if getattr(src, "name", "") == "shrine-bnb":
+            return getattr(args, "shrine_bnb_ws", "")
+        if getattr(src, "name", "") == "fourmeme":
+            return getattr(args, "fourmeme_base", "https://four.meme/meme-api/v1")
+    return ""
+
+def source_chain(name):
+    if name.startswith(("pumpdev", "pumpportal", "solana")):
+        return "solana"
+    if name.startswith(("bsc", "shrine", "fourmeme")):
+        return "bsc"
+    if name.startswith("robinhood"):
+        return "robinhood"
+    return "unknown"
+
+def source_kind(src):
+    endpoint = source_endpoint(src)
+    if endpoint.startswith(("ws://", "wss://")) or getattr(src, "wss_url", ""):
+        return "websocket"
+    if getattr(src, "name", "").endswith("-rpc"):
+        return "rpc_poll"
+    if isinstance(src, PollingSource):
+        return "poll"
+    return "unknown"
+
+def describe_source(src):
+    row = dict(source=getattr(src, "name", type(src).__name__), chain=source_chain(getattr(src, "name", "")),
+               kind=source_kind(src), status="starting")
+    endpoint = endpoint_authority(source_endpoint(src))
+    if endpoint:
+        row["endpoint"] = endpoint
+    return row
+
+def source_startup(sources):
+    log.info("feed sources=%s", json.dumps([describe_source(src) for src in sources], separators=(",", ":")))
+
+class PollingSource(threading.Thread):
+    def __init__(self, name, interval, q, store):
+        super().__init__(daemon=True, name=name)
+        self.interval = interval
+        self.q = q
+        self.store = store
+        self.last_error = ""
+
+    def emit(self, cand):
+        return emit_candidate(self.q, self.store, self.name, cand)
+
+    def run(self):
+        log.info("source started name=%s interval=%ss", self.name, self.interval)
+        last_error_log = 0.0
+        while True:
+            try:
+                self.tick()
+                self.last_error = ""
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr(self.name + "_errors")
+                if time.time() - last_error_log > 30:
+                    log.warning("source error name=%s error=%s", self.name, self.last_error)
+                    last_error_log = time.time()
+            time.sleep(self.interval)
+
+    def tick(self):
+        raise NotImplementedError
+
+class SolanaChordSource(PollingSource):
+    def tick(self):
+        url = self.base_url + "/v1/chains/solana/tokens?" + urllib.parse.urlencode(
+            {"sort": "new", "limit": self.limit})
+        data = json_get(url)
+        items = data.get("tokens", [])
+        if self.delta and self.initial is None:
+            if items:
+                self.initial = {(t.get("token"), (t.get("image") or "").strip()) for t in items}
+            return
+        for t in items:
+            image = (t.get("image") or "").strip()
+            mint = t.get("token") or ""
+            if not image or not mint or (self.delta and (mint, image) in self.initial):
+                continue
+            self.emit(Candidate("chord-new", "solana", mint, mint,
+                                t.get("symbol") or "", image_ref=image,
+                                event_ts=int(data.get("updatedAt") or time.time())))
+
+    def __init__(self, q, store, interval=10, limit=100, base_url=CHORD, delta=False):
+        self.delta = delta
+        self.initial = None
+        self.limit = limit
+        self.base_url = base_url.rstrip("/")
+        super().__init__("solana", interval, q, store)
+
+class RobinhoodChordSource(PollingSource):
+    def tick(self):
+        url = self.base_url + "/v1/rh/tokens?" + urllib.parse.urlencode({"limit": self.limit})
+        data = json_get(url)
+        for t in data.get("tokens", []):
+            image = (t.get("logoURI") or "").strip()
+            addr = t.get("address") or ""
+            token_tags = {str(x).lower() for x in (t.get("tags") or [])}
+            if self.tags and not (self.tags & token_tags):
+                continue
+            if not image or not addr:
+                continue
+            self.emit(Candidate("chord-rh", "robinhood", addr.lower(), addr,
+                                t.get("symbol") or "", image_ref=image,
+                                event_ts=int(t.get("lastTradeTs") or time.time())))
+
+    def __init__(self, q, store, interval=60, limit=200, base_url=CHORD, tags=("meme",)):
+        self.limit = limit
+        self.base_url = base_url.rstrip("/")
+        self.tags = {x.lower() for x in tags if x}
+        super().__init__("robinhood", interval, q, store)
+
+def flap_candidate_from_log(ev):
+    key = "{}:{}".format(ev.get("transactionHash", ""), ev.get("logIndex", "0x0"))
+    data = ev.get("data", "")
+    meta = (abi_str(data, 6) or "").strip()
+    if not meta:
+        return None
+    block_ts = int(word(data, 0) or "0", 16)
+    token_word = word(data, 3)
+    token = "0x" + token_word[-40:] if token_word else key
+    symbol = abi_str(data, 5) or ""
+    return Candidate("bsc-flap", "bsc", token.lower(), token, symbol,
+                     metadata_ref=meta, upstream_gateway=FLAP_GATEWAY,
+                     event_ts=block_ts, event_key=key)
+
+class BscFlapSource(PollingSource):
+    def __init__(self, q, store, rpc_url=BSC_RPC, interval=0.35, lookback=1200):
+        self.rpc_url = rpc_url
+        self.lookback = lookback
+        self.next_from = None
+        self.seen_events = set()
+        super().__init__("bsc-flap", interval, q, store)
+
+    def tick(self):
+        cur = int(bsc_rpc(self.rpc_url, "eth_blockNumber", []), 16)
+        if self.next_from is None:
+            from_block = max(0, cur - self.lookback)
+        else:
+            # 5 个区块的 overlap 用来吃小 reorg；事件级 dedupe 会过滤重复。
+            from_block = max(0, self.next_from - 5)
+        logs = bsc_rpc(self.rpc_url, "eth_getLogs", [{
+            "address": FLAP_PORTAL,
+            "topics": [FLAP_TOPIC0],
+            "fromBlock": hex(from_block),
+            "toBlock": hex(cur),
+        }])
+        first_scan = self.next_from is None
+        self.next_from = cur + 1
+        emitted = 0
+        for ev in logs:
+            ev_key = "{}:{}".format(ev.get("transactionHash", ""), ev.get("logIndex", "0x0"))
+            if ev_key in self.seen_events:
+                continue
+            self.seen_events.add(ev_key)
+            if len(self.seen_events) > 20000:
+                self.seen_events = set(list(self.seen_events)[-10000:])
+            cand = flap_candidate_from_log(ev)
+            if cand and self.emit(cand):
+                emitted += 1
+        if first_scan:
+            log.info("bsc initial scan from=%d to=%d logs=%d emitted=%d", from_block, cur, len(logs), emitted)
+        elif emitted:
+            log.info("bsc scan from=%d to=%d logs=%d emitted=%d", from_block, cur, len(logs), emitted)
+
+class BscFlapWSSource(threading.Thread):
+    """BSC websocket 订阅；失败会退避重连。比 HTTP polling 少一跳。"""
+
+    def __init__(self, q, store, wss_url):
+        super().__init__(daemon=True, name="bsc-flap-ws")
+        self.q = q
+        self.store = store
+        self.wss_url = wss_url
+        self.last_error = ""
+
+    def run(self):
+        while True:
+            try:
+                import asyncio
+                asyncio.run(self.listen())
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr("bsc_ws_errors")
+                log.warning("bsc ws reconnect error=%s", str(e)[:120])
+                time.sleep(3)
+
+    async def listen(self):
+        import websockets
+        async with websockets.connect(self.wss_url, ping_interval=20, ping_timeout=20,
+                                      max_size=2 * 1024 * 1024) as ws:
+            payload = {"jsonrpc": "2.0", "id": 1, "method": "eth_subscribe",
+                       "params": ["logs", {"address": FLAP_PORTAL, "topics": [FLAP_TOPIC0]}]}
+            await ws.send(json.dumps(payload))
+            log.info("bsc ws subscribed")
+            async for raw in ws:
+                msg = json.loads(raw)
+                result = (msg.get("params") or {}).get("result")
+                if not isinstance(result, dict) or "data" not in result:
+                    continue
+                cand = flap_candidate_from_log(result)
+                if cand:
+                    emit_candidate(self.q, self.store, "bsc-flap-ws", cand)
+
+class PumpPortalWSSource(threading.Thread):
+    """PumpPortal/PumpDev 风格 new-token websocket。事件里通常有 mint/name/symbol/uri。"""
+
+    default_source_name = "pumpportal-ws"
+
+    def __init__(self, q, store, wss_url, early=None, name=None):
+        self.early = early
+        self.source_name = name or self.default_source_name
+        super().__init__(daemon=True, name=self.source_name)
+        self.q = q
+        self.store = store
+        self.wss_url = wss_url
+        self.last_error = ""
+
+    def run(self):
+        while True:
+            try:
+                import asyncio
+                asyncio.run(self.listen())
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr("solana_ws_errors")
+                log.warning("solana ws reconnect error=%s", str(e)[:120])
+                time.sleep(3)
+
+    async def listen(self):
+        import websockets
+        async with websockets.connect(self.wss_url, ping_interval=20, ping_timeout=20,
+                                      max_size=2 * 1024 * 1024) as ws:
+            await ws.send(json.dumps({"method": "subscribeNewToken"}))
+            log.info("solana ws subscribed")
+            async for raw in ws:
+                try:
+                    event = json.loads(raw)
+                except Exception as e:  # noqa: BLE001
+                    self.store.incr("solana_ws_bad_json")
+                    log.warning("solana ws bad json error=%s", str(e)[:120])
+                    continue
+                if event.get("type") and not event.get("txType"):
+                    continue
+                if event.get("txType") not in (None, "create"):
+                    continue
+                mint = event.get("mint") or event.get("token") or ""
+                uri = (event.get("uri") or event.get("metadataUri") or event.get("metadata_uri") or "").strip()
+                image = (event.get("image") or "").strip()
+                if not mint or not (uri or image):
+                    continue
+                if self.early:
+                    if image:
+                        (getattr(self.store, "image_hints", None) or self.early).offer(image, meta=False)
+                    if uri:
+                        self.early.offer(uri)
+                cand = Candidate(self.source_name, "solana", mint, mint,
+                                 event.get("symbol") or "", image_ref=image,
+                                 metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
+                                 event_ts=int(time.time()),
+                                 event_key=str(event.get("signature") or mint))
+                emit_candidate(self.q, self.store, self.source_name, cand)
+
+def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
+    """Shrine launch 事件 → Candidate。只要带 IPFS metadata 的 new_launch（Flap 的 meta 字段）。"""
+    if not isinstance(ev, dict) or ev.get("type") != "new_launch":
+        return None
+    token = (ev.get("token") or "").strip().lower()
+    meta = (ev.get("meta") or ev.get("metaUri") or "").strip()
+    if not token:
+        return None
+    image = event_image(ev)
+    if not cid_from_ref(meta):
+        # Only the field feed can consume an unbound, image-only notice.
+        if allow_hint and image:
+            return Candidate(source, chain, token, token, "", image_ref=image)
+        return None
+    protocol = (ev.get("protocol") or ev.get("launchpad") or "").upper()
+    return Candidate(source, chain, token, token, ev.get("symbol") or "",
+                     image_ref=image, metadata_ref=meta, upstream_gateway=FLAP_GATEWAY if protocol == "FLAP" else "",
+                     event_ts=int(ev.get("timestamp") or 0), event_key=str(ev.get("txHash") or token))
+
+class SolanaLogsWSSource(threading.Thread):
+    """标准 Solana JSON-RPC WebSocket，按 pump.fun program 过滤 logsSubscribe。
+
+    这是 confirmed/processed 日志过滤，不是未确认 mempool/pending 流。
+    """
+
+    def __init__(self, q, store, wss_url, early=None, name="solana-logs-ws"):
+        super().__init__(daemon=True, name=name)
+        self.q = q
+        self.store = store
+        self.wss_url = wss_url
+        self.early = early
+        self.last_error = ""
+
+    def connected(self):
+        log.info("%s subscribed", self.name)
+
+    def run(self):
+        while True:
+            try:
+                import asyncio
+                asyncio.run(self.listen())
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr(self.name + "_errors")
+                log.warning("%s reconnect error=%s", self.name, str(e)[:120])
+                time.sleep(3)
+
+    async def listen(self):
+        import asyncio
+        import websockets
+        async with websockets.connect(self.wss_url, ping_interval=20, ping_timeout=20,
+                                      max_size=2 * 1024 * 1024) as ws:
+            await ws.send(json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
+                "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}],
+            }))
+            subscription = None
+            while subscription is None:
+                ack = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                if ack.get("id") == 1:
+                    if "result" not in ack:
+                        raise ValueError("subscription rejected")
+                    subscription = ack["result"]
+            self.connected()
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    self.store.incr(self.name + "_bad_json")
+                    continue
+                params = msg.get("params") or {}
+                if params.get("subscription") != subscription:
+                    continue
+                result = params.get("result") or {}
+                value = result.get("value") or {}
+                if value.get("err") is not None:
+                    continue
+                events = pump_create_events_from_logs(value.get("logs"))
+                signature = str(value.get("signature") or "")
+                received = time.monotonic_ns()
+                for mint, uri in events:
+                    if self.early and uri:
+                        self.early.offer(uri)
+                    cand = Candidate(self.name, "solana", mint, mint, "",
+                                     metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
+                                     event_ts=int(time.time()),
+                                     event_key=signature + ":" + mint,
+                                     seen_ms=now_ms(), received_ns=received)
+                    emit_candidate(self.q, self.store, self.name, cand)
+
+class ShrineLaunchWSSource(threading.Thread):
+    """发射台 launch 流（Shrine，免 key）。连上后会先补发最近一条事件，靠去重吸收。
+    与 BSC 链上 TokenCreated 订阅并存：两路按 token 去重，谁先到用谁。"""
+
+    def __init__(self, q, store, wss_url, chain="bsc", name="shrine-bnb"):
+        super().__init__(daemon=True, name=name)
+        self.q = q
+        self.store = store
+        self.wss_url = wss_url
+        self.chain = chain
+        self.last_error = ""
+
+    def run(self):
+        while True:
+            try:
+                import asyncio
+                asyncio.run(self.listen())
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr(self.name + "_ws_errors")
+                log.warning("%s ws reconnect error=%s", self.name, str(e)[:120])
+                time.sleep(3)
+
+    async def listen(self):
+        import websockets
+        async with websockets.connect(self.wss_url, ping_interval=20, ping_timeout=20,
+                                      max_size=2 * 1024 * 1024) as ws:
+            log.info("%s ws connected", self.name)
+            async for raw in ws:
+                try:
+                    ev = json.loads(raw)
+                except ValueError:
+                    self.store.incr(self.name + "_bad_json")
+                    continue
+                cand = shrine_candidate(ev, self.chain, self.name)
+                if cand:
+                    emit_candidate(self.q, self.store, self.name, cand)
+                elif isinstance(ev, dict) and ev.get("type") == "new_launch":
+                    self.store.incr(self.name + "_skipped_non_ipfs")
+
+class FourMemeSource(PollingSource):
+    """Four.meme 新币轮询。注意：平台可能有 Cloudflare/地域 403，默认可关。"""
+
+    def tick(self):
+        payload = {"type": "NEW", "listType": "NOR", "pageIndex": 1,
+                   "pageSize": self.limit, "status": "ALL", "sort": "DESC"}
+        data = post_json(self.base_url + "/public/token/search", payload)
+        rows = (data.get("data") or {}).get("list") or (data.get("data") or {}).get("records") or []
+        if isinstance(data.get("data"), list):
+            rows = data["data"]
+        for t in rows:
+            if not isinstance(t, dict):
+                continue
+            addr = (t.get("address") or t.get("tokenAddress") or "").lower()
+            image = (t.get("imgUrl") or t.get("image") or t.get("logo") or "").strip()
+            if addr and image:
+                self.emit(Candidate("fourmeme", "bsc", addr, addr,
+                                    t.get("symbol") or t.get("shortName") or "",
+                                    image_ref=image,
+                                    event_ts=int(t.get("createTime") or time.time())))
+
+    def __init__(self, q, store, interval=15, limit=50,
+                 base_url="https://four.meme/meme-api/v1"):
+        self.limit = limit
+        self.base_url = base_url.rstrip("/")
+        super().__init__("fourmeme", interval, q, store)
