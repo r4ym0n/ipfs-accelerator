@@ -58,11 +58,14 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 
 ## 项目布局
 
+产品主干 ownership 压平为 **Intake → Acquisition → Serving/Retention** 三层，见 [架构 ownership](docs/ARCHITECTURE.md)。早期 L0–L5 只是研究分析框架，不再作为代码分层目标。
+
 - `cmd/accelerator` 装配并构建唯一常驻二进制 `acceleratord`。
-- `internal/retrieval` 是已拆出的 L2 direct Bitswap 传输层，负责 peer race/batch、验证、完整 UnixFS block set 和 provider health；`internal/engine` 当前保留下载编排与 L4 raw gateway。
-- `internal/pinning` 是已拆出的 L3 预热持久层，负责 `pin/add` 生命周期、去重、补 pin 和后台重试，不负责下载或 token 语义。
+- `internal/engine` 当前是过渡中的 Acquisition + Serving 实现，仍混合下载编排、raw gateway、fallback 和 cache；后续整理按三层 ownership 收敛，不再增加架构层。
+- `internal/retrieval` 是 Acquisition 内部实现：direct Bitswap peer race/batch、验证、完整 UnixFS block set 和 provider health。
+- `internal/pinning` 是 Serving/Retention 内部实现：`pin/add` 生命周期、去重、补 pin 和后台重试。
 - `internal/race` 是本地 Kubo 网关间的可验证读取竞速实现。
-- `services/fetchd` 是 Python 控制面：链上/发射台 source、candidate admission、token 绑定、metadata→image 编排、状态和查询 API。它不再拥有默认传输竞速。
+- `services/fetchd` 当前是过渡中的 Intake + Acquisition control：链上/发射台/DA source、candidate admission、token 绑定、metadata→image 编排、状态和查询 API。它不再拥有默认传输竞速。
 - `services/field` 是生产 Python 运行时装配：supervisor、配置、BSC/Solana wiring、增强图片服务、IPNI watcher/probe 和健康检查。生产代码不得反向依赖 `research/`。
 - `deploy/production` 只保留部署交付物：Compose/Docker 文件、锁文件、打包脚本和部署文档；`deploy/build.sh` 与 `deploy/start.sh` 是本机原生开发入口。
 - `tests/field` 是 field 服务测试；`tests/tools` 只放测速/隔离测试辅助二进制。
