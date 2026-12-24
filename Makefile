@@ -16,11 +16,11 @@ compose-config:
 
 package-smoke:
 	PYTHON=$(PYTHON) ./deploy/production/build.sh
-	test -x dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/acceleratord
-	test -x dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/bsc-blockfeed
-	test -f dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/service.py
-	test -f dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/logo.lock
-	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe, ads"
+	test -x dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/acceleratord
+	test -x dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/bsc-blockfeed
+	test -f dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/service.py
+	test -f dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/logo.lock
+	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe, ads"
 
 check: test compose-config package-smoke
 
