@@ -11,7 +11,7 @@
 
 ### 1. Intake：信号接收
 
-职责：尽可能早、尽可能广地接收 CID 相关信号，并把不同来源整理成统一输入。信号里可以携带来源本身直接给出的 token/metadata 绑定证据，但本层不下载、不解析派生内容。
+职责：尽可能早、尽可能广地接收 CID 相关信号，并把不同来源整理成统一输入。信号里可以携带来源本身直接给出的 token/metadata 绑定证据，但本层不下载、不解析派生内容。当前唯一的过渡例外是 IPNI probe：DA advertisement 只给未类型化 multihash，adapter 需要做有界分类/校验才能输出准确 kind；这不改变完整内容获取、重试和 pin 仍归 Acquisition/Serving 的边界。
 
 输入包括但不限于：
 
@@ -101,4 +101,4 @@ Signal {
 2. 输出统一 `Signal` 并准确标注 `trust`；
 3. 接入统一 admission/binding；非 confirmed 输入必须接受统一限速和短期去重。
 
-新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行 pin/download 逻辑。注册后的 source 只能发送自己 `SourceSpec` 声明过的 kind/trust 组合；未声明形状属于 adapter bug，会在 admission 被拒绝并计数，不进入去重、绑定或下载。这样第一层才能横向扩展，而第二、第三层保持稳定。
+新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行完整 download/pin 逻辑；IPNI probe 的有界分类和已验证单块写回是当前显式记录的过渡优化，不能推广到其他 source。注册后的 source 只能发送自己 `SourceSpec` 声明过的 kind/trust 组合；未声明形状属于 adapter bug，会在 admission 被拒绝并计数，不进入去重、绑定或下载。这样第一层才能横向扩展，而第二、第三层保持稳定。

@@ -41,7 +41,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 |GATEWAY_MAX_FILE_MB|Go 按需加速阈值，超限回退 Kubo|不调整普通预热上限|
 |GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图预热默认由同一 Go 引擎执行可校验 HTTP 竞速|
 |PREHEAT_SOLANA、PREHEAT_BSC 和子源|不影响用户按需读取|决定订阅来源和原图预热|
-|PREHEAT_ADS|不参与前台竞速|独立 IPNI 采样和候选预热|
+|PREHEAT_ADS|不参与前台竞速|IPNI 采样、统一 speculative admission 和候选预热|
 |PREHEAT_LOGO|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
 |GATEWAY_PINATA_ENABLED、GATEWAY_PINATA_HOST、GATEWAY_PINATA_RPM、GATEWAY_METADATA_DELAY_MS、GATEWAY_LOGO_DELAY_MS|增强入口专属 HTTP 竞速|统一增强预热共享额度。原图预热和 Bitswap 预连不受此开关控制|
 |GATEWAY_LOGO_SIZE、GATEWAY_LOGO_QUALITY|增强缩略图输出|统一增强缓存同样使用，不改变写入 Kubo 的原图|
@@ -101,9 +101,11 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 ## IPNI 广告预热
 
-PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样，验证后交给共享引擎。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 PREHEAT_ADS=0。
+PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 PREHEAT_ADS=0。
 
-已验证的单块 token metadata 会先按原 CID 做哈希校验并 `block/put?pin=false` 写入本机 Kubo；写成功时不再让引擎重复下载 metadata。解析出的 IPFS image CID 只作为低优先级 speculative 提示并行预热，复用 EarlyRoots 的最多 4 个在途任务和 30 秒成功去重，不建立 token 绑定，也不访问 metadata 中的 URL。检查 advertisements 日志中的 `meta_block_written`、`meta_written`、`image_task_offered`、`image_task_skipped`、`image_task_warmed` 和 `image_task_failed`。
+IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探测只负责给未类型化的 DA multihash 分类和校验；可用 image 结果封装成 `source=ipni, trust=speculative` 的 `Signal`，进入统一 admission，接受 source+trust 限速和短期内容去重，不建立 token 绑定，也不访问 metadata 中的 URL；metadata 只有未能直接写回本机 Kubo 时才需要再走同一 admission 下载。
+
+已验证的单块 token metadata 仍先按原 CID 做哈希校验并 `block/put?pin=false` 写入本机 Kubo；写成功时不再让引擎重复下载 metadata。写入失败时才把 metadata CID 交给统一 speculative prewarm。解析出的 IPFS image CID 始终经统一 admission 并行预热。检查 advertisements 日志中的 `meta_block_written`、`meta_written`、`intake_unbound_speculative`、`intake_unbound_duplicate`、`intake_unbound_rate_limited`、`image_task_offered` 和 `meta_task_offered`。
 
 ## BSC 和 Solana
 

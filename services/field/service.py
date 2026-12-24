@@ -309,6 +309,13 @@ def bsc_sources(args, q, store):
     return bsc.sources(args,q,store,early,root)
 
 
+def ipni_sources(args, q, store):
+    if os.getenv('ENABLE_ADS') != '1':
+        return []
+    import ads
+    return [ads.Source(q, store)]
+
+
 def runtime_argv(env):
     pump_ws = env.get('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
     argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
@@ -334,7 +341,7 @@ def main():
     logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
     f.main(bsc_factory=bsc_sources, argv=runtime_argv(os.environ), store_cls=FieldStore,
            processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
-           heartbeat_func=heartbeat, startup_func=startup_sources)
+           heartbeat_func=heartbeat, startup_func=startup_sources, extra_source_factories=(ipni_sources,))
 
 
 if __name__ == '__main__':
