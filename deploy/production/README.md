@@ -1,6 +1,6 @@
 # ipfs-accelerator v0.4.0-rc.4 外接 IPFS 试点
 
-运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认开启实验广告采样及 Filebase 兜底，只用于公开内容。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
+运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载、Python fetchd，以及可选的 Go 控制面，默认开启实验广告采样及 Filebase 兜底，只用于公开内容。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
 ## 选择部署模式
 
@@ -48,7 +48,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 原图和增强图分别保存在 Kubo 与进程内存。原 Kubo 直读不会使用增强缓存。fetchd 的 exact metadata 解析缓存保存在状态 SQLite，只证明 immutable metadata 的 image 绑定，不证明图片当前仍可取。预热和增强竞速仍可能向外部发送 CID，关闭专属 Pinata 或网关 Filebase 不等于停止所有外部访问。每个公开入口仅供受信客户端使用。
 
-启动时查看 effective_features，或先运行下文的 settings.py。gateway 显示统一入口开关，preheat.sources 显示配置的订阅来源，logo_target 为 off、unified 或 legacy_target，shared 显示共享引擎配置，inactive 给出部分开关被跳过的原因。这里反映配置，连通性和真实命中另看 feed_connected、gateway_read、unified、logo_feed。旧 logo profile 的运行状态不在主容器内探测。旧服务独立使用 GATEWAY_PINATA_HOST 与 GATEWAY_PINATA_RPM，GATEWAY_PINATA_ENABLED 只管统一入口。
+启动时查看 effective_features，或先运行下文的 settings.py。gateway 显示统一入口开关，preheat.sources 显示配置的订阅来源，controlplane 显示 Python/Go 控制面及按链归属，logo_target 为 off、unified 或 legacy_target，shared 显示共享引擎配置，inactive 给出部分开关被跳过的原因。这里反映配置，连通性和真实命中另看 feed_connected、gateway_read、unified、logo_feed。旧 logo profile 的运行状态不在主容器内探测。旧服务独立使用 GATEWAY_PINATA_HOST 与 GATEWAY_PINATA_RPM，GATEWAY_PINATA_ENABLED 只管统一入口。
 
 原图 ab 工具请求 /ipfs/ 并校验原始摘要，请用 standard 模式。增强缩略图与原图摘要会不同，比较展示速度应按 R213 分别解码并统计截止时间内的完成数。
 
@@ -132,6 +132,34 @@ Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流�
     curl -fsS "http://127.0.0.1:18711/tokens/bsc/$CONTRACT"
 
 查询使用 0x 开头的 40 位十六进制合约地址，忽略大小写。记录写入前或无记录时返回 404。先检查 status 为 ok，再用 cid 读取网关上的原图。发布目录的 check.py 可接受合约地址。sources.running 表示线程存活，需同时观察 last_errors 和 feed_connected。按 chain、source 和 token 过滤日志。bsc_admitted 计已去重入队数，bsc_ok 和 bsc_failed 计处理结果，失败重试会重复计数。两个链共用队列、下载引擎和 Kubo。
+
+## Go 控制面 shadow 与按链 cutover
+
+默认仍只运行 Python 控制面，现有行为不变。Go 控制面是 strangler 迁移路径：先并行观察，再按链切换，不要求一次性替换。两边使用独立 SQLite，Go 默认写 `/data/state-go.sqlite`，私有 API 默认使用 `API_PORT+1`。
+
+第一步只打开 shadow：
+
+    ENABLE_GO_CONTROLPLANE=1
+
+此时 Python 与 Go 继承同一组链开关，重复事件由 Go engine 的在途合并和 Kubo 写回吸收，但外部订阅连接会翻倍。用 Go 私有端口观察聚合差异；`python_missing` 通常表示 Python 未收或未完成，`go_missing` 表示 Go 未收或未完成，非零的 status/cid mismatch 需要先调查再切流。
+
+    curl -fsS http://127.0.0.1:18712/shadow
+    curl -fsS http://127.0.0.1:18712/metrics/prometheus
+
+shadow 只统计两条链都在两边启用的交集；单侧切流后的 missing 是预期拓扑，不会被当作对比证据。纯 shadow 中 Go 进程退出不会中断 Python 生产路径，但会记录 process_exit；一旦某条链只由 Go 负责，Go 就成为必需进程并纳入 Docker 健康检查。
+
+按链切流示例：Solana 交给 Go，BSC 继续留在 Python。
+
+    ENABLE_GO_CONTROLPLANE=1
+    PYTHON_ENABLE_SOLANA=0
+    GO_ENABLE_BSC=0
+
+回滚时删除这两个覆盖并保留 `ENABLE_GO_CONTROLPLANE=1` 继续观察，或把它改为 0 回到纯 Python。全量 Go 只有在 shadow 长窗口稳定、失败率和延迟不回归后才考虑：
+
+    ENABLE_GO_CONTROLPLANE=1
+    ENABLE_PYTHON_CONTROLPLANE=0
+
+全量切换前确认 `/health`、feed 连接、队列、失败计数和增强缓存投递都正常。该迁移开关只改变事件编排进程，不改变 Go engine、Kubo pin、网关或统一增强缓存的所有权。
 
 ## Kubo 容器端口发布到宿主机 docker0
 

@@ -64,6 +64,56 @@ def apply_mode():
         os.environ['ENABLE_ADS'] = '0'
 
 
+def env_flag(key, default='0'):
+    return os.getenv(key, default) == '1'
+
+
+def control_plane_state():
+    """Resolve Python/Go control-plane ownership without exposing endpoint details."""
+    feed = os.getenv('ENABLE_FEED', '1') == '1'
+    python_enabled = env_flag('ENABLE_PYTHON_CONTROLPLANE', '1')
+    go_enabled = env_flag('ENABLE_GO_CONTROLPLANE')
+
+    def chain(role, name):
+        specific = os.getenv(role.upper() + '_ENABLE_' + name.upper())
+        if specific:
+            enabled = specific == '1'
+        else:
+            fallback = '1' if name == 'solana' else '0'
+            enabled = os.getenv('ENABLE_' + name.upper(), fallback) == '1'
+        process = python_enabled if role == 'python' else go_enabled
+        return feed and process and enabled
+
+    state = dict(python=python_enabled, go=go_enabled)
+    for name in ('solana', 'bsc'):
+        state[name] = dict(python=chain('python', name), go=chain('go', name))
+    overlap = [name for name in ('solana', 'bsc')
+               if python_enabled and go_enabled and state[name]['python'] and state[name]['go']]
+    state['shadow_chains'] = overlap
+    state['go_required'] = go_enabled and (not python_enabled or any(
+        state[name]['go'] and not state[name]['python'] for name in ('solana', 'bsc')))
+    return state
+
+
+def go_api_port(port):
+    raw = os.getenv('GO_API_PORT')
+    return int(raw) if raw else port + 1
+
+
+def go_state_db():
+    return os.getenv('GO_STATE_DB') or '/data/state-go.sqlite'
+
+
+def control_plane_health_ports(port):
+    planes = control_plane_state()
+    ports = []
+    if planes['python']:
+        ports.append(port)
+    if planes['go'] and planes['go_required']:
+        ports.append(go_api_port(port))
+    return ports
+
+
 def config():
     apply_mode()
     issues = []
@@ -81,6 +131,26 @@ def config():
         endpoints['API_PORT'] = f'http://127.0.0.1:{port}'
     except ValueError:
         issues.append(dict(field='API_PORT', reason='invalid_port', hint='use 1024-65535'))
+    planes = control_plane_state()
+    if os.getenv('ENABLE_FEED', '1') == '1' and not planes['python'] and not planes['go']:
+        issues.append(dict(field='ENABLE_PYTHON_CONTROLPLANE', reason='no_control_plane',
+                           hint='enable the Python or Go control plane'))
+    for field in ('PYTHON_ENABLE_SOLANA', 'PYTHON_ENABLE_BSC', 'GO_ENABLE_SOLANA', 'GO_ENABLE_BSC'):
+        if os.getenv(field, '') not in ('', '0', '1'):
+            issues.append(dict(field=field, reason='invalid_flag', hint='use 0 or 1'))
+    if planes['go']:
+        try:
+            go_port = go_api_port(port)
+            if not 1024 <= go_port <= 65535 or any(
+                    int(url.rsplit(':', 1)[1]) == go_port for url in endpoints.values()):
+                raise ValueError
+            endpoints['GO_API_PORT'] = f'http://127.0.0.1:{go_port}'
+        except (ValueError, UnboundLocalError):
+            issues.append(dict(field='GO_API_PORT', reason='invalid_or_conflicting_port',
+                               hint='use 1024-65535 distinct from API_PORT and both Kubo ports'))
+        if go_state_db() == '/data/state.sqlite':
+            issues.append(dict(field='GO_STATE_DB', reason='same_state_db', conflicts_with='STATE_DB',
+                               hint='use a separate SQLite path such as /data/state-go.sqlite'))
     if os.getenv('ENABLE_GATEWAY') == '1':
         if os.getenv('GATEWAY_BIND','127.0.0.1') not in ('127.0.0.1','0.0.0.0'):
             issues.append(dict(field='GATEWAY_BIND', reason='invalid_bind', hint='use 127.0.0.1 or 0.0.0.0'))
@@ -126,7 +196,7 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
-                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
+                 'ENABLE_GO_CONTROLPLANE', 'ENABLE_PYTHON_CONTROLPLANE', 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
@@ -258,6 +328,7 @@ def effective_features():
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
         preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),
+        controlplane=control_plane_state(),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
         inactive=inactive)

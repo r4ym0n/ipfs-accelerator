@@ -2,20 +2,21 @@ import os
 import http.client
 import json
 import socket
-from settings import config, probe
+from settings import config, control_plane_health_ports, probe
 
 
 def check():
     api,gate,port = config()
     probe(api,gate)
-    conn = http.client.HTTPConnection('127.0.0.1',port,timeout=1)
-    try:
-        conn.request('GET','/health')
-        r = conn.getresponse()
-        if r.status != 200 or not json.loads(r.read())['ok']:
-            raise RuntimeError('fetchd')
-    finally:
-        conn.close()
+    for control_port in control_plane_health_ports(port):
+        conn = http.client.HTTPConnection('127.0.0.1',control_port,timeout=1)
+        try:
+            conn.request('GET','/health')
+            r = conn.getresponse()
+            if r.status != 200 or not json.loads(r.read())['ok']:
+                raise RuntimeError('controlplane')
+        finally:
+            conn.close()
     if os.getenv('ENABLE_GATEWAY') == '1':
         with socket.socket(socket.AF_UNIX) as worker:
             worker.settimeout(1)

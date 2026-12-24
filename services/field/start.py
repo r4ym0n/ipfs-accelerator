@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
-from settings import ConfigError, config, effective_features, probe
+from settings import ConfigError, config, control_plane_state, effective_features, go_api_port, go_state_db, probe
 from telemetry import emit
 
 stopping = False
@@ -13,6 +13,26 @@ stopping = False
 def stop(*args):
     global stopping
     stopping = True
+
+
+def control_env(role, planes):
+    env = os.environ.copy()
+    for chain in ('solana', 'bsc'):
+        env['ENABLE_' + chain.upper()] = '1' if planes[chain][role] else '0'
+    return env
+
+
+def go_control_env(planes, python_port):
+    env = control_env('go', planes)
+    env['PORT'] = str(go_api_port(python_port))
+    env['STATE_DB'] = go_state_db()
+    if planes['shadow_chains']:
+        env['SHADOW_PYTHON_API'] = f'http://127.0.0.1:{python_port}'
+        env['SHADOW_CHAINS'] = ','.join(planes['shadow_chains'])
+    else:
+        env.pop('SHADOW_PYTHON_API', None)
+        env.pop('SHADOW_CHAINS', None)
+    return env
 
 
 def run():
@@ -42,11 +62,21 @@ def run():
             time.sleep(5)
     if stopping:
         return 0
-    children = {}
-    commands = {'engine':['/app/acceleratord','-socket',os.environ['ACCELERATOR_SOCKET'],'-kubo',api],
-                'fetchd':[sys.executable,'service.py']}
     if os.getenv('ENABLE_GATEWAY') == '1':
         os.environ['UNIFIED_SOCKET']='/run/acc/unified.sock'
+    planes = control_plane_state()
+    children = {}
+    child_env = {}
+    commands = {'engine':['/app/acceleratord','-socket',os.environ['ACCELERATOR_SOCKET'],'-kubo',api]}
+    if planes['python']:
+        commands['fetchd'] = [sys.executable,'service.py']
+        child_env['fetchd'] = control_env('python', planes)
+    if planes['go']:
+        commands['controlplane-go'] = ['/app/controlplane']
+        child_env['controlplane-go'] = go_control_env(planes, port)
+        emit('go_controlplane_enabled', port=go_api_port(port), shadow_chains=planes['shadow_chains'],
+             required=planes['go_required'])
+    if os.getenv('ENABLE_GATEWAY') == '1':
         commands={'unified':[sys.executable,'unified.py'],**commands}
         emit('unified_enabled',mode=os.getenv('IPFS_ACCELERATION_MODE','standard'),
              pinata=features['gateway']['pinata_http'],preheat=features['preheat']['logo_target']=='unified')
@@ -57,12 +87,13 @@ def run():
         commands['ads'] = [sys.executable,'ads.py']
     try:
         for name,cmd in commands.items():
-            children[name] = subprocess.Popen(cmd)
+            children[name] = subprocess.Popen(cmd, env=child_env.get(name))
         while not stopping:
             for name,p in list(children.items()):
                 if p.poll() is not None:
                     emit('process_exit','ERROR',component=name,code=p.returncode)
-                    if name != 'ads':
+                    optional_shadow = name == 'controlplane-go' and not planes['go_required']
+                    if name != 'ads' and not optional_shadow:
                         return 1
                     del children[name]
             time.sleep(.5)
