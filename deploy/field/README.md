@@ -341,7 +341,7 @@ GATEWAY_PINATA_RPM=60
 
 默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖。保持默认两源。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
 
-ENGINE_WARM_HTTP_RACE=1 是普通预热的默认传输路径。Go 引擎在同一个下载任务内并发执行定向 Bitswap 与可校验 HTTP 候选：raw CID 直接按 hash 校验后写块；dag-pb 对发射台上游走 Kubo add --only-hash 参数重算匹配后写回，对 fallback gateway 使用 ?format=car&dag-scope=all 逐块校验。/v1/tasks 只接受符号化 upstream（pump/flap），实际 URL 只来自 ENGINE_PUMP_GATEWAY、ENGINE_FLAP_GATEWAY 和 IPFS_FALLBACK_GATEWAYS，调用方不能传任意网关。fetchd 只提交 CID/kind/source/priority/upstream key 并维持 pin 意图；连接旧引擎或引擎不可用时才走 legacy Python race。直接返回 direct miss 时不重复同一路径。
+ENGINE_WARM_HTTP_RACE=1 是普通预热的默认传输路径。Go 引擎在同一个下载任务内并发执行定向 Bitswap 与可校验 HTTP 候选：raw CID 直接按 hash 校验后写块；dag-pb 对发射台上游走 Kubo add --only-hash 参数重算匹配后写回，对 fallback gateway 使用 ?format=car&dag-scope=all 逐块校验。/v1/tasks 只接受符号化 upstream（pump/flap），实际 URL 只来自 ENGINE_PUMP_GATEWAY、ENGINE_FLAP_GATEWAY 和 IPFS_FALLBACK_GATEWAYS，调用方不能传任意网关。fetchd 只提交 CID/kind/source/priority/upstream key 并维持 pin 意图；连接旧引擎或引擎不可用时才走 legacy Python race。直接返回 direct miss 时不重复同一路径。field 默认只使用 Filebase 公共兜底；需要其他公共 gateway 时显式配置 IPFS_FALLBACK_GATEWAYS，同一值也传给 legacy Python race。
 
 ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍有时间时尝试 Filebase，按已验证的平面 UnixFS 根校验整文件，只写缺失的 raw 叶块。仅用于允许披露 CID 的内容，不要求开启业务网关。与 GATEWAY_DAG_HTTP 共享两个并发名额及限流熔断状态，两个开关均默认关闭。直连耗尽 6 秒预算时不追加等待。查看 warm_dag_http 和 bitswap_writeback。开启目录支持会增加按路径固定的磁盘用量。不猜文件名，增强子路径由客户端请求触发。
 

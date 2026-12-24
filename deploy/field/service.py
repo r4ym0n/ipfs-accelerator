@@ -308,7 +308,7 @@ def runtime_argv(env):
             '--no-solana-chord-poll','--pumpportal-ws',pump_ws,
             '--queue-size','96','--workers','4','--pin-wait','8',
             '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
-            '--retry-max','1','--ipfs-fallback-gateways','https://ipfs.filebase.io']
+            '--retry-max','1','--ipfs-fallback-gateways',env.get('IPFS_FALLBACK_GATEWAYS', 'https://ipfs.filebase.io')]
     active = env.get('ENABLE_FEED','1') == '1'
     if not active or env.get('ENABLE_SOLANA','1') != '1':
         argv.extend(['--no-enable-solana','--pumpportal-ws',''])

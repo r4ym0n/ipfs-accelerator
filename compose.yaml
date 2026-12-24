@@ -51,7 +51,7 @@ services:
       LOGO_DELAY_MS: "${GATEWAY_LOGO_DELAY_MS-${LOGO_DELAY_MS:-50}}"
       ENGINE_PROVIDER_RACE: "${ENGINE_PROVIDER_RACE:-1}"
       ENGINE_WARM_HTTP_RACE: "${ENGINE_WARM_HTTP_RACE:-1}"
-      IPFS_FALLBACK_GATEWAYS: "${IPFS_FALLBACK_GATEWAYS-https://ipfs.filebase.io,https://gateway.pinata.cloud}"
+      IPFS_FALLBACK_GATEWAYS: "${IPFS_FALLBACK_GATEWAYS-https://ipfs.filebase.io}"
       ENGINE_PUMP_GATEWAY: "${ENGINE_PUMP_GATEWAY-https://pump.mypinata.cloud}"
       ENGINE_FLAP_GATEWAY: "${ENGINE_FLAP_GATEWAY-https://flap.mypinata.cloud}"
       GATEWAY_PINATA_RAW: "${GATEWAY_PINATA_RAW:-0}"

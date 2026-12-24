@@ -68,6 +68,10 @@ def test_runtime_argv_is_explicit():
     assert '--no-enable-solana' in argv and '--no-enable-robinhood' in argv
     assert '--enable-bsc' in argv
     assert service.runtime_argv({'ENABLE_FEED': '0'})[-1] == '--no-enable-fourmeme'
+    custom = service.runtime_argv({'IPFS_FALLBACK_GATEWAYS': 'https://one.example,https://two.example'})
+    assert custom[custom.index('--ipfs-fallback-gateways') + 1] == 'https://one.example,https://two.example'
+    disabled = service.runtime_argv({'IPFS_FALLBACK_GATEWAYS': ''})
+    assert disabled[disabled.index('--ipfs-fallback-gateways') + 1] == ''
 
 
 def test_multiple_solana_websockets(configured):
