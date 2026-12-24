@@ -31,6 +31,16 @@ func TestRPCBoundaries(t *testing.T) {
 	}
 }
 
+func TestPreheatIgnoresGatewayFileLimit(t *testing.T) {
+	t.Setenv("GATEWAY_MAX_FILE_MB", "bad")
+	if _, _, err := Handlers(nil, "unix:///test/kubo.sock", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Handlers(nil, "unix:///test/kubo.sock", "http://127.0.0.1:8080"); err == nil {
+		t.Fatal("gateway mode accepted invalid file limit")
+	}
+}
+
 func TestFlights(t *testing.T) {
 	p := flights{active: map[cid.Cid]*flight{}}
 	release := make(chan struct{})

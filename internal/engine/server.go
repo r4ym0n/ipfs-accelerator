@@ -71,10 +71,18 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths = newPaths(n, nil)
 	}
+	limit := maxBytes
+	if gateway != "" {
+		limit, err = gatewayLimit()
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	cacheCfg, err := copycatConfigFromEnv()
 	if err != nil {
 		return nil, nil, err
 	}
+	cacheCfg.fileLimit = limit
 	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight), copycat: cacheCfg}
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
@@ -180,10 +188,6 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if gateway == "" {
 		return mux, nil, nil
 	}
-	limit, err := gatewayLimit()
-	if err != nil {
-		return nil, nil, err
-	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
 		return pool.start(c, true, joinOnly, download(c, limit, true, true))
 	})
@@ -287,7 +291,7 @@ func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) 
 		}
 		return f, "join_" + f.origin
 	}
-	if f, tier := p.lookupTier(c, time.Now()); f != nil {
+	if f, tier := p.lookupTier(c, time.Now(), origin != "speculative"); f != nil {
 		count(tier)
 		return f, "recent"
 	}
