@@ -28,8 +28,8 @@ jobs:
           cache: pip
           cache-dependency-path: |
             requirements-dev.txt
-            deploy/field/requirements.lock
-            deploy/field/logo.lock
+            deploy/production/requirements.lock
+            deploy/production/logo.lock
 
       - name: Install Python dependencies
         run: |
@@ -49,3 +49,5 @@ jobs:
         run: docker compose config -q
       - name: Build release image
         run: docker build --target release -t ipfs-accelerator:ci .
+      - name: Smoke runtime imports
+        run: docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe"

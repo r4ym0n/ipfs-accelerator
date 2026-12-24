@@ -327,13 +327,13 @@ R70 的 VM 实时预检中，42 对有效根从 500 ms 完成 4 → 15，1 秒 1
 
 香港独立服务 ipfs-preheat70 已运行、开机自启，订阅 PumpDev，Kubo、Go 定向加速和 fetchd 在同一主机。仅本机访问，未改生产。两轮各 150 秒，109 个有效 metadata 事件中，按需与预热的 500 ms 完成为 63 与 49，1 秒 76 与 74，10 秒 101 与 104。共同成功的 101 对，预热快 50 次，配对中位仅差 +0.08 ms，图片与 metadata 冲突 0。香港未复现 VM 的首屏改善。优先验证 metadata 在途合并与并行竞争，保留当前实验服务。R71 已取消。
 
-[第一轮](results/r70-hk1.html) · [第二轮](results/r70-hk2.html) · [分析与边界](rounds/R70.md) · [运维](../deploy/r70/README.md)
+[第一轮](results/r70-hk1.html) · [第二轮](results/r70-hk2.html) · [分析与边界](rounds/R70.md) · [运维](../research/rounds/r70/README.md)
 
 ## 2026-12-20 · R72 香港四组拆分
 
 三窗各 150 秒，按比较目的分别剔除零邻居原生故障与第二订阅无候选故障。有邻居的两窗共 112 个根，500 ms 原生 18、按需定向 75、预连接 80。按需相对原生配对中位节省 188 ms，主要来自图片读取。常驻与按需两窗 110 个根，500 ms 按需 67、常驻 58。连同 R70 预热较按需在 500 ms 少 23 个、10 秒多 4 个。保留按需定向，完整预热不推广，优先验证在途 metadata 竞速。
 
-[逐币对照](results/r72.html) · [条件与异常](rounds/R72.md) · [复算](../deploy/r72/README.md)
+[逐币对照](results/r72.html) · [条件与异常](rounds/R72.md) · [复算](../research/rounds/r72/README.md)
 
 ## 2026-12-21 · R73 香港 NATS 和预热提前量
 
@@ -474,7 +474,7 @@ VM 和香港纯脚本均收到 stream-web 新币流。香港严格核验 36/55 �
 
 [R141](rounds/R141.md) 同页选错占 75/90 次漏选。[R142](rounds/R142.md) 3308 条广告未发现 ContextID 能标识内容类型。[R143](rounds/R143.md) 混合组同轮理想 head 仅多 3 个机会。[R144](rounds/R144.md) HTTPS 原型等待可信源。[R145](rounds/R145.md) 常驻推算提前就绪的 443 个请求均达标，需继续提高覆盖。
 
-[R146](rounds/R146.md) 有界广告预热作为可选项。[R147](rounds/R147.md) Docker Compose 离线演练成功。VM 的 74 个事件有 63 个完成，23 个低于 200 ms，P50 420.76 ms。仅作为现场试点发布，未达到性能目标。[部署说明](../deploy/field/README.md)。
+[R146](rounds/R146.md) 有界广告预热作为可选项。[R147](rounds/R147.md) Docker Compose 离线演练成功。VM 的 74 个事件有 63 个完成，23 个低于 200 ms，P50 420.76 ms。仅作为现场试点发布，未达到性能目标。[部署说明](../deploy/production/README.md)。
 
 ## 2026-12-21 外接 Kubo 与调度开销
 

@@ -9,18 +9,20 @@ build:
 test: build test-field
 
 test-field:
-	PYTHONPATH=fetchd/src:deploy/r129:deploy/r128 $(TEST_PYTHON) -m pytest -q deploy/field
+	PYTHONPATH=services/fetchd/src:services/field $(TEST_PYTHON) -m pytest -q tests/field
 
 compose-config:
 	docker compose config -q
 
 package-smoke:
-	PYTHON=$(PYTHON) ./deploy/field/build.sh
+	PYTHON=$(PYTHON) ./deploy/production/build.sh
 	test -x dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/acceleratord
 	test -f dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/service.py
 	test -f dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64/logo.lock
+	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.4-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe"
 
 check: test compose-config package-smoke
 
 docker-smoke:
 	docker build --target release -t ipfs-accelerator:ci .
+	docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe"
