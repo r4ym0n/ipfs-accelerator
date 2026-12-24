@@ -111,7 +111,7 @@ type getBlockHeadersRequest struct {
 
 type getBlockHeadersPacket struct {
 	RequestId uint64
-	*getBlockHeadersRequest
+	Request   *getBlockHeadersRequest
 }
 
 type getBlockBodiesPacket struct {

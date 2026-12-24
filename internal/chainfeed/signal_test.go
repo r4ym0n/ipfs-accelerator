@@ -26,7 +26,7 @@ func testBlock(txs ...*types.Transaction) *types.Block {
 	}).WithBody(types.Body{Transactions: txs})
 }
 
-func TestScannerEmitsNormalizedHintOnce(t *testing.T) {
+func TestScannerEmitsNormalizedSignalOnce(t *testing.T) {
 	selectors := map[string]bool{"0x101e8952": true}
 	decoders, err := platforms.Enabled("flap", selectors)
 	if err != nil {
@@ -38,22 +38,22 @@ func TestScannerEmitsNormalizedHintOnce(t *testing.T) {
 		Number: 1, Hash: common.HexToHash("0xabc"), First: true,
 		ReceivedAt: time.Now(), BlockTime: time.Now().Add(-100 * time.Millisecond), Transactions: testBlock(tx).Transactions(),
 	}
-	hints := scanner.ScanBlock(ev)
-	if len(hints) != 1 {
-		t.Fatalf("got %d hints", len(hints))
+	signals := scanner.ScanBlock(ev)
+	if len(signals) != 1 {
+		t.Fatalf("got %d signals", len(signals))
 	}
-	h := hints[0]
-	if h.Chain != "bsc" || h.Platform != "flap" || h.Kind != platforms.KindMetadataCID || !h.Speculative {
-		t.Fatalf("bad hint %+v", h)
+	h := signals[0]
+	if h.Chain != "bsc" || h.Platform != "flap" || h.Kind != platforms.KindMetadata || h.Trust != TrustSpeculative || h.Source != SourceNewBlock {
+		t.Fatalf("bad signal %+v", h)
 	}
-	if h.CID == "" || h.TxHash != tx.Hash().Hex() || h.BlockNumber != 1 {
+	if h.MetadataCID == "" || h.TxHash != tx.Hash().Hex() || h.BlockNumber != 1 {
 		t.Fatalf("bad binding fields %+v", h)
 	}
 	if again := scanner.ScanBlock(ev); len(again) != 0 {
-		t.Fatalf("duplicate emitted %+v", again)
+		t.Fatalf("duplicate signal %+v", again)
 	}
 	stats := scanner.Stats()
-	if stats.Hints != 1 || stats.DuplicateTx != 1 || stats.PlatformHits["flap"] != 1 {
+	if stats.Signals != 1 || stats.DuplicateTx != 1 || stats.PlatformHits["flap"] != 1 {
 		t.Fatalf("bad stats %+v", stats)
 	}
 }
@@ -65,10 +65,10 @@ func TestScannerDropsFilteredSelector(t *testing.T) {
 	}
 	scanner := NewScanner(decoders)
 	ev := BlockInput{Number: 1, First: true, ReceivedAt: time.Now(), BlockTime: time.Now(), Transactions: testBlock(rawFlapTx()).Transactions()}
-	if hints := scanner.ScanBlock(ev); len(hints) != 0 {
-		t.Fatalf("unexpected hints %+v", hints)
+	if signals := scanner.ScanBlock(ev); len(signals) != 0 {
+		t.Fatalf("unexpected signals %+v", signals)
 	}
-	if stats := scanner.Stats(); stats.Filtered != 1 || stats.Hints != 0 {
+	if stats := scanner.Stats(); stats.Filtered != 1 || stats.Signals != 0 {
 		t.Fatalf("bad stats %+v", stats)
 	}
 }

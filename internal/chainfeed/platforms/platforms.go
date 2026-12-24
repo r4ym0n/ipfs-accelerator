@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	KindMetadataCID = "metadata-cid"
-	KindRequestID   = "request-id"
+	KindMetadata = "metadata"
+	KindUnknown  = "unknown"
 
 	FourMemeCreateTokenSelector = "0x519ebb10"
 )
@@ -22,6 +22,14 @@ var (
 	FourMemeTokenManager2 = common.HexToAddress("0x5c952063c7fc8610FFDB798152D69F0B9550762b")
 	GraFunTokenSale       = common.HexToAddress("0x8341b19a2A602eAE0f22633b6da12E1B016E6451")
 )
+
+// DefaultFlapSelectors returns the validated creation calldata whitelist.
+func DefaultFlapSelectors() map[string]bool {
+	return map[string]bool{
+		"0x8cb5772c": true, "0x1b806220": true, "0x87ef5b30": true,
+		"0x545be139": true, "0xf752ef6c": true, "0x101e8952": true,
+	}
+}
 
 type Hit struct {
 	Platform  string
@@ -51,7 +59,7 @@ func (d Flap) Decode(tx *types.Transaction) (Hit, bool) {
 	}
 	selector := calldata.SelectorHex(tx.Data())
 	return Hit{
-		Platform: d.Name(), Kind: KindMetadataCID, CID: cid,
+		Platform: d.Name(), Kind: KindMetadata, CID: cid,
 		Extractor: extractor, Selector: selector, Filtered: !d.Selectors[selector],
 	}, true
 }
@@ -69,7 +77,7 @@ func (d FourMeme) Decode(tx *types.Transaction) (Hit, bool) {
 		return Hit{}, false
 	}
 	return Hit{
-		Platform: d.Name(), Kind: KindRequestID, RequestID: requestID.String(),
+		Platform: d.Name(), Kind: KindUnknown, RequestID: requestID.String(),
 		Extractor: "createToken-args", Selector: calldata.SelectorHex(tx.Data()),
 	}, true
 }
@@ -139,7 +147,7 @@ func (d GraFun) Decode(tx *types.Transaction) (Hit, bool) {
 		return Hit{}, false
 	}
 	return Hit{
-		Platform: d.Name(), Kind: KindMetadataCID, CID: cid,
+		Platform: d.Name(), Kind: KindMetadata, CID: cid,
 		Extractor: extractor, Selector: calldata.SelectorHex(tx.Data()),
 	}, true
 }

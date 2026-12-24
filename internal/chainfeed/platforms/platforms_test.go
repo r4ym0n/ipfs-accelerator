@@ -65,7 +65,7 @@ func TestCreateTokenRequestIDRejectsBadInput(t *testing.T) {
 func TestFourMemeDecoderRequiresManager(t *testing.T) {
 	tx := types.NewTransaction(0, FourMemeTokenManager2, big.NewInt(0), 100000, big.NewInt(1), createTokenInput(42))
 	hit, ok := (FourMeme{}).Decode(tx)
-	if !ok || hit.RequestID != "42" || hit.Kind != KindRequestID {
+	if !ok || hit.RequestID != "42" || hit.Kind != KindUnknown {
 		t.Fatalf("unexpected hit %+v ok %v", hit, ok)
 	}
 	other := types.NewTransaction(0, common.HexToAddress("0x1"), big.NewInt(0), 100000, big.NewInt(1), createTokenInput(42))
@@ -80,7 +80,7 @@ func TestGraFunDecoderPlaintextCID(t *testing.T) {
 	data = append(data, []byte(cid)...)
 	tx := types.NewTransaction(0, GraFunTokenSale, big.NewInt(0), 100000, big.NewInt(1), data)
 	hit, ok := (GraFun{}).Decode(tx)
-	if !ok || hit.CID != cid || hit.Kind != KindMetadataCID {
+	if !ok || hit.CID != cid || hit.Kind != KindMetadata {
 		t.Fatalf("unexpected hit %+v ok %v", hit, ok)
 	}
 }

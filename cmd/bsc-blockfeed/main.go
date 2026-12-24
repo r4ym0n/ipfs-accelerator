@@ -62,7 +62,7 @@ func (w *jsonWriter) close() {
 
 type eventRow struct {
 	Type string `json:"type"`
-	chainfeed.Hint
+	chainfeed.Signal
 }
 
 type subscriber struct {
@@ -114,10 +114,10 @@ func (b *broker) count() int {
 }
 
 func parseSelectors(spec string) map[string]bool {
-	if strings.TrimSpace(spec) == "" {
-		spec = "0x8cb5772c,0x1b806220,0x87ef5b30,0x545be139,0xf752ef6c,0x101e8952"
-	}
 	out := make(map[string]bool)
+	if strings.TrimSpace(spec) == "" {
+		return platforms.DefaultFlapSelectors()
+	}
 	for _, item := range strings.Split(spec, ",") {
 		item = strings.ToLower(strings.TrimSpace(item))
 		if item != "" {
@@ -253,16 +253,16 @@ func main() {
 			log.Info("NewBlock stream ready", "number", ev.Number, "hash", ev.Hash.TerminalString(),
 				"peer", ev.Peer.TerminalString(), "txs", len(ev.Block.Transactions()), "block_delay_ms", int64(ev.ReceivedAt.Sub(ev.BlockTime)/time.Millisecond))
 		})
-		for _, hint := range scanner.ScanBlock(chainfeed.BlockInput{
+		for _, signal := range scanner.ScanBlock(chainfeed.BlockInput{
 			Number: ev.Number, Hash: ev.Hash, Peer: ev.Peer.String(), First: ev.First,
 			ReceivedAt: ev.ReceivedAt, BlockTime: ev.BlockTime, Transactions: ev.Block.Transactions(),
 		}) {
-			row := eventRow{Type: "launch-hint", Hint: hint}
+			row := eventRow{Type: "signal", Signal: signal}
 			out.write(row)
 			br.publish(row)
-			log.Info("Launch hint", "platform", hint.Platform, "kind", hint.Kind, "cid", hint.CID,
-				"request_id", hint.RequestID, "tx", hint.TxHash, "selector", hint.Selector,
-				"extractor", hint.Extractor, "block", hint.BlockNumber, "block_delay_ms", int64(hint.BlockDelayMS))
+			log.Info("NewBlock signal", "platform", signal.Platform, "kind", signal.Kind, "metadata_cid", signal.MetadataCID,
+				"request_id", signal.RequestID, "tx", signal.TxHash, "selector", signal.Selector,
+				"extractor", signal.Extractor, "block", signal.BlockNumber, "block_delay_ms", int64(signal.BlockDelayMS))
 		}
 	})
 	if err != nil {
@@ -289,7 +289,7 @@ func main() {
 		}
 	}
 	httpSrv := serveHTTP(*httpAddr, status, br)
-	log.Info("bsc-blockfeed started", "network", *networkName, "targets", len(targets), "enode", srv.NodeInfo().ENR,
+	log.Info("bsc-blockfeed started", "network", *networkName, "targets", len(targets), "self", srv.Self().URLv4(),
 		"platforms", platforms.Names(decoders), "selectors", sortedKeys(selectors), "verify", *verify, "http", *httpAddr)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -305,7 +305,7 @@ func main() {
 		case <-ticker.C:
 			stats := scanner.Stats()
 			log.Info("bsc-blockfeed summary", "peers", client.PeerCount(), "blocks", stats.Blocks,
-				"first_blocks", stats.FirstBlocks, "txs", stats.Transactions, "hints", stats.Hints,
+				"first_blocks", stats.FirstBlocks, "txs", stats.Transactions, "signals", stats.Signals,
 				"platform_hits", stats.PlatformHits, "filtered", stats.Filtered, "duplicate_tx", stats.DuplicateTx,
 				"subscribers", br.count(), "dropped_events", br.dropped.Load())
 		case <-deadline:

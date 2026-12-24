@@ -124,6 +124,20 @@ Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 
 
 Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun program，并按 processed commitment 解码创建事件。两路按 token 去重。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
 
+### BSC NewBlock Intake 诊断模块
+
+release 镜像另带独立 Go 二进制 `bsc-blockfeed`。它作为标准 downstream peer 连接纯同步 bsc-gateway，接收完整 `NewBlock`，在 accelerator 的第一层解析 Flap/Four.meme/GraFun calldata，并输出 NDJSON `signal` 与 loopback `/status`、`/events`；日志包含启动配置、稳定 self enode、每个 signal 的 selector/extractor/block delay 和周期 summary。
+
+该模块只输出 `source=newblock`、`trust=speculative` 的统一输入信号，不执行 EVM，不直接下载或 pin，也不绑定 token；confirmed logs/RPC 仍是 token 绑定依据。当前它是后续统一 admission/binding 的 Intake adapter 和联调诊断入口，不是默认启动的生产预热进程。
+
+示例：
+
+    docker compose run --rm --no-deps --entrypoint /app/bsc-blockfeed accelerator \
+      --target enode://<gateway-pubkey>@<host>:<port> \
+      --nodekey /data/bsc-newblock.key --jsonl /data/bsc-newblock.jsonl
+
+长期联调时固定 nodekey，必要时再固定 `--listen`（默认随机回环端口），gateway 才能按稳定 downstream enode/节点 ID 识别该 consumer。
+
 入队边界只有 Store.admission：各来源先标准化为 Candidate，再由同一段逻辑完成来源事件去重、跨源 token 去重、失败接管判断、计数和队列写入。field 通过显式依赖注入替换 Store、Processor、Solana sources、heartbeat 和 startup hook，不再在启动时 monkeypatch fetchd 全局类或改写 sys.argv。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。

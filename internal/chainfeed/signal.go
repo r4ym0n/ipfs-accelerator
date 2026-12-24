@@ -1,4 +1,4 @@
-// Package chainfeed turns raw chain block input into normalized launch hints.
+// Package chainfeed turns raw chain block input into normalized Intake signals.
 package chainfeed
 
 import (
@@ -6,18 +6,26 @@ import (
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/common/lru"
 	"github.com/ethereum/go-ethereum/core/types"
 	"ipfs-accelerator/internal/chainfeed/platforms"
 )
 
-// Hint is the normalized output consumed by the rest of the accelerator. It is
-// always speculative until a confirmed chain event binds it to a token.
-type Hint struct {
+const (
+	SourceNewBlock   = "newblock"
+	TrustSpeculative = "speculative"
+)
+
+// Signal is the normalized Intake output consumed by the rest of the accelerator.
+// It is always speculative until a confirmed chain event binds it to a token.
+type Signal struct {
 	Chain        string  `json:"chain"`
 	Platform     string  `json:"platform"`
 	Kind         string  `json:"kind"`
-	CID          string  `json:"cid,omitempty"`
+	MetadataCID  string  `json:"metadata_cid,omitempty"`
 	RequestID    string  `json:"request_id,omitempty"`
+	Source       string  `json:"source"`
+	Trust        string  `json:"trust"`
 	TxHash       string  `json:"tx_hash"`
 	To           string  `json:"to,omitempty"`
 	BlockNumber  uint64  `json:"block_number"`
@@ -25,10 +33,9 @@ type Hint struct {
 	Extractor    string  `json:"extractor"`
 	Selector     string  `json:"selector"`
 	Peer         string  `json:"peer"`
-	ReceivedMS   int64   `json:"received_ms"`
+	ObservedMS   int64   `json:"observed_ms"`
 	BlockTimeMS  int64   `json:"block_time_ms"`
 	BlockDelayMS float64 `json:"block_delay_ms"`
-	Speculative  bool    `json:"speculative"`
 }
 
 // BlockInput is the normalized block view consumed by the scanner. The BSC
@@ -49,25 +56,25 @@ type Stats struct {
 	Blocks       uint64            `json:"blocks"`
 	FirstBlocks  uint64            `json:"first_blocks"`
 	Transactions uint64            `json:"transactions"`
-	Hints        uint64            `json:"hints"`
+	Signals      uint64            `json:"signals"`
 	Filtered     uint64            `json:"filtered"`
 	DuplicateTx  uint64            `json:"duplicate_tx"`
 	PlatformHits map[string]uint64 `json:"platform_hits"`
 }
 
-// Scanner decodes creation hints from full blocks. It is safe for concurrent use.
+// Scanner decodes creation signals from full blocks. It is safe for concurrent use.
 type Scanner struct {
+	mu       sync.Mutex
 	decoders []platforms.Decoder
 
-	mu     sync.Mutex
-	seenTx map[common.Hash]bool
+	seenTx lru.BasicLRU[common.Hash, struct{}]
 	stats  Stats
 }
 
 func NewScanner(decoders []platforms.Decoder) *Scanner {
 	return &Scanner{
 		decoders: decoders,
-		seenTx:   make(map[common.Hash]bool),
+		seenTx:   lru.NewBasicLRU[common.Hash, struct{}](32768),
 		stats:    Stats{PlatformHits: make(map[string]uint64)},
 	}
 }
@@ -83,7 +90,7 @@ func (s *Scanner) Stats() Stats {
 	return out
 }
 
-func (s *Scanner) ScanBlock(ev BlockInput) []Hint {
+func (s *Scanner) ScanBlock(ev BlockInput) []Signal {
 	txs := ev.Transactions
 	delayMS := float64(ev.ReceivedAt.Sub(ev.BlockTime)) / float64(time.Millisecond)
 
@@ -95,7 +102,7 @@ func (s *Scanner) ScanBlock(ev BlockInput) []Hint {
 	s.stats.Transactions += uint64(len(txs))
 	s.mu.Unlock()
 
-	var out []Hint
+	var out []Signal
 	for _, tx := range txs {
 		hit, ok := decodeTx(tx, s.decoders)
 		if !ok {
@@ -108,13 +115,13 @@ func (s *Scanner) ScanBlock(ev BlockInput) []Hint {
 			continue
 		}
 		txKey := tx.Hash()
-		if s.seenTx[txKey] {
+		if s.seenTx.Contains(txKey) {
 			s.stats.DuplicateTx++
 			s.mu.Unlock()
 			continue
 		}
-		s.seenTx[txKey] = true
-		s.stats.Hints++
+		s.seenTx.Add(txKey, struct{}{})
+		s.stats.Signals++
 		s.stats.PlatformHits[hit.Platform]++
 		s.mu.Unlock()
 
@@ -122,14 +129,14 @@ func (s *Scanner) ScanBlock(ev BlockInput) []Hint {
 		if tx.To() != nil {
 			to = tx.To().Hex()
 		}
-		out = append(out, Hint{
+		out = append(out, Signal{
 			Chain: "bsc", Platform: hit.Platform, Kind: hit.Kind,
-			CID: hit.CID, RequestID: hit.RequestID,
+			MetadataCID: hit.CID, RequestID: hit.RequestID, Source: SourceNewBlock, Trust: TrustSpeculative,
 			TxHash: tx.Hash().Hex(), To: to,
 			BlockNumber: ev.Number, BlockHash: ev.Hash.Hex(),
 			Extractor: hit.Extractor, Selector: hit.Selector, Peer: ev.Peer,
-			ReceivedMS: ev.ReceivedAt.UnixMilli(), BlockTimeMS: ev.BlockTime.UnixMilli(),
-			BlockDelayMS: delayMS, Speculative: true,
+			ObservedMS: ev.ReceivedAt.UnixMilli(), BlockTimeMS: ev.BlockTime.UnixMilli(),
+			BlockDelayMS: delayMS,
 		})
 	}
 	return out

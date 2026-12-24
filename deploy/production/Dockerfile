@@ -4,7 +4,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 WORKDIR /app
 COPY *.whl /tmp/
 RUN command -v openssl && python -m pip install --no-index --no-cache-dir /tmp/*.whl && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
-COPY --chown=10001:10001 *.py acceleratord /app/
+COPY --chown=10001:10001 *.py acceleratord bsc-blockfeed /app/
 
 COPY logo-wheels/*.whl /tmp/logo-wheels/
 COPY logo.lock /tmp/
