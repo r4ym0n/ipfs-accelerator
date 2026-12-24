@@ -105,7 +105,7 @@ def config():
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
     for field, low, high, default in [
             ('ENGINE_COPYCAT_TTL_SECONDS', 1, 86400, 300),
-            ('ENGINE_SPECULATIVE_CACHE_TTL_SECONDS', 1, 86400, 30),
+            ('ENGINE_SPECULATIVE_CACHE_TTL_SECONDS', 1, 86400, 60),
             ('GATEWAY_COPYCAT_TTL_SECONDS', 1, 86400, 300),
             ('ENGINE_COPYCAT_ENTRIES', 1, 100000, 512),
             ('ENGINE_SPECULATIVE_CACHE_ENTRIES', 1, 100000, 128),

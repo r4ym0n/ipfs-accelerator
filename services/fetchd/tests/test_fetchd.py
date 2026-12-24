@@ -309,6 +309,76 @@ def test_intake_signal_contract(tmp_path):
         store.admit(queue.Queue(), replace(sig, kind="bad"))
 
 
+class HintSink:
+    def __init__(self):
+        self.calls = []
+
+    def offer(self, ref, meta=True):
+        self.calls.append((ref, meta))
+        return True
+
+
+def test_admission_routes_metadata_prewarmers(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    hints = HintSink()
+    store.register_metadata_prewarmer("solana", hints)
+    sig = fetchd.Signal("test", "solana", "mint", "mint", "S", metadata_ref="ipfs://" + CID)
+    result = store.admission(queue.Queue(), sig)
+    assert result.accepted and result.metadata_hint_offered
+    assert hints.calls == [("ipfs://" + CID, True)]
+
+
+def test_bsc_metadata_hint_waits_for_token_ownership(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    hints = HintSink()
+    store.register_metadata_prewarmer("bsc", hints)
+    q = queue.Queue()
+    first = fetchd.Signal("one", "bsc", "0xabc", "0xabc", "S", metadata_ref=CID, event_key="one")
+    dup = fetchd.Signal("two", "bsc", "0xabc", "0xabc", "S", metadata_ref=CID, event_key="two")
+    assert store.admission(q, first).metadata_hint_offered
+    assert len(hints.calls) == 1
+    result = store.admission(q, dup)
+    assert not result.accepted and not result.metadata_hint_offered
+    assert len(hints.calls) == 1
+
+
+def test_unconfirmed_signal_does_not_enter_token_admission(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    sig = fetchd.Signal("test", "bsc", "0xabc", "0xabc", "", image_ref="ipfs://" + CID,
+                        kind=fetchd.KIND_IMAGE, trust=fetchd.TRUST_HINT)
+    q = queue.Queue()
+    result = store.admission(q, sig)
+    assert not result.accepted and result.reason == "unbound_hint"
+    assert result.image_hint_offered
+    assert q.empty()
+    assert store.speculative_hints.calls == [("ipfs://" + CID, False)]
+    assert "bsc_candidates" not in store.snapshot()["counters"]
+
+
+def test_unbound_cid_signal_prewarms_without_token(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    sig = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    q = queue.Queue()
+    result = store.admission(q, sig)
+    assert not result.accepted and result.reason == "unbound_speculative"
+    assert result.image_hint_offered
+    assert not result.metadata_hint_offered
+    assert q.empty()
+    assert store.speculative_hints.calls == [(CID, False)]
+    assert "unknown_candidates" not in store.snapshot()["counters"]
+
+    meta = fetchd.Signal("ipni", kind=fetchd.KIND_METADATA, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    result = store.admission(queue.Queue(), meta)
+    assert result.metadata_hint_offered
+    assert store.speculative_hints.calls == [(CID, False), (CID, True)]
+
+
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
     from types import SimpleNamespace
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
@@ -319,6 +389,15 @@ def test_solana_ws_sources_accepts_comma_separated_endpoints():
     assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example", "wss://sol-one.example"]
     assert fetchd.solana_ws_sources(SimpleNamespace(pumpportal_ws="", accelerator_socket="",
                                                     ipfs_api="", early_ws_roots=False), None, None) == []
+
+
+def test_solana_ws_sources_registers_metadata_prewarmers(tmp_path):
+    from types import SimpleNamespace
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = SimpleNamespace(pumpportal_ws="wss://one.example", solana_wss="",
+                           accelerator_socket="sock", ipfs_api="api", early_ws_roots=True)
+    sources = fetchd.solana_ws_sources(args, None, store)
+    assert sources and "solana" in store.metadata_prewarmers
 
 
 def test_solana_ws_sources_accepts_explicit_source_class():

@@ -254,8 +254,7 @@ class PumpPortalWSSource(threading.Thread):
 
     default_source_name = "pumpportal-ws"
 
-    def __init__(self, q, store, wss_url, early=None, name=None):
-        self.early = early
+    def __init__(self, q, store, wss_url, name=None):
         self.source_name = name or self.default_source_name
         super().__init__(daemon=True, name=self.source_name)
         self.q = q
@@ -296,11 +295,6 @@ class PumpPortalWSSource(threading.Thread):
                 image = (event.get("image") or "").strip()
                 if not mint or not (uri or image):
                     continue
-                if self.early:
-                    if image:
-                        (getattr(self.store, "image_hints", None) or self.early).offer(image, meta=False)
-                    if uri:
-                        self.early.offer(uri)
                 cand = Signal(self.source_name, "solana", mint, mint,
                                  event.get("symbol") or "", image_ref=image,
                                  metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
@@ -333,12 +327,11 @@ class SolanaLogsWSSource(threading.Thread):
     这是 confirmed/processed 日志过滤，不是未确认 mempool/pending 流。
     """
 
-    def __init__(self, q, store, wss_url, early=None, name="solana-logs-ws"):
+    def __init__(self, q, store, wss_url, name="solana-logs-ws"):
         super().__init__(daemon=True, name=name)
         self.q = q
         self.store = store
         self.wss_url = wss_url
-        self.early = early
         self.last_error = ""
 
     def connected(self):
@@ -389,8 +382,6 @@ class SolanaLogsWSSource(threading.Thread):
                 signature = str(value.get("signature") or "")
                 received = time.monotonic_ns()
                 for mint, uri in events:
-                    if self.early and uri:
-                        self.early.offer(uri)
                     cand = Signal(self.name, "solana", mint, mint, "",
                                      metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
                                      event_ts=int(time.time()),

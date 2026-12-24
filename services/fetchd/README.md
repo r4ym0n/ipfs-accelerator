@@ -23,7 +23,7 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 核心链路：
 
 1. BSC / Solana / Robinhood 信号进入各自的 source adapter，统一转成 Signal。发射台原生 WS 优先，链上事件和榜单轮询互补；同一 token 多路到达时只处理先到的那一路，后到的记录落后毫秒数（`/health` 的 `source_race`）。
-2. Signal 进入统一 admission；admission 后的 Candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试。
+2. Signal 进入统一 admission；admission 统一路由 image/metadata/CID 提前预热。CID prewarm 不等待 token 绑定；`confirmed` token 事件转成 Candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试；非 confirmed hint 不入队、不占 token binding。
 3. IPFS 两跳都预热：metadata CID → JSON 里的 `image` → 图片 CID。每一跳先发起本地 pin 意图，再把 CID/kind/source/priority 提交给 Go engine；engine 统一执行 Bitswap 与可校验 HTTP 竞速并写回 Kubo，见下方「IPFS 预热流程」。
 4. 普通 HTTPS 图片下载校验后 `ipfs add --pin`，生成本地 CID。
 5. SQLite 记录 dedupe、token→CID、counters 和处理结果。

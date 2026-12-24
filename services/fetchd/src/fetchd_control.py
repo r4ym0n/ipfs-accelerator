@@ -267,16 +267,18 @@ def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
     if not (urls or chain_urls):
         return []
     early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
+    if early and store is not None:
+        store.register_metadata_prewarmer("solana", early)
     source_cls = source_cls or PumpPortalWSSource
     logs_source_cls = logs_source_cls or SolanaLogsWSSource
     base_name = getattr(source_cls, "default_source_name", "pumpportal-ws")
     out = []
     for i, url in enumerate(urls):
         name = base_name if i == 0 else f"{base_name}-{i + 1}"
-        out.append(source_cls(q, store, url, early, name=name))
+        out.append(source_cls(q, store, url, name=name))
     for i, url in enumerate(chain_urls):
         name = "solana-logs-ws" if i == 0 else f"solana-logs-ws-{i + 1}"
-        out.append(logs_source_cls(q, store, url, early, name=name))
+        out.append(logs_source_cls(q, store, url, name=name))
     return out
 
 def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None,
@@ -292,7 +294,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
     processor_cls = processor_cls or Processor
     store = store_cls(args.state, metadata_cache_entries=args.metadata_cache_entries)
     if args.early_ws_roots and args.accelerator_socket:
-        store.image_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
+        store.speculative_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
     q = queue.Queue(maxsize=args.queue_size)
     started = time.time()
     for i in range(args.workers):

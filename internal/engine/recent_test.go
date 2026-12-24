@@ -212,6 +212,9 @@ func TestCopycatSkipsFilesOverGatewayLimit(t *testing.T) {
 }
 
 func TestCopycatConfigFromEnv(t *testing.T) {
+	if defaultCopycatCacheConfig().lowTTL != 60*time.Second {
+		t.Fatal(defaultCopycatCacheConfig().lowTTL)
+	}
 	t.Setenv("ENGINE_COPYCAT_TTL_SECONDS", "301")
 	t.Setenv("ENGINE_COPYCAT_ENTRIES", "513")
 	t.Setenv("ENGINE_COPYCAT_MAX_MB", "65")
