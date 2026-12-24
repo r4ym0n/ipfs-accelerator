@@ -24,13 +24,13 @@ def event():
 def test_flap_and_shrine_dedup(tmp_path):
     store = service.FieldStore(str(tmp_path/'test.db'))
     q = queue.Queue(10)
-    feed = bsc.Feed('bsc-flap-ws',None,q,store,None,service.root)
+    feed = bsc.Feed('bsc-flap-ws',None,q,store,service.root)
     for bad in [dict(removed=True),dict(data='0x'),dict(topics=[]),dict(address=TOKEN)]:
         feed.on_log(dict(event(),**bad))
     assert q.empty()
     feed.on_log(event())
     feed.on_log(event())
-    shrine = bsc.Feed('shrine-bnb',None,q,store,None,service.root)
+    shrine = bsc.Feed('shrine-bnb',None,q,store,service.root)
     shrine.admit(bsc.f.shrine_candidate(dict(type='new_launch',token=TOKEN,meta=CID)))
     cand = q.get_nowait()
     assert q.empty() and cand.token==TOKEN.lower() and cand.metadata_ref=='ipfs://'+CID
@@ -68,6 +68,15 @@ def test_sources(monkeypatch):
     assert names()==['fourmeme']
 
 
+def test_sources_register_metadata_prewarmer(tmp_path):
+    store = service.FieldStore(str(tmp_path/'test.db'))
+    args = SimpleNamespace(bsc_wss='', shrine_bnb_ws='', enable_fourmeme=False)
+    early = object()
+    bsc.sources(args, None, store, early, service.root)
+    assert store.metadata_prewarmers['bsc'] is early
+    store.db.close()
+
+
 def test_disabled_and_invalid(monkeypatch):
     for k,v in dict(IPFS_API='http://localhost:5001',IPFS_GATEWAY='http://localhost:8080',
                     ENABLE_BSC='0',ENABLE_FEED='1',BSC_WSS='http://wrong').items():
@@ -102,7 +111,7 @@ def test_stall_watchdog_and_live_parallel_source(tmp_path, monkeypatch):
 
     args = SimpleNamespace(bsc_wss='', shrine_bnb_ws='')
     store = service.FieldStore(str(tmp_path/'state.sqlite'))
-    feed = bsc.Feed('bsc-flap-ws', args, queue.Queue(), store, None, service.root, endpoint='wss://silent.example')
+    feed = bsc.Feed('bsc-flap-ws', args, queue.Queue(), store, service.root, endpoint='wss://silent.example')
     feed.stall_timeout = .2
     monkeypatch.setattr(bsc.websockets, 'connect', lambda *a,**k: SilentWS())
     with pytest.raises(TimeoutError, match='subscription stalled'):
@@ -115,7 +124,7 @@ def test_stall_watchdog_and_live_parallel_source(tmp_path, monkeypatch):
             if self.rows: return self.rows.pop(0)
             raise RuntimeError('done')
 
-    live = bsc.Feed('bsc-flap-ws-2', args, queue.Queue(), store, None, service.root, endpoint='wss://live.example')
+    live = bsc.Feed('bsc-flap-ws-2', args, queue.Queue(), store, service.root, endpoint='wss://live.example')
     monkeypatch.setattr(bsc.websockets, 'connect', lambda *a,**k: LiveWS())
     with pytest.raises(RuntimeError, match='done'):
         asyncio.run(live.listen())
@@ -131,7 +140,7 @@ def test_reject_wrong_chain(monkeypatch):
         async def send(self,x): assert json.loads(x)['method']=='eth_chainId'
         async def recv(self): return '{"id":1,"result":"0x1"}'
     monkeypatch.setattr(bsc.websockets,'connect',lambda *a,**k: WS())
-    feed=bsc.Feed('bsc-flap-ws',SimpleNamespace(bsc_wss='wss://example.org'),None,None,None,None)
+    feed=bsc.Feed('bsc-flap-ws',SimpleNamespace(bsc_wss='wss://example.org'),None,None,None)
     with pytest.raises(ValueError, match='wrong chain'):
         asyncio.run(feed.listen())
 

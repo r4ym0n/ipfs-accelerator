@@ -7,15 +7,25 @@ import time
 from dataclasses import replace
 
 if __package__:
-    from .fetchd_core import Admission, AdmissionFull, candidate_from_signal, now_ms, log
+    from .fetchd_core import (Admission, AdmissionFull, KIND_TOKEN_EVENT, TRUST_CONFIRMED,
+                                candidate_from_signal, now_ms, log)
 else:
-    from fetchd_core import Admission, AdmissionFull, candidate_from_signal, now_ms, log
+    from fetchd_core import (Admission, AdmissionFull, KIND_TOKEN_EVENT, TRUST_CONFIRMED,
+                             candidate_from_signal, now_ms, log)
 class Store:
     image_hints = None
 
     def offer_image(self, cand):
         return bool(self.image_hints and cand.chain in ("bsc", "solana") and cand.image_ref
                     and self.image_hints.offer(cand.image_ref, meta=False))
+
+    def register_metadata_prewarmer(self, chain, prewarmer):
+        self.metadata_prewarmers[chain] = prewarmer
+
+    def offer_metadata(self, cand):
+        prewarmer = self.metadata_prewarmers.get(cand.chain)
+        return bool(prewarmer and cand.kind == KIND_TOKEN_EVENT and cand.trust == TRUST_CONFIRMED
+                    and cand.metadata_ref and prewarmer.offer(cand.metadata_ref))
 
     def after_admit(self, cand):
         pass
@@ -31,9 +41,16 @@ class Store:
     def admission(self, q, cand, counter_source=None):
         """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
         cand = candidate_from_signal(cand)
-        if cand.image_ref:
-            self.offer_image(cand)
+        image_hint_offered = bool(cand.image_ref and self.offer_image(cand))
+        metadata_hint_offered = False
         source = cand.source or "unknown"
+        if cand.trust != TRUST_CONFIRMED:
+            return Admission(False, "unbound_" + cand.trust, source, cand.seen_ms or now_ms(), 0,
+                             image_hint_offered, metadata_hint_offered)
+        # Transitional timing parity: Solana warms metadata before dedupe;
+        # BSC historically waits until token ownership is accepted.
+        if cand.chain != "bsc":
+            metadata_hint_offered = self.offer_metadata(cand)
         token = (cand.token or cand.key).lower()
         token_key = cand.chain + ":" + token
         event_key = cand.event_key or cand.key or token
@@ -89,19 +106,24 @@ class Store:
         except AdmissionFull:
             self.incr("queue_dropped")
             self.admission_event("queue_full", cand, source=source, token=token)
-            return Admission(False, "queue_full", first_source, first_ms, lag_ms)
+            return Admission(False, "queue_full", first_source, first_ms, lag_ms,
+                             image_hint_offered, metadata_hint_offered)
         if accepted:
             try:
                 self.after_admit(queued)
             except Exception:
                 log.exception("post-admission hook failed source=%s token=%s", source, token)
-        return Admission(accepted, reason, first_source, first_ms, lag_ms)
+            if cand.chain == "bsc":
+                metadata_hint_offered = self.offer_metadata(cand)
+        return Admission(accepted, reason, first_source, first_ms, lag_ms,
+                         image_hint_offered, metadata_hint_offered)
 
     def admit(self, q, cand):
         return self.admission(q, cand).accepted
 
     def __init__(self, path, metadata_cache_entries=10000):
         self.metadata_cache_entries = max(0, int(metadata_cache_entries or 0))
+        self.metadata_prewarmers = {}
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)

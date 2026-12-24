@@ -26,7 +26,7 @@ def test_bsc_direct_image_path(tmp_path, monkeypatch):
     monkeypatch.setenv('ENABLE_UNIXFS_PATHS','1')
     q = queue.Queue(2)
     store = service.FieldStore(str(tmp_path/'db'))
-    feed = bsc.Feed('bsc',None,q,store,None,service.root)
+    feed = bsc.Feed('bsc',None,q,store,service.root)
     token = '0x' + '1'*40
     feed.admit(f.Candidate('fourmeme','bsc',token,token,'',image_ref=REF))
     assert q.get_nowait().image_ref == REF

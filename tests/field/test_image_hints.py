@@ -29,7 +29,7 @@ def setup(tmp_path):
     store = service.FieldStore(str(tmp_path/'test.db'))
     store.image_hints = f.EarlyRoots('engine', 'api', send, source='platform')
     q = queue.Queue(2)
-    yield store, q, bsc.Feed('bsc', None, q, store, None, service.root), calls
+    yield store, q, bsc.Feed('bsc', None, q, store, service.root), calls
     store.db.close()
 
 

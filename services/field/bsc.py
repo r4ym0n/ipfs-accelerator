@@ -82,10 +82,10 @@ def four_image(ref, timeout):
 
 
 class Feed(threading.Thread):
-    def __init__(self, name, args, q, store, early, root, endpoint=''):
+    def __init__(self, name, args, q, store, root, endpoint=''):
         super().__init__(daemon=True, name=name)
         self.args, self.q, self.store = args, q, store
-        self.early, self.root = early, root
+        self.root = root
         self.endpoint = endpoint
         self.last_error = ''
         self.cursor = None
@@ -135,14 +135,10 @@ class Feed(threading.Thread):
         c = replace(cand, token=token, key=token, event_key=token, seen_ms=seen,
                     symbol='', received_ns=received, metadata_ref=value if meta else '',
                     image_ref=f.image_hint(cand.image_ref) if meta else value)
-        if c.trust == f.TRUST_HINT and not meta:
-            self.store.offer_image(c)
-            return
-        accepted = self.store.admit(self.q,c)
-        if accepted:
-            offered = bool(meta and cid and self.early and self.early.offer(cid))
+        result = self.store.admission(self.q,c)
+        if result.accepted:
             emit('ingress',chain='bsc',source=c.source,token=token,accepted=True,
-                 early_offered=offered,queue=self.q.qsize())
+                 early_offered=result.metadata_hint_offered,queue=self.q.qsize())
 
     def on_log(self, ev):
         try:
@@ -244,17 +240,19 @@ class Feed(threading.Thread):
 
 
 def sources(args,q,store,early,root):
+    if early and store is not None:
+        store.register_metadata_prewarmer('bsc', early)
     feeds = []
     if os.getenv('ENABLE_FLAP','1') == '1':
         urls = ws_urls(args.bsc_wss)
         if urls:
             for i, url in enumerate(urls):
                 name = 'bsc-flap-ws' if i == 0 else f'bsc-flap-ws-{i+1}'
-                feeds.append(Feed(name,args,q,store,early,root,endpoint=url))
+                feeds.append(Feed(name,args,q,store,root,endpoint=url))
         else:
-            feeds.append(Feed('bsc-flap-rpc',args,q,store,early,root))
+            feeds.append(Feed('bsc-flap-rpc',args,q,store,root))
     if args.shrine_bnb_ws:
-        feeds.append(Feed('shrine-bnb',args,q,store,early,root))
+        feeds.append(Feed('shrine-bnb',args,q,store,root))
     if args.enable_fourmeme:
-        feeds.append(Feed('fourmeme',args,q,store,early,root))
+        feeds.append(Feed('fourmeme',args,q,store,root))
     return feeds

@@ -102,6 +102,8 @@ class Admission:
     first_source: str = ""
     first_ms: int = 0
     lag_ms: int = 0
+    image_hint_offered: bool = False
+    metadata_hint_offered: bool = False
 
 class AdmissionFull(Exception):
     pass

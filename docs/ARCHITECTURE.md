@@ -35,7 +35,7 @@ Signal {
 }
 ```
 
-`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。
+`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。当前 admission 已按这个语义收口：`confirmed` 的 token 事件才写入 token ownership 和持久处理队列；非 confirmed 输入不入队、不占 token binding，`image_ref` 只能走保守的 speculative image hint。confirmed metadata 的提前预热也由 admission 统一路由，不再由 source adapter 直接触发。
 
 硬边界：
 

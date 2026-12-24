@@ -226,18 +226,20 @@ class Source(f.PumpPortalWSSource):
                 image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
                 c = f.Signal(self.source_name,'solana',mint,mint,'',image_ref=image,
                                 metadata_ref='ipfs://'+meta if meta else '', upstream_gateway=f.PUMP_GATEWAY,
-                                seen_ms=now,received_ns=received)
+                                seen_ms=now,received_ns=received,
+                                kind=f.KIND_IMAGE if not meta else f.KIND_TOKEN_EVENT,
+                                trust=f.TRUST_HINT if not meta else f.TRUST_CONFIRMED)
                 if not meta:
                     if image:
-                        self.store.offer_image(c)
+                        self.store.admission(self.q,c)
                     self.store.incr('feed_mints')
                     self.store.incr('feed_unsupported')
                     emit('unsupported_metadata','DEBUG',mint=mint)
                     continue
-                offered = bool(self.early and self.early.offer(meta))
                 early_ms = round((time.monotonic_ns()-received)/1e6,3)
-                accepted = self.store.admit(self.q,c)
-                emit('ingress',chain='solana',source=self.source_name,token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
+                result = self.store.admission(self.q,c)
+                accepted = result.accepted
+                emit('ingress',chain='solana',source=self.source_name,token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=result.metadata_hint_offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
 
 
