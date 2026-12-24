@@ -34,7 +34,7 @@ func defaultCopycatCacheConfig() copycatCacheConfig {
 	return copycatCacheConfig{
 		fileLimit:      maxBytes,
 		hotTTL:         300 * time.Second,
-		lowTTL:         30 * time.Second,
+		lowTTL:         60 * time.Second,
 		gatewayTTL:     300 * time.Second,
 		hotEntries:     512,
 		lowEntries:     128,
