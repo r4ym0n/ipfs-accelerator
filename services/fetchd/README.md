@@ -14,6 +14,8 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 
 ## 当前架构
 
+产品主干按 **Intake → Acquisition → Serving/Retention** 三层 ownership 理解，见 [架构 ownership](../../docs/ARCHITECTURE.md)。fetchd 当前同时承担 Intake source adapter 和 Acquisition 编排控制：负责信号接入、统一 candidate/admission 和 token/metadata/image 绑定；底层下载传输、验证写回和 gateway serving 不归它所有。
+
 ![memecoin-image-fetchd architecture](docs/architecture.svg)
 
 可编辑 drawio 源文件：[`docs/architecture.drawio`](docs/architecture.drawio)。
@@ -27,7 +29,7 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 5. SQLite 记录 dedupe、token→CID、counters 和处理结果。
 6. 消费方通过 fetchd `:8711` 查 token→CID；真实图片流量走外部 Kubo gateway，命中已预热 block。
 
-Python 控制面按层拆分，`fetchd.py` 只保留兼容入口和导出：
+Python 控制面按职责拆分，`fetchd.py` 只保留兼容入口和导出：
 
 | 模块 | 职责 |
 |---|---|
@@ -150,9 +152,9 @@ curl http://127.0.0.1:8711/images?limit=20 | jq
 
 | 组件 | 作用 | 默认地址 |
 |---|---|---|
-| Go `acceleratord` | Bitswap/HTTP 竞速、验证写回、pin 生命周期、网关 | 私有 Unix socket，按需开放只读网关 |
-| Python `fetchd` 控制面 | 新币监听、metadata 解析、token 绑定、重试、查询 API | `http://127.0.0.1:8711` |
-| 外部 Kubo | 最终 blockstore、pin 持久化和图片 Gateway | 由部署方提供 |
+| Go `acceleratord` | Acquisition 任务编排、Bitswap/HTTP 竞速、验证写回；Serving/Retention 的 gateway 与 pin 机制 | 私有 Unix socket，按需开放只读网关 |
+| Python `fetchd` 控制面 | Intake 新币/DA 监听；Acquisition 编排侧的 metadata 解析、token 绑定、重试、查询 API | `http://127.0.0.1:8711` |
+| 外部 Kubo | 权威 blockstore、pin 持久化和默认图片 Gateway | 由部署方提供 |
 
 Kubo 不在加速器 Compose 里。加速器容器需要能访问 Kubo 的 RPC（默认 `5001`）和 gateway（默认 `8080`）。Kubo RPC 等同管理员权限，不要暴露到公网。
 

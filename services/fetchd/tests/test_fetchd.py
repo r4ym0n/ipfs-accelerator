@@ -750,7 +750,7 @@ def test_feed_source_description_sanitizes_endpoint():
     assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)
 
 
-def test_layered_module_ownership():
+def test_python_module_ownership():
     assert fetchd.Candidate.__module__.endswith("fetchd_core")
     assert fetchd.http_get.__module__.endswith("fetchd_transport")
     assert fetchd.Store.__module__.endswith("fetchd_store")
