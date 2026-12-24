@@ -34,7 +34,9 @@ const dagBatchAdaptiveRootLatency = 100 * time.Millisecond
 type source struct {
 	health                 providerHealth
 	addr                   peer.AddrInfo
+	observeOnly            bool
 	wins, misses, attempts atomic.Uint64
+	wants                  atomic.Uint64
 	mu                     sync.Mutex
 	waiting                map[cid.Cid]map[chan blocks.Block]bool
 }
@@ -42,9 +44,22 @@ type Network struct {
 	adaptive bool
 	h        host.Host
 	sources  map[peer.ID]*source
+	wantFeed bool
+
+	wantMu       sync.Mutex
+	wantQueue    []WantSignal
+	wantSeen     map[string]time.Time
+	wantNotify   chan struct{}
+	wantDropped  atomic.Uint64
+	wantFiltered atomic.Uint64
 }
 
 func Open(addresses []string) (*Network, error) {
+	return OpenObserved(addresses, nil)
+}
+
+// OpenObserved keeps observation-only peers connected without adding them to outbound races.
+func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
 	// One ephemeral identity for this process. Never persist it.
 	raw, err := exec.Command("openssl", "genrsa", "-traditional", "2048").Output()
 	if err != nil {
@@ -62,9 +77,26 @@ func Open(addresses []string) (*Network, error) {
 	if err != nil {
 		return nil, err
 	}
-	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", sources: map[peer.ID]*source{}}
+	observeOnly := map[peer.ID]bool{}
+	if len(observeAddresses) > 0 {
+		observeInfos, err := parsePeers(observeAddresses)
+		if err != nil {
+			return nil, err
+		}
+		for id, a := range observeInfos {
+			if _, exists := infos[id]; exists {
+				continue
+			}
+			if len(infos) >= 6 {
+				return nil, errors.New("maximum 6 accelerator peers including observation-only peers")
+			}
+			infos[id] = a
+			observeOnly[id] = true
+		}
+	}
+	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("ENABLE_WANT_FEED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}}
 	for _, a := range infos {
-		n.sources[a.ID] = &source{addr: a, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
+		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}
 	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay())
 	if err != nil {
@@ -85,6 +117,11 @@ func (n *Network) receive(s network.Stream) {
 		m, _, err := msg.FromNet(s)
 		if err != nil {
 			return
+		}
+		for _, e := range m.Wantlist() {
+			if !e.Cancel && Supported(e.Cid) {
+				n.noteWant(s.Conn().RemotePeer(), e.Cid, e.WantType.String())
+			}
 		}
 		for _, b := range m.Blocks() {
 			src.deliver(b.Cid(), b)

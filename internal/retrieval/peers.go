@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -38,12 +39,27 @@ func parsePeers(addresses []string) (map[peer.ID]peer.AddrInfo, error) {
 
 func (n *Network) PeerStats() map[string]any {
 	rows := make([]map[string]any, 0, len(n.sources))
-	for rank, s := range n.ranked("") {
+	seen := map[peer.ID]bool{}
+	rowFor := func(rank int, s *source) {
 		id := s.addr.ID
+		seen[id] = true
 		cost, count := s.health.snapshot()
-		rows = append(rows, map[string]any{"rank": rank + 1, "cost_ms": cost, "observations": count, "peer": id.String(), "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load()})
+		rows = append(rows, map[string]any{"rank": rank, "cost_ms": cost, "observations": count, "peer": id.String(), "observe_only": s.observeOnly, "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load(), "inbound_wants": s.wants.Load()})
 	}
-	return map[string]any{"adaptive": n.adaptive, "self": n.h.ID().String(), "peers": rows}
+	for rank, s := range n.ranked("") {
+		rowFor(rank+1, s)
+	}
+	extra := make([]peer.ID, 0)
+	for id, s := range n.sources {
+		if !seen[id] && s.observeOnly {
+			extra = append(extra, id)
+		}
+	}
+	sort.Slice(extra, func(i, j int) bool { return extra[i] < extra[j] })
+	for _, id := range extra {
+		rowFor(0, n.sources[id])
+	}
+	return map[string]any{"adaptive": n.adaptive, "want_feed": n.WantFeedEnabled(), "want_dropped": n.WantDropped(), "want_filtered": n.WantFiltered(), "self": n.h.ID().String(), "peers": rows}
 }
 
 // MaintainPeers uses only our own host. Demand may still dial immediately.

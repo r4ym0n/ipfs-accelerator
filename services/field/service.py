@@ -316,6 +316,13 @@ def ipni_sources(args, q, store):
     return [ads.Source(q, store)]
 
 
+def want_sources(args, q, store):
+    if (os.getenv('ENABLE_FEED', '1') != '1' or os.getenv('ENABLE_WANT_FEED') != '1'
+            or not args.accelerator_socket):
+        return []
+    return [f.WantSignalSource(q, store, args.accelerator_socket)]
+
+
 def runtime_argv(env):
     pump_ws = env.get('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
     argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
@@ -341,7 +348,7 @@ def main():
     logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
     f.main(bsc_factory=bsc_sources, argv=runtime_argv(os.environ), store_cls=FieldStore,
            processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
-           heartbeat_func=heartbeat, startup_func=startup_sources, extra_source_factories=(ipni_sources,))
+           heartbeat_func=heartbeat, startup_func=startup_sources, extra_source_factories=(ipni_sources, want_sources))
 
 
 if __name__ == '__main__':

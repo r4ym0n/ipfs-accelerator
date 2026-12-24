@@ -256,14 +256,14 @@ def upstream_key(upstream_gateway):
     return ""
 
 
-def direct_warm(path, api, cid, limit, timeout, source=None, upstream=None):
+def direct_warm(path, api, cid, limit, timeout, source=None, upstream=None, kind=None):
     start = time.monotonic()
     request = json.dumps({"cid": cid, "limit": limit, "api": api, "metadata": limit == MAX_META_BYTES}).encode()
     target = "/v1/warm"
     if source in ("ipni","platform","solana","bsc","retry"):
         priority = "background" if source == "retry" else ("confirmed" if source in ("solana","bsc") else "speculative")
         target = "/v1/tasks"
-        payload = {"cid": cid, "source": source, "kind": "metadata" if limit == MAX_META_BYTES else "image", "priority": priority}
+        payload = {"cid": cid, "source": source, "kind": kind or ("metadata" if limit == MAX_META_BYTES else "image"), "priority": priority}
         key = upstream_key(upstream)
         if key:
             payload["upstream"] = key

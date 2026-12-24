@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	"github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
@@ -28,6 +29,26 @@ func TestRPCBoundaries(t *testing.T) {
 		if w.Code != 400 {
 			t.Fatal(w.Code)
 		}
+	}
+}
+
+func TestWantSignalsEndpointDefaultsEmpty(t *testing.T) {
+	h, err := Handler(nil, "unix:///test/node.sock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest("GET", "/v1/want-signals?wait_ms=1&limit=999", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+	var row struct {
+		Enabled bool             `json:"enabled"`
+		Signals []map[string]any `json:"signals"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &row); err != nil || row.Enabled || len(row.Signals) != 0 {
+		t.Fatalf("bad wantfeed response %s err=%v", w.Body.String(), err)
 	}
 }
 

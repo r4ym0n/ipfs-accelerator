@@ -28,7 +28,11 @@ func main() {
 	if *path == "" || *api == "" {
 		log.Fatal("specify -socket and -kubo")
 	}
-	n, e := retrieval.Open(strings.Split(*peers, ","))
+	var observe []string
+	if spec := strings.TrimSpace(os.Getenv("ACCELERATOR_OBSERVE_PEERS")); spec != "" {
+		observe = strings.Split(spec, ",")
+	}
+	n, e := retrieval.OpenObserved(strings.Split(*peers, ","), observe)
 	if e != nil {
 		log.Fatal(e)
 	}
