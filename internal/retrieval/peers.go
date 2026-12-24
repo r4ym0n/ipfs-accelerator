@@ -1,4 +1,4 @@
-package engine
+package retrieval
 
 import (
 	"context"
@@ -36,7 +36,7 @@ func parsePeers(addresses []string) (map[peer.ID]peer.AddrInfo, error) {
 	return infos, nil
 }
 
-func (n *Network) peerStats() map[string]any {
+func (n *Network) PeerStats() map[string]any {
 	rows := make([]map[string]any, 0, len(n.sources))
 	for rank, s := range n.ranked("") {
 		id := s.addr.ID

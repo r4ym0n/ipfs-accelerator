@@ -9,9 +9,13 @@ import (
 
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 var writeLog = slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+var errNoBlock = retrieval.ErrNoBlock
 
 // One writer per admitted flight, bounded by the existing six-flight pool.
 // Queue references only. Fetch already limits the DAG to 65 distinct blocks.

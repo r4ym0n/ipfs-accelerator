@@ -1,4 +1,4 @@
-package engine
+package retrieval
 
 import (
 	"context"
@@ -69,11 +69,11 @@ func (n *Network) ranked(primary peer.ID) []*source {
 
 type askProvider func(context.Context, *source, cid.Cid) blocks.Block
 
-func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Duration, ask askProvider) (result, error) {
+func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Duration, ask askProvider) (BlockResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	peers := n.ranked("")
-	answers := make(chan result, len(peers))
+	answers := make(chan BlockResult, len(peers))
 	active := 0
 	launch := func(count int) {
 		for _, s := range peers[:count] {
@@ -82,7 +82,7 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 				start := time.Now()
 				b := ask(ctx, s, c)
 				valid := false
-				if b != nil && len(b.RawData()) <= maxBytes {
+				if b != nil && len(b.RawData()) <= MaxBytes {
 					got, e := c.Prefix().Sum(b.RawData())
 					valid = e == nil && got.Equals(c) && b.Cid().Equals(c)
 				}
@@ -92,7 +92,7 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 				if ctx.Err() == nil {
 					s.health.record(time.Since(start), valid)
 				}
-				answers <- result{b, s.addr.ID}
+				answers <- BlockResult{b, s.addr.ID}
 			}()
 		}
 		peers = peers[count:]
@@ -111,14 +111,14 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 	for active > 0 {
 		select {
 		case <-ctx.Done():
-			return result{}, ctx.Err()
+			return BlockResult{}, ctx.Err()
 		case <-hedge:
 			launch(len(peers))
 			hedge = nil
 		case r := <-answers:
 			active--
-			if r.block != nil {
-				n.sources[r.id].wins.Add(1)
+			if r.Block != nil {
+				n.sources[r.ID].wins.Add(1)
 				return r, nil
 			}
 			if len(peers) > 0 {
@@ -126,5 +126,5 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 			}
 		}
 	}
-	return result{}, errNoBlock
+	return BlockResult{}, ErrNoBlock
 }

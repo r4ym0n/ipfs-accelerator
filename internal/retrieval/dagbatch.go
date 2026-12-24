@@ -1,4 +1,4 @@
-package engine
+package retrieval
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 
 type batchReply struct {
 	c   cid.Cid
-	r   result
+	r   BlockResult
 	err error
 }
 type sendBatch func(context.Context, *source, []cid.Cid, chan<- batchReply)
@@ -71,7 +71,7 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 				}
 			}
 			select {
-			case out <- batchReply{c, result{b, s.addr.ID}, nil}:
+			case out <- batchReply{c, BlockResult{b, s.addr.ID}, nil}:
 			case <-ctx.Done():
 			}
 		}()
@@ -126,22 +126,22 @@ func (n *Network) batch(ctx context.Context, ids []cid.Cid, primary peer.ID, wai
 			}
 		case x := <-replies:
 			active--
-			b := x.r.block
-			if !pending[x.c] || b == nil || !b.Cid().Equals(x.c) || len(b.RawData()) > maxBytes {
+			b := x.r.Block
+			if !pending[x.c] || b == nil || !b.Cid().Equals(x.c) || len(b.RawData()) > MaxBytes {
 				continue
 			}
 			got, e := x.c.Prefix().Sum(b.RawData())
 			if e != nil || !got.Equals(x.c) {
 				continue
 			}
-			n.sources[x.r.id].wins.Add(1)
+			n.sources[x.r.ID].wins.Add(1)
 			delete(pending, x.c)
 			out <- x
 		}
 	}
 	err := ctx.Err()
 	if err == nil {
-		err = errNoBlock
+		err = ErrNoBlock
 	}
 	for c := range pending {
 		out <- batchReply{c: c, err: err}

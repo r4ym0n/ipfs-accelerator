@@ -1,6 +1,6 @@
-// Package engine competes direct Bitswap peers for each requested block.
+// Package retrieval competes direct Bitswap peers for each requested block.
 // The transport accepts replies on inbound streams, as in the original probe.
-package engine
+package retrieval
 
 import (
 	"context"
@@ -146,17 +146,20 @@ func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 	}
 }
 
-type result struct {
-	block blocks.Block
-	id    peer.ID
+// BlockResult is a verified block plus the peer that supplied it.
+type BlockResult struct {
+	Block blocks.Block
+	ID    peer.ID
 }
 
-var errNoBlock = errors.New("no direct peer supplied verified block")
+// ErrNoBlock marks exhaustion of direct providers without a verified block.
+var ErrNoBlock = errors.New("no direct peer supplied verified block")
 
-func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
+// Block fetches and verifies one block from ranked direct providers.
+func (n *Network) Block(ctx context.Context, c cid.Cid) (BlockResult, error) {
 	p := c.Prefix()
 	if p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
-		return result{}, errors.New("unsupported CID")
+		return BlockResult{}, errors.New("unsupported CID")
 	}
 	return n.raceProviders(ctx, c, 45*time.Millisecond, n.ask)
 }
@@ -164,6 +167,11 @@ func (n *Network) block(ctx context.Context, c cid.Cid) (result, error) {
 // Fetch visits only UnixFS files. Process one bounded wave of siblings at a time.
 func (n *Network) Fetch(ctx context.Context, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 	return n.fetch(ctx, root, limit, false, publish)
+}
+
+// FetchGateway uses the gateway DAG framing budget while preserving the same verified retrieval path.
+func (n *Network) FetchGateway(ctx context.Context, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	return n.fetch(ctx, root, limit, true, publish)
 }
 
 // The gateway limit applies to decoded file bytes. Allow bounded DAG framing
@@ -213,7 +221,7 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 				go n.batch(ctx, part, id, 180*time.Millisecond, n.requestBatch, ready)
 			} else {
 				for _, c := range part {
-					go func() { r, e := n.block(ctx, c); ready <- batchReply{c, r, e} }()
+					go func() { r, e := n.Block(ctx, c); ready <- batchReply{c, r, e} }()
 				}
 			}
 			for range part {
@@ -221,9 +229,9 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 				if x.err != nil {
 					return nil, "", x.err
 				}
-				c, b := x.c, x.r.block
+				c, b := x.c, x.r.Block
 				if c.Equals(root) {
-					winner = x.r.id.String()
+					winner = x.r.ID.String()
 					if depth == 0 {
 						rootLatency = time.Since(started)
 					}
@@ -249,14 +257,14 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
 						return nil, "", errors.New("unsupported file")
 					}
-					if gateway && depth == 0 && f.FileSize() > maxBytes {
+					if gateway && depth == 0 && f.FileSize() > MaxBytes {
 						batchAllowed = false
 					}
 					if len(nd.Links()) > 64 {
 						return nil, "", errors.New("too many links")
 					}
 					for _, l := range nd.Links() {
-						if !supported(l.Cid) || depth == 8 {
+						if !Supported(l.Cid) || depth == 8 {
 							return nil, "", errors.New("unsupported child")
 						}
 						if !seen[l.Cid] {
@@ -275,6 +283,6 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 		}
 		todo = next
 	}
-	ordered, err := validateLimit(root, found, limit)
+	ordered, err := ValidateLimit(root, found, limit)
 	return ordered, winner, err
 }

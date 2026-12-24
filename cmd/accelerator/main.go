@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"ipfs-accelerator/internal/engine"
+	"ipfs-accelerator/internal/retrieval"
 	"log"
 	"net"
 	"net/http"
@@ -27,7 +28,7 @@ func main() {
 	if *path == "" || *api == "" {
 		log.Fatal("specify -socket and -kubo")
 	}
-	n, e := engine.Open(strings.Split(*peers, ","))
+	n, e := retrieval.Open(strings.Split(*peers, ","))
 	if e != nil {
 		log.Fatal(e)
 	}

@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
-	"ipfs-accelerator/internal/engine"
+	"ipfs-accelerator/internal/retrieval"
 	"os"
 	"strings"
 	"sync"
@@ -28,7 +28,7 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	for _, a := range os.Args[2:] {
-		n, e := engine.Open([]string{a})
+		n, e := retrieval.Open([]string{a})
 		must(e)
 		n.MaintainPeers(ctx)
 		wg.Add(1)
