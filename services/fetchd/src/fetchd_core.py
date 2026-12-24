@@ -47,10 +47,10 @@ SIGNAL_TRUSTS = frozenset((TRUST_CONFIRMED, TRUST_SPECULATIVE, TRUST_HINT))
 class Signal:
     """First-layer input contract: source evidence before admission or retry state."""
     source: str
-    chain: str
-    key: str
-    token: str
-    symbol: str
+    chain: str = ""
+    key: str = ""
+    token: str = ""
+    symbol: str = ""
     image_ref: str = ""
     metadata_ref: str = ""
     upstream_gateway: str = ""
@@ -60,6 +60,7 @@ class Signal:
     received_ns: int = 0
     kind: str = KIND_TOKEN_EVENT
     trust: str = TRUST_CONFIRMED
+    cid: str = ""
 
 @dataclass(frozen=True)
 class Candidate:
@@ -80,6 +81,7 @@ class Candidate:
     queued_ns: int = 0
     kind: str = KIND_TOKEN_EVENT
     trust: str = TRUST_CONFIRMED
+    cid: str = ""
 
 def validate_signal(signal):
     if signal.kind not in SIGNAL_KINDS:

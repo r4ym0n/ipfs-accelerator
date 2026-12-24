@@ -267,7 +267,7 @@ class Processor:
         self.store.incr("candidates_seen")
         ref = cand.image_ref
         if cand.metadata_ref:
-            if ref and getattr(self.store, "image_hints", None):
+            if ref and getattr(self.store, "speculative_hints", None):
                 self.store.offer_image(cand)
             try:
                 ref = self.fetch_metadata(cand)

@@ -294,7 +294,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
     processor_cls = processor_cls or Processor
     store = store_cls(args.state, metadata_cache_entries=args.metadata_cache_entries)
     if args.early_ws_roots and args.accelerator_socket:
-        store.image_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
+        store.speculative_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
     q = queue.Queue(maxsize=args.queue_size)
     started = time.time()
     for i in range(args.workers):

@@ -7,25 +7,39 @@ import time
 from dataclasses import replace
 
 if __package__:
-    from .fetchd_core import (Admission, AdmissionFull, KIND_TOKEN_EVENT, TRUST_CONFIRMED,
-                                candidate_from_signal, now_ms, log)
+    from .fetchd_core import (
+        Admission, AdmissionFull, KIND_IMAGE, KIND_METADATA, KIND_TOKEN_EVENT, KIND_UNKNOWN,
+        TRUST_CONFIRMED, candidate_from_signal, now_ms, log,
+    )
 else:
-    from fetchd_core import (Admission, AdmissionFull, KIND_TOKEN_EVENT, TRUST_CONFIRMED,
-                             candidate_from_signal, now_ms, log)
+    from fetchd_core import (
+        Admission, AdmissionFull, KIND_IMAGE, KIND_METADATA, KIND_TOKEN_EVENT, KIND_UNKNOWN,
+        TRUST_CONFIRMED, candidate_from_signal, now_ms, log,
+    )
 class Store:
-    image_hints = None
+    speculative_hints = None
 
     def offer_image(self, cand):
-        return bool(self.image_hints and cand.chain in ("bsc", "solana") and cand.image_ref
-                    and self.image_hints.offer(cand.image_ref, meta=False))
+        ref = cand.image_ref or (cand.cid if cand.kind in (KIND_IMAGE, KIND_UNKNOWN) else "")
+        return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=False))
+
+    def metadata_hint_ref(self, cand):
+        if cand.metadata_ref:
+            return cand.metadata_ref
+        return cand.cid if cand.kind == KIND_METADATA else ""
+
+    def offer_speculative_metadata(self, cand):
+        ref = self.metadata_hint_ref(cand)
+        return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=True))
 
     def register_metadata_prewarmer(self, chain, prewarmer):
         self.metadata_prewarmers[chain] = prewarmer
 
     def offer_metadata(self, cand):
         prewarmer = self.metadata_prewarmers.get(cand.chain)
+        ref = self.metadata_hint_ref(cand)
         return bool(prewarmer and cand.kind == KIND_TOKEN_EVENT and cand.trust == TRUST_CONFIRMED
-                    and cand.metadata_ref and prewarmer.offer(cand.metadata_ref))
+                    and ref and prewarmer.offer(ref))
 
     def after_admit(self, cand):
         pass
@@ -41,10 +55,11 @@ class Store:
     def admission(self, q, cand, counter_source=None):
         """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
         cand = candidate_from_signal(cand)
-        image_hint_offered = bool(cand.image_ref and self.offer_image(cand))
+        image_hint_offered = self.offer_image(cand)
         metadata_hint_offered = False
         source = cand.source or "unknown"
         if cand.trust != TRUST_CONFIRMED:
+            metadata_hint_offered = self.offer_speculative_metadata(cand)
             return Admission(False, "unbound_" + cand.trust, source, cand.seen_ms or now_ms(), 0,
                              image_hint_offered, metadata_hint_offered)
         # Transitional timing parity: Solana warms metadata before dedupe;

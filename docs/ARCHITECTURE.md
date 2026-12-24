@@ -20,7 +20,7 @@
 - Bitswap want / have 等网络需求或可用性信号；
 - NewBlock、mempool calldata、RPC polling 等后续可插拔 source adapter。
 
-输出是统一 `Signal`，而不是直接下载命令。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`cid` 和 `upstream_hint` 是后续输入类型需要的目标字段：
+输出是统一 `Signal`，而不是直接下载命令。CID 是第一类工作单元：业务 gateway 按 CID 读内容，所以合理的 CID 预加载不需要等待 token 绑定；token 关联主要用于发现 metadata→image、判断优先级、记录指标和发起持久处理，不是下载或 gateway serving 的前置条件。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`upstream_hint` 是后续输入类型需要的目标字段：
 
 ```text
 Signal {
@@ -35,13 +35,13 @@ Signal {
 }
 ```
 
-`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。当前 admission 已按这个语义收口：`confirmed` 的 token 事件才写入 token ownership 和持久处理队列；非 confirmed 输入不入队、不占 token binding，`image_ref` 只能走保守的 speculative image hint。confirmed metadata 的提前预热也由 admission 统一路由，不再由 source adapter 直接触发。
+`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。当前 admission 已按这个语义收口：`confirmed` 的 token 事件才写入 token ownership 和持久处理队列；非 confirmed 输入不入队、不占 token binding，但其中的 CID/metadata/image 引用可以立即走 speculative prewarm。confirmed metadata 的提前预热也由 admission 统一路由，不再由 source adapter 直接触发。
 
 硬边界：
 
 - source adapter 可以横向增加，但不能绕过统一 admission/binding。
 - confirmed launchpad/chain event 可以携带可信 token 绑定证据。
-- DA、calldata、want/have 默认只是 speculative/hint；它们可以提前触发探测，不能提前冒充 confirmed token 绑定。
+- DA、calldata、want/have 默认只是 speculative/hint；它们可以立即触发 CID prewarm，但不能提前冒充 confirmed token 绑定。
 - source adapter 不拥有重试、下载、pin 或 gateway 语义。
 
 ### 2. Acquisition：CID 获取与物化

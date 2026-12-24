@@ -347,7 +347,7 @@ def test_bsc_metadata_hint_waits_for_token_ownership(tmp_path):
 def test_unconfirmed_signal_does_not_enter_token_admission(tmp_path):
     import queue
     store = fetchd.Store(str(tmp_path / "state.sqlite"))
-    store.image_hints = HintSink()
+    store.speculative_hints = HintSink()
     sig = fetchd.Signal("test", "bsc", "0xabc", "0xabc", "", image_ref="ipfs://" + CID,
                         kind=fetchd.KIND_IMAGE, trust=fetchd.TRUST_HINT)
     q = queue.Queue()
@@ -355,8 +355,28 @@ def test_unconfirmed_signal_does_not_enter_token_admission(tmp_path):
     assert not result.accepted and result.reason == "unbound_hint"
     assert result.image_hint_offered
     assert q.empty()
-    assert store.image_hints.calls == [("ipfs://" + CID, False)]
+    assert store.speculative_hints.calls == [("ipfs://" + CID, False)]
     assert "bsc_candidates" not in store.snapshot()["counters"]
+
+
+def test_unbound_cid_signal_prewarms_without_token(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    sig = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    q = queue.Queue()
+    result = store.admission(q, sig)
+    assert not result.accepted and result.reason == "unbound_speculative"
+    assert result.image_hint_offered
+    assert not result.metadata_hint_offered
+    assert q.empty()
+    assert store.speculative_hints.calls == [(CID, False)]
+    assert "unknown_candidates" not in store.snapshot()["counters"]
+
+    meta = fetchd.Signal("ipni", kind=fetchd.KIND_METADATA, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    result = store.admission(queue.Queue(), meta)
+    assert result.metadata_hint_offered
+    assert store.speculative_hints.calls == [(CID, False), (CID, True)]
 
 
 def test_solana_ws_sources_accepts_comma_separated_endpoints():

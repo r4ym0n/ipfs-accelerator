@@ -27,7 +27,7 @@ def setup(tmp_path):
         calls.put((cid, limit, source))
         return f.FetchResult(200, b'', 1)
     store = service.FieldStore(str(tmp_path/'test.db'))
-    store.image_hints = f.EarlyRoots('engine', 'api', send, source='platform')
+    store.speculative_hints = f.EarlyRoots('engine', 'api', send, source='platform')
     q = queue.Queue(2)
     yield store, q, bsc.Feed('bsc', None, q, store, service.root), calls
     store.db.close()
@@ -80,7 +80,7 @@ def test_paths_and_duplicates(setup, monkeypatch):
         child = {'ipfs://'+META+'/a%20b': IMG, 'ipfs://'+META+'/c': OTHER}[ref]
         return json.dumps(dict(Child=child, Directories=[META])).encode()
     monkeypatch.setattr(fetchd_transport, 'unix_post', resolve)
-    hints = store.image_hints
+    hints = store.speculative_hints
     assert hints.offer(META+'/a b', meta=False)
     assert calls.get(timeout=1)[0] == IMG
     assert not hints.offer('https://example.invalid/ipfs/'+META+'/a%20b', meta=False)
@@ -167,7 +167,7 @@ def test_unix_task_receipt_before_metadata(tmp_path, setup):
         times['ack'] = time.monotonic_ns()
         done.set()
         return result
-    store.image_hints = f.EarlyRoots(sock, 'api', send, source='platform')
+    store.speculative_hints = f.EarlyRoots(sock, 'api', send, source='platform')
     with socketserver.UnixStreamServer(sock, Handler) as server:
         server.timeout = 2
         worker = threading.Thread(target=server.handle_request)
