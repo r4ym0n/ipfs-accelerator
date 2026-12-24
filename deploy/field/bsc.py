@@ -92,12 +92,30 @@ class Feed(threading.Thread):
         self.backoff = 2
         self.stall_timeout = float(os.getenv('BSC_FLAP_STALL_SECONDS', '120'))
 
+    def endpoint_url(self):
+        if self.endpoint:
+            return self.endpoint
+        if self.name == 'shrine-bnb':
+            return self.args.shrine_bnb_ws
+        if self.name == 'bsc-flap-rpc':
+            return self.args.bsc_rpc
+        if self.name == 'fourmeme':
+            return 'https://four.meme/meme-api/v1'
+        return ''
+
+    def feed_fields(self):
+        fields = dict(chain='bsc', source=self.name)
+        endpoint = f.endpoint_authority(self.endpoint_url())
+        if endpoint:
+            fields['endpoint'] = endpoint
+        return fields
+
     def connected(self):
         self.last_error = ''
         self.backoff = 2
         self.store.incr(self.name+'_connected')
         self.store.incr('feed_connections_bsc_'+self.name)
-        emit('feed_connected', chain='bsc', source=self.name)
+        emit('feed_connected', status='connected', **self.feed_fields())
 
     def admit(self, cand):
         if not cand or not ADDRESS.fullmatch(cand.token) or not int(cand.token, 16):
@@ -219,8 +237,8 @@ class Feed(threading.Thread):
             except Exception as exc:
                 self.last_error = type(exc).__name__
             self.store.incr(self.name+'_errors')
-            emit('feed_reconnect','WARNING',chain='bsc',source=self.name,
-                 reason=self.last_error,retry_s=self.backoff)
+            emit('feed_reconnect','WARNING',reason=self.last_error,retry_s=self.backoff,
+                 status='reconnecting',**self.feed_fields())
             time.sleep(self.backoff)
             self.backoff = min(60, self.backoff*2)
 

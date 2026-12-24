@@ -711,3 +711,19 @@ def test_split_ws_urls_dedupes():
     assert fetchd.split_ws_urls("wss://one.example, wss://two.example,wss://one.example") == [
         "wss://one.example", "wss://two.example"]
     assert fetchd.split_ws_urls("") == []
+
+
+def test_feed_source_description_sanitizes_endpoint():
+    from types import SimpleNamespace
+    src = SimpleNamespace(name="pumpdev", wss_url="wss://user:secret@example.com:443/ws?token=1")
+    row = fetchd.describe_source(src)
+    assert row == dict(source="pumpdev", chain="solana", kind="websocket",
+                       status="starting", endpoint="wss://example.com:443")
+    assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)
+
+    rpc = SimpleNamespace(name="bsc-flap-rpc", endpoint="",
+                          args=SimpleNamespace(bsc_rpc="https://user:secret@bsc.example:443/rpc?token=1"))
+    row = fetchd.describe_source(rpc)
+    assert row["chain"] == "bsc" and row["kind"] == "rpc_poll"
+    assert row["endpoint"] == "https://bsc.example:443"
+    assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)

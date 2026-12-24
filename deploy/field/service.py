@@ -219,22 +219,31 @@ class Processor(f.Processor):
 class Source(f.PumpPortalWSSource):
     default_source_name = 'pumpdev'
 
+    def feed_fields(self):
+        fields = dict(chain='solana', source=self.source_name)
+        endpoint = f.endpoint_authority(self.wss_url)
+        if endpoint:
+            fields['endpoint'] = endpoint
+        return fields
+
     def run(self):
         while True:
             try:
                 asyncio.run(self.listen())
+                self.last_error = 'disconnected'
             except Exception as exc:
                 self.last_error = type(exc).__name__
-                self.store.incr('solana_ws_errors')
-                emit('feed_reconnect','WARNING',reason=self.last_error,retry_s=3)
-                time.sleep(3)
+            self.store.incr('solana_ws_errors')
+            emit('feed_reconnect','WARNING',reason=self.last_error,retry_s=3,
+                 status='reconnecting',**self.feed_fields())
+            time.sleep(3)
 
     async def listen(self):
         async with websockets.connect(self.wss_url, open_timeout=10, max_size=2<<20) as ws:
             await ws.send(json.dumps({'method':'subscribeNewToken'}))
             self.store.incr('feed_connected')
             self.store.incr('feed_connections_solana_' + self.source_name)
-            emit('feed_connected',chain='solana',source=self.source_name)
+            emit('feed_connected',status='connected',**self.feed_fields())
             self.last_error = ''
             async for raw in ws:
                 received = time.monotonic_ns()
@@ -266,6 +275,37 @@ class Source(f.PumpPortalWSSource):
                 accepted = self.store.admit(self.q,c)
                 emit('ingress',chain='solana',source=self.source_name,token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
+
+
+class SolanaLogsSource(f.SolanaLogsWSSource):
+    def feed_fields(self):
+        fields = dict(chain='solana', source=self.name)
+        endpoint = f.endpoint_authority(self.wss_url)
+        if endpoint:
+            fields['endpoint'] = endpoint
+        return fields
+
+    def connected(self):
+        self.store.incr('feed_connected')
+        self.store.incr('feed_connections_solana_' + self.name)
+        emit('feed_connected', status='connected', **self.feed_fields())
+
+    def run(self):
+        while True:
+            try:
+                asyncio.run(self.listen())
+                self.last_error = 'disconnected'
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+            self.store.incr(self.name + '_errors')
+            emit('feed_reconnect', 'WARNING', reason=self.last_error, retry_s=3,
+                 status='reconnecting', **self.feed_fields())
+            time.sleep(3)
+
+
+def startup_sources(sources):
+    rows = [f.describe_source(src) for src in sources]
+    emit('feed_sources', count=len(rows), sources=rows)
 
 
 def heartbeat(args,store,q):
@@ -304,6 +344,8 @@ if __name__ == '__main__':
     f.Store = FieldStore
     f.Processor = Processor
     f.PumpPortalWSSource = Source
+    f.SolanaLogsWSSource = SolanaLogsSource
+    f.source_startup = startup_sources
     pump_ws = os.getenv('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
     sys.argv = ['fetchd','--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
                 '--no-solana-chord-poll','--pumpportal-ws',pump_ws,

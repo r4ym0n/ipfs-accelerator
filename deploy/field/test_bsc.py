@@ -173,13 +173,31 @@ def test_solana_logs_source_uses_field_admission(tmp_path, monkeypatch):
                 raise StopAsyncIteration
 
     monkeypatch.setattr(service.websockets, 'connect', lambda *a, **k: WS())
+    events = []
+    monkeypatch.setattr(service, 'emit', lambda event, level='INFO', **fields: events.append((event, fields)))
     q = queue.Queue(10)
     store = service.FieldStore(str(tmp_path / 'solana.sqlite'))
-    src = service.f.SolanaLogsWSSource(q, store, 'wss://sol.example')
+    src = service.SolanaLogsSource(q, store, 'wss://sol.example')
     asyncio.run(src.listen())
     cand = q.get_nowait()
     assert cand.source == 'solana-logs-ws'
     assert cand.metadata_ref == uri
     assert cand.received_ns and cand.queued_ns
     assert store.snapshot()['counters']['solana_admitted'] == 1
+    connected = [fields for event, fields in events if event == 'feed_connected']
+    assert connected == [dict(chain='solana', source='solana-logs-ws', endpoint='wss://sol.example',
+                              status='connected')]
     store.db.close()
+
+
+def test_startup_sources_logs_sanitized_rows(monkeypatch):
+    events = []
+    monkeypatch.setattr(service, 'emit', lambda event, level='INFO', **fields: events.append((event, fields)))
+    src = SimpleNamespace(name='pumpdev', wss_url='wss://user:secret@example.com:443/ws?token=1')
+    service.startup_sources([src])
+    assert len(events) == 1 and events[0][0] == 'feed_sources'
+    fields = events[0][1]
+    assert fields['count'] == 1
+    assert fields['sources'] == [dict(source='pumpdev', chain='solana', kind='websocket',
+                                      status='starting', endpoint='wss://example.com:443')]
+    assert 'secret' not in json.dumps(fields) and 'token=1' not in json.dumps(fields)
