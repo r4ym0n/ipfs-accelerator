@@ -267,7 +267,7 @@ func kuboAdd(ctx context.Context, cl *http.Client, base string, body []byte, ver
 	return cid.Decode(ack.Hash)
 }
 
-func kuboBlock(ctx context.Context, cl *http.Client, base string, c cid.Cid) (blocks.Block, error) {
+func kuboBlock(ctx context.Context, cl *http.Client, base string, c cid.Cid, limit int) (blocks.Block, error) {
 	q := url.Values{}
 	q.Set("arg", c.String())
 	q.Set("offline", "true")
@@ -284,11 +284,11 @@ func kuboBlock(ctx context.Context, cl *http.Client, base string, c cid.Cid) (bl
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 		return nil, fmt.Errorf("kubo block status %d", res.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, 2<<20+1))
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+65537))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > 2<<20 {
+	if len(data) > limit+65536 {
 		return nil, errors.New("local block size")
 	}
 	got, err := c.Prefix().Sum(data)
@@ -347,7 +347,7 @@ func (r *warmHTTPRace) localDAG(ctx context.Context, root cid.Cid, limit int) ([
 			return nil
 		}
 		seen[c] = true
-		b, err := kuboBlock(ctx, r.kubo, r.kuboBase, c)
+		b, err := kuboBlock(ctx, r.kubo, r.kuboBase, c, limit)
 		if err != nil {
 			return err
 		}
