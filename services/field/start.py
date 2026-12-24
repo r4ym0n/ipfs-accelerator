@@ -59,8 +59,6 @@ def run():
                                  '--nodekey', '/data/bsc-blockfeed.key',
                                  '--listen', '127.0.0.1:0', '--http', '127.0.0.1:16061']
         emit('newblock_enabled', platforms='flap,fourmeme,grafun', http='127.0.0.1:16061')
-    if os.getenv('ENABLE_ADS') == '1':
-        commands['ads'] = [sys.executable,'ads.py']
     try:
         for name,cmd in commands.items():
             children[name] = subprocess.Popen(cmd)
@@ -68,9 +66,7 @@ def run():
             for name,p in list(children.items()):
                 if p.poll() is not None:
                     emit('process_exit','ERROR',component=name,code=p.returncode)
-                    if name != 'ads':
-                        return 1
-                    del children[name]
+                    return 1
             time.sleep(.5)
         return 0
     finally:

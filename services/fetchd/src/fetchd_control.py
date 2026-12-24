@@ -294,7 +294,7 @@ def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
     return out
 
 def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None,
-         solana_logs_source_cls=None, heartbeat_func=None, startup_func=None):
+         solana_logs_source_cls=None, heartbeat_func=None, startup_func=None, extra_source_factories=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parse_args(argv)
@@ -336,6 +336,8 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
         rh_tags = [x.strip() for x in args.robinhood_tags.split(",") if x.strip()]
         sources.append(RobinhoodChordSource(q, store, interval=args.robinhood_interval,
                                             base_url=args.chord_base, tags=rh_tags))
+    for factory in extra_source_factories or ():
+        sources.extend(factory(args, q, store))
     register_sources(sources)
     (startup_func or source_startup)(sources)
     for src in sources:

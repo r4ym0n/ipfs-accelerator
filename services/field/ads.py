@@ -47,10 +47,10 @@ def image_result(state, _mh, size):
         stats['direct_image_bytes'] += size
 
 
-def metadata_cid(kind, key):
-    if kind == 'raw_token_ipfs':
+def advertised_cid(kind, key):
+    if kind in ('raw_token_ipfs', 'raw_image'):
         return probe.rawcid(key)
-    if kind == 'pb_token_ipfs':
+    if kind in ('pb_token_ipfs', 'pb_image'):
         return 'b' + base64.b32encode(bytes([1,112])+bytes.fromhex(key)).decode().lower().rstrip('=')
     raise ValueError('kind')
 
@@ -81,7 +81,7 @@ class MetadataSink:
         pending, self.pending = self.pending, []
         for kind, mh, block in pending:
             try:
-                cid = metadata_cid(kind, mh.hex())
+                cid = advertised_cid(kind, mh.hex())
                 state = write_metadata_block(self.api, cid, block)
             except (OSError, ValueError, http.client.HTTPException):
                 state = 'failed'
@@ -90,20 +90,42 @@ class MetadataSink:
                 self.cids.append(cid)
 
 
-def image_hint_roots():
-    def send(*args, **kwargs):
+class Source(threading.Thread):
+    """IPNI/DA input adapter. Probe results enter the same Signal admission boundary as other sources."""
+    signal_sources = ('ipni',)
+    source_spec = service.f.SourceSpec('ipni', 'da', (
+        (service.f.KIND_METADATA, service.f.TRUST_SPECULATIVE),
+        (service.f.KIND_IMAGE, service.f.TRUST_SPECULATIVE),
+    ))
+
+    def __init__(self, q, store):
+        super().__init__(daemon=True, name='ipni-ads')
+        self.q = q
+        self.store = store
+        self.last_error = ''
+
+    def admit(self, kind, cid):
+        ref = 'ipfs://' + cid
+        sig = service.f.Signal('ipni', chain='ipni', kind=kind, trust=service.f.TRUST_SPECULATIVE, cid=cid,
+                               image_ref=ref if kind == service.f.KIND_IMAGE else '',
+                               metadata_ref=ref if kind == service.f.KIND_METADATA else '')
+        result = self.store.admission(self.q, sig)
+        stats['intake_' + result.reason] += 1
+        if result.image_hint_offered:
+            stats['image_task_offered'] += 1
+        if result.metadata_hint_offered:
+            stats['meta_task_offered'] += 1
+        return result
+
+    def run(self):
         try:
-            result = service.f.direct_warm(*args, **kwargs)
-            stats['image_task_warmed'] += 1
-            return result
-        except (OSError, ValueError, http.client.HTTPException):
-            stats['image_task_failed'] += 1
-            raise
-    return service.f.EarlyRoots(os.environ['ACCELERATOR_SOCKET'], os.environ['IPFS_API'],
-                                send=send, source='ipni')
+            run(self)
+        except Exception as exc:  # noqa: BLE001
+            self.last_error = type(exc).__name__ + ':' + str(exc)[:160]
+            stats['source_error'] += 1
 
 
-def one(h, key, images=None, image_tasks=None):
+def one(h, key, intake, images=None):
     sink = MetadataSink(os.environ['IPFS_API'])
     kwargs = {'metadata': sink}
     if images is not None:
@@ -114,63 +136,58 @@ def one(h, key, images=None, image_tasks=None):
         stats['blocked'] += 1
         watch.halt.set()
         return
-    if not x.get('verified') or not x.get('image'):
+    if not x.get('verified'):
         return
     try:
-        meta = metadata_cid(x['kind'], key)
+        meta = advertised_cid(x['kind'], key)
     except ValueError:
         return
-    if image_tasks is not None:
-        if image_tasks.offer(x['image'], meta=False):
-            stats['image_task_offered'] += 1
-        else:
-            stats['image_task_skipped'] += 1
-    sink.flush()
-    if any(service.f.same_cid(meta, written) for written in sink.cids):
-        stats['meta_written'] += 1
+    if x['kind'] in ('raw_image', 'pb_image'):
+        if images is None:
+            intake.admit(service.f.KIND_IMAGE, meta)
         return
-    try:
-        service.f.direct_warm(os.environ['ACCELERATOR_SOCKET'],os.environ['IPFS_API'],
-                              meta,service.f.MAX_META_BYTES,6,'ipni')
-        stats['meta_warmed'] += 1
-    except (OSError, ValueError, http.client.HTTPException):
-        stats['miss'] += 1
+    if not x.get('image'):
+        return
+    intake.admit(service.f.KIND_IMAGE, x['image'])
+    sink.flush()
+    written = any(service.f.same_cid(meta, cid) for cid in sink.cids)
+    if written:
+        stats['meta_written'] += 1
+    if not written:
+        intake.admit(service.f.KIND_METADATA, meta)
 
 
-def run():
+def run(source):
     images = None
     if os.getenv('PREHEAT_AD_IMAGES') == '1':
         from ad_images import ImageWorker
         images = ImageWorker(os.environ['IPFS_API'], image_result)
-    image_tasks = image_hint_roots()
     watch.log = event
     h = http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=3)
-    while not watch.halt.is_set():
-        observer = threading.Thread(target=watch.run,args=(300,),daemon=True)
-        observer.start()
-        next_report = time.monotonic() + 30
-        while observer.is_alive() and not watch.halt.is_set():
-            if time.monotonic() >= next_report:
-                emit('advertisements',**stats)
-                next_report = time.monotonic() + 30
-            try:
-                at, keys = pages.get(timeout=1)
-            except queue.Empty:
-                continue
-            # Try a second hash on small pages only while budget and freshness allow.
-            for key in random.sample(keys, min(len(keys), 2 if len(keys)<20 else 1)):
-                if time.monotonic()-at > 5 or not idle() or watch.halt.is_set():
-                    stats['skip'] += 1
-                    break
-                one(h,key,images,image_tasks)
-                if watch.halt.wait(1):
-                    break
-        emit('advertisements',**stats)
-        watch.halt.wait(5)
-    h.close()
-    if images is not None:
-        images.close()
-
-
-if __name__ == '__main__':
-    run()
+    try:
+        while not watch.halt.is_set():
+            observer = threading.Thread(target=watch.run,args=(300,),daemon=True)
+            observer.start()
+            next_report = time.monotonic() + 30
+            while observer.is_alive() and not watch.halt.is_set():
+                if time.monotonic() >= next_report:
+                    emit('advertisements',**stats)
+                    next_report = time.monotonic() + 30
+                try:
+                    at, keys = pages.get(timeout=1)
+                except queue.Empty:
+                    continue
+                # Try a second hash on small pages only while budget and freshness allow.
+                for key in random.sample(keys, min(len(keys), 2 if len(keys)<20 else 1)):
+                    if time.monotonic()-at > 5 or not idle() or watch.halt.is_set():
+                        stats['skip'] += 1
+                        break
+                    one(h,key,source,images)
+                    if watch.halt.wait(1):
+                        break
+            emit('advertisements',**stats)
+            watch.halt.wait(5)
+    finally:
+        h.close()
+        if images is not None:
+            images.close()

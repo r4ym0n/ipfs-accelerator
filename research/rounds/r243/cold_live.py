@@ -21,8 +21,22 @@ def trial(port):
   time.sleep(2)
   os.environ['IPFS_API']=api;os.environ['ACCELERATOR_SOCKET']=sock
   ads.stats.clear()
-  hints=ads.image_hint_roots();h=http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=4)
-  t0=time.monotonic();ads.one(h,KEY,image_tasks=hints);one_ms=(time.monotonic()-t0)*1000
+  def send(*args,**kwargs):
+   try:
+    result=fetchd.direct_warm(*args,**kwargs)
+    ads.stats['image_task_warmed']+=1
+    return result
+   except Exception:
+    ads.stats['image_task_failed']+=1
+    raise
+  hints=fetchd.EarlyRoots(sock,api,send=send,source='ipni')
+  class DirectIntake:
+   def admit(self,kind,cid):
+    meta=kind==fetchd.KIND_METADATA
+    if hints.offer('ipfs://'+cid,meta=meta):
+     ads.stats['meta_task_offered' if meta else 'image_task_offered']+=1
+  intake=DirectIntake();h=http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=4)
+  t0=time.monotonic();ads.one(h,KEY,intake);one_ms=(time.monotonic()-t0)*1000
   meta_at=image_at=None
   while time.monotonic()-t0<4 and (meta_at is None or image_at is None):
    if meta_at is None and fetchd.ipfs_block_size(api,META) is not None:meta_at=(time.monotonic()-t0)*1000

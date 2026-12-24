@@ -1,6 +1,7 @@
 import hashlib
 import json
 import threading
+import time
 
 import service
 import fetchd_transport
@@ -11,6 +12,30 @@ IMAGE = 'QmUqe5qhMvMZkGBxRLLNX1fiQGDHn8rdfAPtipL9GbLXxz'
 MINT = '5tKKkQdqm17ZhqxDpXhgEymmhN3LagNnx15jK4qfpump'
 
 
+class HintSink:
+    def __init__(self):
+        self.calls = []
+
+    def offer(self, ref, meta=True, source=None):
+        self.calls.append((ref, meta))
+        return True
+
+
+def make_intake(tmp_path, hints):
+    import queue
+    store = service.f.Store(str(tmp_path/'state.sqlite'))
+    store.speculative_hints = hints
+    src = ads.Source(queue.Queue(), store)
+    service.f.register_sources([src])
+    return src
+
+
+def metadata_fixture():
+    block = b'{"name":"fixture","symbol":"fix","image":"ipfs://'+IMAGE.encode()+b'"}'
+    mh = b'\x12\x20'+hashlib.sha256(block).digest()
+    return block, mh, ads.probe.rawcid(mh.hex())
+
+
 def test_ingress():
     assert service.parse({'data':{'mint':MINT,'uri':'ipfs://'+CID}}) == (MINT,CID)
     assert service.parse({'mint':MINT,'uri':'https://example.com/metadata'}) == (MINT,'')
@@ -19,24 +44,22 @@ def test_ingress():
     assert service.parse({'mint':{},'uri':None}) is None
 
 
-def test_only_verified_candidates(monkeypatch):
-    warmed=[]
+def test_only_verified_candidates(monkeypatch, tmp_path):
     monkeypatch.setenv('IPFS_API','unix:///run/acc/kubo.sock')
-    monkeypatch.setenv('ACCELERATOR_SOCKET','/run/acc/engine.sock')
-    monkeypatch.setattr(service.f,'direct_warm',lambda *a:warmed.append(a[2]))
     x = dict(kind='pb_token_ipfs',image=CID)
     monkeypatch.setattr(ads.probe,'test',lambda *a,**kw:x)
     mh = '1220'+service.f.decode_cid(CID)[2].hex()
-    ads.one(None,mh)
-    assert not warmed
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,mh,src)
+    assert not hints.calls
     x['verified'] = True
-    ads.one(None,mh)
-    assert len(warmed)==1 and service.f.same_cid(CID,warmed[0])
+    ads.one(None,mh,src)
+    assert hints.calls and hints.calls[0] == ('ipfs://'+CID,False)
 
 
-def test_verified_image_warm_overlaps_metadata(monkeypatch):
+def test_verified_image_warm_overlaps_metadata(monkeypatch,tmp_path):
     monkeypatch.setenv('IPFS_API','unix:///run/acc/kubo.sock')
-    monkeypatch.setenv('ACCELERATOR_SOCKET','/run/acc/engine.sock')
     image_started = threading.Event()
     release_image = threading.Event()
     calls = []
@@ -52,48 +75,48 @@ def test_verified_image_warm_overlaps_metadata(monkeypatch):
     monkeypatch.setattr(service.f,'direct_warm',send)
     monkeypatch.setattr(ads.probe,'test',lambda *a,**kw:dict(kind='pb_token_ipfs',image=IMAGE,verified=True))
     hints = service.f.EarlyRoots('engine','api',send=send,source='ipni')
+    src = make_intake(tmp_path,hints)
     mh = '1220'+service.f.decode_cid(CID)[2].hex()
     try:
-        ads.one(None,mh,image_tasks=hints)
+        ads.one(None,mh,src)
     finally:
         release_image.set()
+    deadline = time.monotonic() + 1
+    while len(calls) < 2 and time.monotonic() < deadline:
+        time.sleep(.005)
     assert any(service.f.same_cid(x, IMAGE) for x in calls)
     assert any(service.f.same_cid(x, CID) for x in calls)
 
 
-def test_verified_metadata_block_written_without_engine_meta(monkeypatch):
-    block = b'{"name":"fixture","symbol":"fix","image":"ipfs://'+IMAGE.encode()+b'"}'
-    mh = b'\x12\x20'+hashlib.sha256(block).digest()
-    meta = ads.probe.rawcid(mh.hex())
+def test_verified_metadata_block_written_without_engine_meta(monkeypatch,tmp_path):
+    block,mh,meta = metadata_fixture()
     posts = []
     def put(api, path, data, headers, timeout):
         posts.append((path, data, timeout))
         return json.dumps({'Key':meta}).encode()
     monkeypatch.setattr(service.f, 'ipfs_api', put)
-    warmed = []
-    monkeypatch.setattr(service.f, 'direct_warm', lambda *a:warmed.append(a))
     monkeypatch.setenv('IPFS_API','unix:///run/acc/kubo.sock')
     def check(*a, **kw):
         kw['metadata'].offer('raw_token_ipfs', mh, block)
         return dict(kind='raw_token_ipfs',image=IMAGE,verified=True)
     monkeypatch.setattr(ads.probe,'test',check)
-    ads.one(None,mh.hex())
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,mh.hex(),src)
     assert len(posts)==1 and 'cid-codec=raw' in posts[0][0] and 'pin=false' in posts[0][0]
     assert block in posts[0][1]
-    assert not warmed
+    assert hints.calls == [('ipfs://'+IMAGE,False)]
 
 
-def test_image_offer_precedes_metadata_write(monkeypatch):
-    block = b'{"name":"fixture","symbol":"fix","image":"ipfs://'+IMAGE.encode()+b'"}'
-    mh = b'\x12\x20'+hashlib.sha256(block).digest()
-    meta = ads.probe.rawcid(mh.hex())
+def test_image_offer_precedes_metadata_write(monkeypatch,tmp_path):
+    block,mh,meta = metadata_fixture()
     order = []
     def put(api, path, data, headers, timeout):
         order.append('write')
         return json.dumps({'Key':meta}).encode()
-    class Hints:
-        def offer(self, ref, meta=False):
-            order.append('image')
+    class OrderedHints:
+        def offer(self, ref, meta=False, source=None):
+            order.append('image' if not meta else 'metadata')
             return True
     monkeypatch.setattr(service.f, 'ipfs_api', put)
     monkeypatch.setenv('IPFS_API','unix:///run/acc/kubo.sock')
@@ -101,8 +124,57 @@ def test_image_offer_precedes_metadata_write(monkeypatch):
         kw['metadata'].offer('raw_token_ipfs', mh, block)
         return dict(kind='raw_token_ipfs',image=IMAGE,verified=True)
     monkeypatch.setattr(ads.probe,'test',check)
-    ads.one(None,mh.hex(),image_tasks=Hints())
+    src = make_intake(tmp_path,OrderedHints())
+    ads.one(None,mh.hex(),src)
     assert order == ['image','write']
+
+
+def test_ipni_metadata_write_miss_uses_unified_admission(monkeypatch,tmp_path):
+    ads.stats.clear()
+    block,mh,meta = metadata_fixture()
+    monkeypatch.setattr(service.f, 'ipfs_api', lambda *a, **kw: json.dumps({'Key': CID}).encode())
+    monkeypatch.setenv('IPFS_API', 'unix:///run/acc/kubo.sock')
+    def check(*a, **kw):
+        kw['metadata'].offer('raw_token_ipfs', mh, block)
+        return dict(kind='raw_token_ipfs', image=IMAGE, verified=True)
+    monkeypatch.setattr(ads.probe, 'test', check)
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,mh.hex(),src)
+    assert hints.calls == [('ipfs://'+IMAGE,False),('ipfs://'+meta,True)]
+    assert ads.stats['intake_unbound_speculative'] == 2
+    assert ads.stats['meta_task_offered'] == 1
+
+
+def test_ipni_verified_image_root_enters_unified_admission(monkeypatch,tmp_path):
+    ads.stats.clear()
+    key = '1220' + hashlib.sha256(b'image fixture').hexdigest()
+    cid = ads.probe.rawcid(key)
+    monkeypatch.setenv('IPFS_API', 'unix:///run/acc/kubo.sock')
+    monkeypatch.setattr(ads.probe, 'test', lambda *a, **kw: dict(kind='raw_image', verified=True))
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,key,src)
+    assert hints.calls == [('ipfs://'+cid,False)]
+    assert ads.stats['intake_unbound_speculative'] == 1
+
+
+def test_ipni_source_spec_is_registered_shape():
+    src = ads.Source(None, None)
+    assert src.name == 'ipni-ads'
+    assert src.source_spec.transport == 'da'
+    assert src.signal_sources == ('ipni',)
+    assert not src.source_spec.binds_tokens
+    assert (service.f.KIND_IMAGE, service.f.TRUST_SPECULATIVE) in src.source_spec.signals
+    assert (service.f.KIND_METADATA, service.f.TRUST_SPECULATIVE) in src.source_spec.signals
+
+
+def test_ipni_source_factory_follows_enable_ads(monkeypatch):
+    monkeypatch.setenv('ENABLE_ADS', '0')
+    assert service.ipni_sources(None, None, None) == []
+    monkeypatch.setenv('ENABLE_ADS', '1')
+    rows = service.ipni_sources(None, None, None)
+    assert len(rows) == 1 and rows[0].name == 'ipni-ads'
 
 
 def test_ad_receipt_uses_speculative_task(monkeypatch):
@@ -113,6 +185,8 @@ def test_ad_receipt_uses_speculative_task(monkeypatch):
         return json.dumps(dict(cid=CID, blocks=1, root_peer='peer')).encode()
     monkeypatch.setattr(fetchd_transport, 'unix_post', capture)
     assert service.f.direct_warm('socket','api', CID, service.f.MAX_META_BYTES, 6,'ipni').via == 'direct'
+
+
 
 def test_chain_and_retry_tasks(monkeypatch):
     import json
