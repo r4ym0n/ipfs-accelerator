@@ -795,3 +795,9 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 2026-12-23 UTC。VM 用无监听地址的隔离 Bitswap observer 验证入站 wantlist 是否能识别 memecoin 热点 peer。排除自身 fetch 混杂的控制窗内，347 个唯一 metadata 中 269 个（77.52%）被候选 peer 主动 want，任一 peer 最早 want 相对链上事件 P50 仅 +13 ms；322 个唯一 image 中 240 个（74.53%）被 want，最早 P50 +224 ms。WAA 与 WN6 的唯一 want CID 中约 80% 可精确归入当窗 metadata/image/DAG，适合作为高精度需求过滤器；WPt metadata 覆盖 70.9%，与 WN6 union 达 264/347。
 
 反向 probe 结果要求分开评分：WN6 block 成功率 72.2%、P50 27 ms；WPt 86.4%、P50 170 ms 且 cancel 后 322/322 有块；WMW/WPW 有块率高但 inbound 覆盖窄；WAA 虽是高精度需求信号，reverse block 只有 35.2%，不能当主要 source。结论是 inbound want 可用于 peer scoring 与下一 outbound race 候选选择，暂不支持 unsolicited push。`want-have` 不代表缺块或持有，持有能力必须单独 probe。
+
+## [R253 · 热点 peer outbound race 与 exact-want 动态激活 oracle](rounds/R253.md)
+
+2026-12-24 UTC。VM 600 秒处理 394 个唯一 fresh metadata CID，两个生产形 accelerator 配对竞速：baseline 为 Pinata+WN6，hot 增加 WPt/WAA/WMW/WPW；两臂只写内存 fake Kubo，不用公共 gateway 预取。静态 hot 完整图片 ready 373/394，高于 baseline 368/394，但双方成功样本的配对 ready delta P50 为 hot 慢 11.66 ms；5 个 hot 独赢中只有 3 个明确由 WPt metadata root 促成。新增 peer metadata root winner 占 71/374，但 4 个新增 peer 同时产生 1,749 个 explicit dont-have，说明无差别静态扩容噪声高、不能作为默认策略。
+
+只读 inbound watcher 对齐后，metadata exact want 覆盖 197/238（82.77%）、image 覆盖 173/238（72.69%）；metadata 最早 want 相对链上事件 P50 +10.87 ms，image P50 +142.05 ms。WPt 在 race 前 want 过 exact CID 时成为 winner 为 19/72（26.4%），无该信号时 27/376（7.2%）；WAA 为 0/136，仍只是高精度需求信号不是 source。保守 oracle 显示，只按 exact want 动态激活 WPt/WMW/WPW，可捕获 30/45（66.7%）的 metadata 额外 winner，平均每个 metadata 只激活 0.676 个新增 peer，而静态为 3 个；image winner 捕获仅 4/20。结论是优势在 per-CID 动态激活，下一步应做 watcher hint 接入 metadata race 的实时原型，仍不支持 unsolicited push。
