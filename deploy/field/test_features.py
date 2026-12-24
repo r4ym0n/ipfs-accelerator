@@ -59,6 +59,15 @@ def test_invalid_engine_config(configured, name, value):
         configured(**{name: value})
     assert [i['field'] for i in err.value.issues] == [name]
 
+
+def test_multiple_solana_websockets(configured):
+    x = configured(PUMPPORTAL_WS='wss://one.example,wss://two.example')
+    assert x['preheat']['sources'] == ['pumpdev', 'pumpdev_2']
+    with pytest.raises(settings.ConfigError) as err:
+        configured(PUMPPORTAL_WS='wss://one.example,,wss://two.example')
+    assert err.value.issues[0]['field'] == 'PUMPPORTAL_WS'
+
+
 @pytest.mark.parametrize('mode,gw,sources,ads', [
     ('gateway', True, [], False),
     ('preheat', False, ['pumpdev'], True),

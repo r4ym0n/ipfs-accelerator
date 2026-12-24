@@ -5,11 +5,11 @@ if [ -x .tools/go/bin/go ]; then
   export PATH="$PWD/.tools/go/bin:$PATH" GOPATH="$PWD/.tools/gopath" GOCACHE="$PWD/.tools/cache"
 fi
 export GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOARCH=amd64
-stage=dist/ipfs-accelerator-0.4.0-rc.2-linux-amd64
+stage=dist/ipfs-accelerator-0.4.0-rc.3-linux-amd64
 mkdir -p "$stage"
 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$stage/acceleratord" ./cmd/accelerator
 py=${PYTHON:-python3}
-if [ -x .venv/bin/python ]; then py=.venv/bin/python; fi
+if [ -x .venv/bin/python ] && .venv/bin/python -m pip --version >/dev/null 2>&1; then py=.venv/bin/python; fi
 "$py" -m pip download --only-binary=:all: --no-deps --platform manylinux2014_x86_64 --python-version 3.12 --implementation cp --abi cp312 --require-hashes -r deploy/field/requirements.lock -d "$stage"
 mkdir -p "$stage/logo-wheels"
 "$py" -m pip download --only-binary=:all: --no-deps --platform manylinux2014_x86_64 --platform manylinux_2_27_x86_64 --platform manylinux_2_28_x86_64 --python-version 3.12 --implementation cp --abi cp312 --require-hashes -r deploy/field/logo.lock -d "$stage/logo-wheels"

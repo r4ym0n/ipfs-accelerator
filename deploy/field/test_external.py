@@ -5,6 +5,12 @@ import pytest
 import service
 import settings
 
+def test_solana_source_names():
+    assert service.Source.default_source_name == 'pumpdev'
+    source = service.Source(None, None, 'wss://example.org', name='pumpdev-2')
+    assert source.name == 'pumpdev-2' and source.source_name == 'pumpdev-2'
+
+
 def test_local_config(monkeypatch):
     monkeypatch.setenv('IPFS_API','http://localhost:9951/')
     monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:9980')

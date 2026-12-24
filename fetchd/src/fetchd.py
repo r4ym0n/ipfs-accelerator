@@ -1690,9 +1690,12 @@ class EarlyRoots:
 class PumpPortalWSSource(threading.Thread):
     """PumpPortal/PumpDev 风格 new-token websocket。事件里通常有 mint/name/symbol/uri。"""
 
-    def __init__(self, q, store, wss_url, early=None):
+    default_source_name = "pumpportal-ws"
+
+    def __init__(self, q, store, wss_url, early=None, name=None):
         self.early = early
-        super().__init__(daemon=True, name="pumpportal-ws")
+        self.source_name = name or self.default_source_name
+        super().__init__(daemon=True, name=self.source_name)
         self.q = q
         self.store = store
         self.wss_url = wss_url
@@ -1736,12 +1739,12 @@ class PumpPortalWSSource(threading.Thread):
                         (getattr(self.store, "image_hints", None) or self.early).offer(image, meta=False)
                     if uri:
                         self.early.offer(uri)
-                cand = Candidate("pumpportal-ws", "solana", mint, mint,
+                cand = Candidate(self.source_name, "solana", mint, mint,
                                  event.get("symbol") or "", image_ref=image,
                                  metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
                                  event_ts=int(time.time()),
                                  event_key=str(event.get("signature") or mint))
-                emit_candidate(self.q, self.store, "pumpportal-ws", cand)
+                emit_candidate(self.q, self.store, self.source_name, cand)
 
 
 def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
@@ -2072,6 +2075,21 @@ def parse_args():
     return ap.parse_args()
 
 
+def solana_ws_sources(args, q, store):
+    """Build one source per comma-separated compatible Solana websocket endpoint."""
+    urls = [x.strip() for x in args.pumpportal_ws.split(",") if x.strip()]
+    if not urls:
+        return []
+    early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
+    source_cls = PumpPortalWSSource
+    base_name = getattr(source_cls, "default_source_name", "pumpportal-ws")
+    out = []
+    for i, url in enumerate(urls):
+        name = base_name if i == 0 else f"{base_name}-{i + 1}"
+        out.append(source_cls(q, store, url, early, name=name))
+    return out
+
+
 def main(bsc_factory=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -2102,10 +2120,9 @@ def main(bsc_factory=None):
             sources.append(FourMemeSource(q, store, interval=args.fourmeme_interval,
                                           base_url=args.fourmeme_base))
     if args.enable_solana:
-        if args.pumpportal_ws:
-            early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
-            sources.append(PumpPortalWSSource(q, store, args.pumpportal_ws, early))
-        if args.solana_chord_poll or not args.pumpportal_ws:
+        solana_sources = solana_ws_sources(args, q, store)
+        sources.extend(solana_sources)
+        if args.solana_chord_poll or not solana_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,
                                              base_url=args.chord_base, delta=args.chord_delta))
     if args.enable_robinhood:

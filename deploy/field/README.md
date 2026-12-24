@@ -1,4 +1,4 @@
-# ipfs-accelerator v0.4.0-rc.2 外接 IPFS 试点
+# ipfs-accelerator v0.4.0-rc.3 外接 IPFS 试点
 
 运行环境为 Linux x86_64 与 Docker Compose v2。默认只启动 accelerator，一个容器内运行 Go 定向下载和 Python fetchd，默认开启实验广告采样及 Filebase 兜底，只用于公开内容。使用 host 网络，宿主机 127.0.0.1 对容器可达。仅在可信宿主机使用，禁止把 RPC 开到公网。不创建、重启或调整已有节点，不挂载其仓库。启动后会写入块、导入 CAR、执行 pin/add 并消耗带宽和磁盘。首次请指向可写的独立测试 Kubo，勿直接指向生产。
 
@@ -113,12 +113,15 @@ PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且�
     PREHEAT_BSC=1
     PREHEAT_FLAP=1
     PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
+    PREHEAT_SOLANA_WSS=wss://pumpdev.io/ws
     BSC_FLAP_STALL_SECONDS=120
     PREHEAT_BSC_RPC=https://bsc-rpc.publicnode.com
     PREHEAT_SHRINE=0
     PREHEAT_FOURMEME=0
 
-Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。
+Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。BSC 的合约地址和事件主题目前固定为 Flap TokenCreated；没有通用 EVM filter 或 pending 交易订阅配置。
+
+Solana 使用 PumpPortal/PumpDev 风格 subscribeNewToken。PREHEAT_SOLANA_WSS 可用英文逗号配置多个兼容端点并行订阅，按 mint 跨源去重，source 指标依次为 pumpdev、pumpdev-2。非兼容消息格式、Solana 链上 logsSubscribe 和任意程序/账户过滤尚不是生产配置项。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -188,7 +191,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。PREHEAT_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
-停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.4.0-rc.2 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
+停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.4.0-rc.3 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
 ## 已有旁路升级
 
