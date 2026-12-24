@@ -36,6 +36,18 @@ func TestGatewayThreshold(t *testing.T) {
 		t.Fatal(g.limit, cap(g.slots))
 	}
 }
+
+func TestImagePrefetchLimit(t *testing.T) {
+	t.Setenv("IMAGE_PREFETCH_MB", "8")
+	if limit, err := fileLimit("IMAGE_PREFETCH_MB", 0); err != nil || limit != 8<<20 {
+		t.Fatal(limit, err)
+	}
+	t.Setenv("IMAGE_PREFETCH_MB", "17")
+	if _, err := fileLimit("IMAGE_PREFETCH_MB", 0); err == nil {
+		t.Fatal("bad limit")
+	}
+}
+
 func TestStreamBoundary(t *testing.T) {
 	t.Setenv("GATEWAY_MAX_FILE_MB", "1")
 	for _, chunked := range []bool{false, true} {

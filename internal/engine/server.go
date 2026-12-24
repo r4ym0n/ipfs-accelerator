@@ -18,6 +18,7 @@ import (
 	"github.com/ipfs/go-cid"
 
 	"ipfs-accelerator/internal/pinning"
+	"ipfs-accelerator/internal/retrieval"
 )
 
 func localKuboHost(host string) bool {
@@ -44,13 +45,13 @@ func localKuboHost(host string) bool {
 	return false
 }
 
-func Handler(n *Network, api string) (http.Handler, error) {
+func Handler(n *retrieval.Network, api string) (http.Handler, error) {
 	private, _, err := Handlers(n, api, "")
 	return private, err
 }
 
 // Handlers keeps the control socket and the read-only listener separate.
-func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, error) {
+func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Handler, error) {
 	newTransport := func() *http.Transport {
 		return &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
 	}
@@ -148,7 +149,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 				}
 				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
-						return n.fetch(raceCtx, c, limit, readGateway, racePublish)
+						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
 					}, observe)
 				if fetchErr != nil && warmDAGHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
 					if restored, e := f.recoverFlat(ctx, fallback, c, limit, publish); e == nil {
@@ -176,7 +177,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	}
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(n.peerStats())
+		json.NewEncoder(w).Encode(n.PeerStats())
 	})
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
@@ -262,9 +263,15 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	return mux, pool.obs.observe(public), nil
 }
 
+func fetchVerified(n *retrieval.Network, ctx context.Context, c cid.Cid, limit int, gateway bool, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	if gateway {
+		return n.FetchGateway(ctx, c, limit, publish)
+	}
+	return n.Fetch(ctx, c, limit, publish)
+}
+
 func supported(c cid.Cid) bool {
-	p := c.Prefix()
-	return p.MhType == 0x12 && p.MhLength == 32 && (c.Type() == cid.Raw || c.Type() == cid.DagProtobuf)
+	return retrieval.Supported(c)
 }
 
 type flights struct {

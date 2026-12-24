@@ -10,7 +10,7 @@ import (
 	"github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
-	"ipfs-accelerator/internal/engine"
+	"ipfs-accelerator/internal/retrieval"
 	"os"
 	"strings"
 	"time"
@@ -54,7 +54,7 @@ func main() {
 	if e != nil {
 		panic(e)
 	}
-	n, e := engine.Open(strings.Fields(string(peers))[:2])
+	n, e := retrieval.Open(strings.Fields(string(peers))[:2])
 	if e != nil {
 		panic(e)
 	}

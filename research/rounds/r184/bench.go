@@ -8,7 +8,7 @@ import (
 	"fmt"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
-	"ipfs-accelerator/internal/engine"
+	"ipfs-accelerator/internal/retrieval"
 	"os"
 	"strings"
 	"time"
@@ -20,7 +20,7 @@ func main() {
 		panic(err)
 	}
 	list := strings.Fields(string(ids))
-	n, err := engine.Open([]string{os.Args[2]})
+	n, err := retrieval.Open([]string{os.Args[2]})
 	if err != nil {
 		panic(err)
 	}

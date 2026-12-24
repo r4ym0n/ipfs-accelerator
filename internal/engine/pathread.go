@@ -14,6 +14,8 @@ import (
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	"github.com/ipfs/boxo/ipld/unixfs"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 type dirCall struct {
@@ -29,7 +31,7 @@ type pathReader struct {
 	load  func(context.Context, cid.Cid) ([]byte, error)
 }
 
-func newPaths(n *Network, g *gatewayReader) *pathReader {
+func newPaths(n *retrieval.Network, g *gatewayReader) *pathReader {
 	p := &pathReader{cache: make(map[cid.Cid]*dirCall), slots: make(chan struct{}, 8)}
 	p.load = func(ctx context.Context, c cid.Cid) ([]byte, error) {
 		// A local gateway can resolve directories outside the direct peer set.
@@ -37,12 +39,12 @@ func newPaths(n *Network, g *gatewayReader) *pathReader {
 		defer cancel()
 		ch := make(chan []byte, 2)
 		go func() {
-			r, err := n.block(ctx, c)
+			r, err := n.Block(ctx, c)
 			if err != nil {
 				ch <- nil
 				return
 			}
-			ch <- r.block.RawData()
+			ch <- r.Block.RawData()
 		}()
 		go func() {
 			if g == nil {
