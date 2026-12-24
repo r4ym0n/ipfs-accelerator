@@ -471,6 +471,28 @@ def test_newblock_stream_signal_matches_unified_contract(tmp_path):
     assert store.speculative_hints.calls == [(CID, True)]
 
 
+def test_unbound_upstream_hint_reaches_speculative_sink(tmp_path):
+    import queue
+
+    class UpstreamSink:
+        def __init__(self):
+            self.calls = []
+
+        def offer_with_upstream(self, ref, upstream="", meta=True):
+            self.calls.append((ref, upstream, meta))
+            return True
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    sink = UpstreamSink()
+    store.speculative_hints = sink
+    sig = fetchd.Signal("newblock", "bsc", "0xabc", "0xabc", kind=fetchd.KIND_METADATA,
+                        trust=fetchd.TRUST_SPECULATIVE, cid=CID,
+                        upstream_gateway=fetchd.FLAP_GATEWAY)
+    result = store.admission(queue.Queue(), sig)
+    assert result.metadata_hint_offered
+    assert sink.calls == [(CID, fetchd.FLAP_GATEWAY, True)]
+
+
 def test_newblock_stream_input_validation():
     row = {"type": "signal", "chain": "bsc", "kind": fetchd.KIND_METADATA,
            "trust": fetchd.TRUST_SPECULATIVE, "cid": CID, "key": "0xabc"}
