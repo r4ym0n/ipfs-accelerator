@@ -3,6 +3,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/accelerator ./cmd/accelerator
 COPY internal/engine ./internal/engine
+COPY internal/pinning ./internal/pinning
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/acceleratord ./cmd/accelerator
 
 FROM builder AS kubo-builder
