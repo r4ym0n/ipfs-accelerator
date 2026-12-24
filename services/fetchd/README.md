@@ -23,7 +23,7 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 核心链路：
 
 1. BSC / Solana / Robinhood 信号进入各自的 source adapter，统一转成 Signal。发射台原生 WS 优先，链上事件和榜单轮询互补；同一 token 多路到达时只处理先到的那一路，后到的记录落后毫秒数（`/health` 的 `source_race`）。
-2. Signal 进入统一 admission；admission 统一路由 image/metadata/CID 提前预热。CID prewarm 不等待 token 绑定；`confirmed` token 事件转成 Candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试；非 confirmed hint 不入队、不占 token binding。
+2. Signal 进入统一 admission；admission 统一路由 image/metadata/CID 提前预热。CID prewarm 不等待 token 绑定；`confirmed` token 事件转成 Candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试；非 confirmed hint 先入 source+trust 令牌桶和短 TTL 内容去重，再 speculative prewarm，不入队、不占 token binding。
 3. IPFS 两跳都预热：metadata CID → JSON 里的 `image` → 图片 CID。每一跳先发起本地 pin 意图，再把 CID/kind/source/priority 提交给 Go engine；engine 统一执行 Bitswap 与可校验 HTTP 竞速并写回 Kubo，见下方「IPFS 预热流程」。
 4. 普通 HTTPS 图片下载校验后 `ipfs add --pin`，生成本地 CID。
 5. SQLite 记录 dedupe、token→CID、counters 和处理结果。
@@ -33,10 +33,10 @@ Python 控制面按职责拆分，`fetchd.py` 只保留兼容入口和导出：
 
 | 模块 | 职责 |
 |---|---|
-| `fetchd_core.py` | Signal/Candidate 类型、CID/multihash/CAR 校验、链上事件编码 |
+| `fetchd_core.py` | SourceSpec/Signal/Candidate 类型、CID/multihash/CAR 校验、链上事件编码 |
 | `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、legacy pin 原语 |
-| `fetchd_store.py` | SQLite 状态、跨源去重、唯一 admission 入队边界 |
-| `fetchd_ingest.py` | launchpad/链上/polling source adapters 和 source race 描述 |
+| `fetchd_store.py` | SQLite 状态、跨源去重、unbound 限速/短期去重、唯一 admission 入队边界 |
+| `fetchd_ingest.py` | launchpad/链上/polling source adapters、SourceSpec 声明和 source race 描述 |
 | `fetchd_processor.py` | token 绑定、metadata→image 编排、重试、预热 worker |
 | `fetchd_control.py` | CLI、运行 wiring、health/metrics、进程入口 |
 
@@ -192,6 +192,8 @@ Kubo 不在加速器 Compose 里。加速器容器需要能访问 Kubo 的 RPC�
 | `SOLANA_CHORD_POLL` | `1` | 即使配置了 Solana WS，也保留 Chord 补偿轮询 |
 | `WORKERS` | `4` | 并发取图 worker 数 |
 | `QUEUE_SIZE` | `500` | 内存队列长度，满了丢弃并计数 |
+| `INTAKE_UNBOUND_DEDUPE_SECONDS` / `INTAKE_UNBOUND_DEDUPE_ENTRIES` | `60` / `10000` | 非 confirmed CID/image/metadata 提示的短期内容去重窗口和容量；秒数 0 关闭 |
+| `INTAKE_UNBOUND_RATE_PER_SEC` / `INTAKE_UNBOUND_BURST` | `8` / `16` | 每个 source+trust 的未绑定预热令牌桶速率与突发；速率 0 关闭限速 |
 | `SHRINE_BNB_WS` | Shrine BNB launch WS（`protocols=FLAP`） | 发射台原生流，设空关闭 |
 | `RETRY_FAST` | `0.5,1,2,4,8` | IPFS 内容未就绪时的短重试间隔秒数 |
 | `RETRY_MAX` / `RETRY_DELAY` | `2` / `15` | 短重试用完后的重试次数与基础秒数 |

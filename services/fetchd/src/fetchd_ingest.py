@@ -71,12 +71,27 @@ def source_kind(src):
     return "unknown"
 
 def describe_source(src):
-    row = dict(source=getattr(src, "name", type(src).__name__), chain=source_chain(getattr(src, "name", "")),
-               kind=source_kind(src), status="starting")
+    name = getattr(src, "name", type(src).__name__)
+    spec = getattr(src, "source_spec", None)
+    chain = spec.chain if spec else source_chain(name)
+    transport = spec.transport if spec else source_kind(src)
+    row = dict(source=name, chain=chain, kind=transport, status="starting")
+    if spec:
+        row["signals"] = [kind + "/" + trust for kind, trust in spec.signals]
+        row["binds_tokens"] = spec.binds_tokens
     endpoint = endpoint_authority(source_endpoint(src))
     if endpoint:
         row["endpoint"] = endpoint
     return row
+
+def register_sources(sources):
+    for src in sources:
+        spec = getattr(src, "source_spec", None)
+        store = getattr(src, "store", None)
+        if spec and store is not None:
+            names = {getattr(src, "name", type(src).__name__), *getattr(src, "signal_sources", ())}
+            for name in names:
+                store.register_source(name, spec)
 
 def source_startup(sources):
     log.info("feed sources=%s", json.dumps([describe_source(src) for src in sources], separators=(",", ":")))
@@ -111,6 +126,9 @@ class PollingSource(threading.Thread):
         raise NotImplementedError
 
 class SolanaChordSource(PollingSource):
+    signal_sources = ("chord-new",)
+    source_spec = SourceSpec("solana", "poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
+
     def tick(self):
         url = self.base_url + "/v1/chains/solana/tokens?" + urllib.parse.urlencode(
             {"sort": "new", "limit": self.limit})
@@ -137,6 +155,9 @@ class SolanaChordSource(PollingSource):
         super().__init__("solana", interval, q, store)
 
 class RobinhoodChordSource(PollingSource):
+    signal_sources = ("chord-rh",)
+    source_spec = SourceSpec("robinhood", "poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
+
     def tick(self):
         url = self.base_url + "/v1/rh/tokens?" + urllib.parse.urlencode({"limit": self.limit})
         data = json_get(url)
@@ -173,6 +194,8 @@ def flap_candidate_from_log(ev):
                      event_ts=block_ts, event_key=key)
 
 class BscFlapSource(PollingSource):
+    source_spec = SourceSpec("bsc", "rpc_poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
+
     def __init__(self, q, store, rpc_url=BSC_RPC, interval=0.35, lookback=1200):
         self.rpc_url = rpc_url
         self.lookback = lookback
@@ -213,6 +236,8 @@ class BscFlapSource(PollingSource):
 
 class BscFlapWSSource(threading.Thread):
     """BSC websocket 订阅；失败会退避重连。比 HTTP polling 少一跳。"""
+    signal_sources = ("bsc-flap",)
+    source_spec = SourceSpec("bsc", "websocket", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
     def __init__(self, q, store, wss_url):
         super().__init__(daemon=True, name="bsc-flap-ws")
@@ -251,6 +276,7 @@ class BscFlapWSSource(threading.Thread):
 
 class PumpPortalWSSource(threading.Thread):
     """PumpPortal/PumpDev 风格 new-token websocket。事件里通常有 mint/name/symbol/uri。"""
+    source_spec = SourceSpec("solana", "websocket", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
     default_source_name = "pumpportal-ws"
 
@@ -326,6 +352,7 @@ class SolanaLogsWSSource(threading.Thread):
 
     这是 confirmed/processed 日志过滤，不是未确认 mempool/pending 流。
     """
+    source_spec = SourceSpec("solana", "websocket", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
     def __init__(self, q, store, wss_url, name="solana-logs-ws"):
         super().__init__(daemon=True, name=name)
@@ -392,6 +419,7 @@ class SolanaLogsWSSource(threading.Thread):
 class ShrineLaunchWSSource(threading.Thread):
     """发射台 launch 流（Shrine，免 key）。连上后会先补发最近一条事件，靠去重吸收。
     与 BSC 链上 TokenCreated 订阅并存：两路按 token 去重，谁先到用谁。"""
+    source_spec = SourceSpec("bsc", "websocket", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
     def __init__(self, q, store, wss_url, chain="bsc", name="shrine-bnb"):
         super().__init__(daemon=True, name=name)
@@ -399,6 +427,7 @@ class ShrineLaunchWSSource(threading.Thread):
         self.store = store
         self.wss_url = wss_url
         self.chain = chain
+        self.source_spec = SourceSpec(chain, "websocket", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
         self.last_error = ""
 
     def run(self):
@@ -431,6 +460,7 @@ class ShrineLaunchWSSource(threading.Thread):
 
 class FourMemeSource(PollingSource):
     """Four.meme 新币轮询。注意：平台可能有 Cloudflare/地域 403，默认可关。"""
+    source_spec = SourceSpec("bsc", "poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
     def tick(self):
         payload = {"type": "NEW", "listType": "NOR", "pageIndex": 1,

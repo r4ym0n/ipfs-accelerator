@@ -87,6 +87,13 @@ class Feed(threading.Thread):
         self.args, self.q, self.store = args, q, store
         self.root = root
         self.endpoint = endpoint
+        transport = 'rpc_poll' if name == 'bsc-flap-rpc' else 'poll' if name == 'fourmeme' else 'websocket'
+        shapes = [(f.KIND_TOKEN_EVENT, f.TRUST_CONFIRMED)]
+        if name == 'shrine-bnb':
+            shapes.append((f.KIND_IMAGE, f.TRUST_HINT))
+        self.source_spec = f.SourceSpec('bsc', transport, tuple(shapes))
+        if name.startswith(('bsc-flap', 'ab-flap')):
+            self.signal_sources = ('bsc-flap',)
         self.last_error = ''
         self.cursor = None
         self.backoff = 2
