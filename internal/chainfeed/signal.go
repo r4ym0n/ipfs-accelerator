@@ -18,23 +18,23 @@ const (
 // Signal is the normalized Intake output consumed by the rest of the accelerator.
 // It is always speculative until a confirmed chain event binds it to a token.
 type Signal struct {
-	Chain        string  `json:"chain"`
-	Platform     string  `json:"platform"`
-	Kind         string  `json:"kind"`
-	MetadataCID  string  `json:"metadata_cid,omitempty"`
-	RequestID    string  `json:"request_id,omitempty"`
-	Source       string  `json:"source"`
-	Trust        string  `json:"trust"`
-	TxHash       string  `json:"tx_hash"`
-	To           string  `json:"to,omitempty"`
-	BlockNumber  uint64  `json:"block_number"`
-	BlockHash    string  `json:"block_hash"`
-	Extractor    string  `json:"extractor"`
-	Selector     string  `json:"selector"`
-	Peer         string  `json:"peer"`
-	ObservedMS   int64   `json:"observed_ms"`
-	BlockTimeMS  int64   `json:"block_time_ms"`
-	BlockDelayMS float64 `json:"block_delay_ms"`
+	Chain        string    `json:"chain"`
+	Platform     string    `json:"platform"`
+	Kind         string    `json:"kind"`
+	MetadataCID  string    `json:"metadata_cid,omitempty"`
+	RequestID    string    `json:"request_id,omitempty"`
+	Source       string    `json:"source"`
+	Trust        string    `json:"trust"`
+	TxHash       string    `json:"tx_hash"`
+	To           string    `json:"to,omitempty"`
+	BlockNumber  uint64    `json:"block_number"`
+	BlockHash    string    `json:"block_hash"`
+	Extractor    string    `json:"extractor"`
+	Selector     string    `json:"selector"`
+	Peer         string    `json:"peer"`
+	ObservedAt   time.Time `json:"observed_at"`
+	BlockTimeMS  int64     `json:"block_time_ms"`
+	BlockDelayMS float64   `json:"block_delay_ms"`
 }
 
 // BlockInput is the normalized block view consumed by the scanner. The BSC
@@ -134,7 +134,7 @@ func (s *Scanner) ScanBlock(ev BlockInput) []Signal {
 			TxHash: tx.Hash().Hex(), To: to,
 			BlockNumber: ev.Number, BlockHash: ev.Hash.Hex(),
 			Extractor: hit.Extractor, Selector: hit.Selector, Peer: ev.Peer,
-			ObservedMS: ev.ReceivedAt.UnixMilli(), BlockTimeMS: ev.BlockTime.UnixMilli(),
+			ObservedAt: ev.ReceivedAt.UTC(), BlockTimeMS: ev.BlockTime.UnixMilli(),
 			BlockDelayMS: delayMS,
 		})
 	}
