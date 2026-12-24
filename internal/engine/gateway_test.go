@@ -14,6 +14,8 @@ import (
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 func TestGatewayFile(t *testing.T) {
@@ -359,10 +361,10 @@ func TestGatewayLargeDAG(t *testing.T) {
 		found[l.Cid()] = l
 	}
 	found[root.Cid()] = root
-	if _, e := validate(root.Cid(), found); e == nil {
+	if _, e := retrieval.Validate(root.Cid(), found); e == nil {
 		t.Fatal("warm limit lost")
 	}
-	bs, e := validateLimit(root.Cid(), found, 16<<20)
+	bs, e := retrieval.ValidateLimit(root.Cid(), found, 16<<20)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -1,4 +1,4 @@
-package engine
+package retrieval
 
 import (
 	"bytes"
@@ -14,7 +14,7 @@ import (
 )
 
 // Fixtures exercise validation only. They are never included in benchmark data.
-func frame(t *testing.T, root cid.Cid, set ...blocks.Block) job {
+func frame(t *testing.T, root cid.Cid, set ...blocks.Block) CARJob {
 	t.Helper()
 	var buf bytes.Buffer
 	w, err := storage.NewWritable(&buf, []cid.Cid{root}, car.WriteAsCarV1(true))
@@ -29,7 +29,7 @@ func frame(t *testing.T, root cid.Cid, set ...blocks.Block) job {
 	if err = w.Finalize(); err != nil {
 		t.Fatal(err)
 	}
-	return job{CID: root.String(), Car: buf.Bytes()}
+	return CARJob{CID: root.String(), Car: buf.Bytes()}
 }
 
 func TestValidateBeforeWrite(t *testing.T) {
@@ -46,7 +46,7 @@ func TestValidateBeforeWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	good := frame(t, root.Cid(), root, leaf)
-	bs, e := ordered(good)
+	bs, e := ValidateCAR(good)
 	if e != nil || len(bs) != 2 || !bs[0].Cid().Equals(leaf.Cid()) || !bs[1].Cid().Equals(root.Cid()) {
 		t.Fatalf("order %v", e)
 	}
@@ -55,13 +55,13 @@ func TestValidateBeforeWrite(t *testing.T) {
 	bad := good
 	bad.Car = bytes.Clone(good.Car)
 	bad.Car[len(bad.Car)-1] ^= 1
-	for name, j := range map[string]job{
+	for name, j := range map[string]CARJob{
 		"wrong root": wrong, "damaged": bad, "missing": frame(t, root.Cid(), root),
 		"extra": frame(t, root.Cid(), root, leaf, extra), "absent root": frame(t, root.Cid(), leaf),
-		"too large": {CID: root.Cid().String(), Car: make([]byte, maxBytes+65537)},
+		"too large": {CID: root.Cid().String(), Car: make([]byte, MaxBytes+65537)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if b, e := ordered(j); e == nil || len(b) > 0 {
+			if b, e := ValidateCAR(j); e == nil || len(b) > 0 {
 				t.Fatal("accepted bad input")
 			}
 		})

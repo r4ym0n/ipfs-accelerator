@@ -4,6 +4,8 @@ import (
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 // Called by Fetch only after the individual hash and node checks succeed.
@@ -68,7 +70,7 @@ func assembleLeafLimit(root, target cid.Cid, bs []blocks.Block, data []byte, lim
 		}
 		found[x.Cid()] = x
 	}
-	ordered, e := validateLimit(root, found, limit)
+	ordered, e := retrieval.ValidateLimit(root, found, limit)
 	if e != nil {
 		return nil
 	}

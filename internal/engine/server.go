@@ -157,7 +157,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					}
 				}
 				return bs, who, fetchErr
-			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
+			}, func(ctx context.Context, b blocks.Block) error { return retrieval.PutBlock(ctx, cl, base, b) })
 			if spec.Pin && f.err == nil && f.writeErr == nil {
 				pins.Supervise(c, pin)
 			}
@@ -169,7 +169,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 	mux.Handle("GET /v1/metrics", pool.obs.handler)
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
-			store: func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
+			store: func(ctx context.Context, b blocks.Block) error { return retrieval.PutBlock(ctx, cl, base, b) },
 			launch: func(child cid.Cid) {
 				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true}))
 			}}
@@ -245,7 +245,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		public.fallback.wholeLimit = public.limit
 		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
 		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
-		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
+		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return retrieval.PutBlock(ctx, cl, base, b) }
 	}
 	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
 		public.pinata = pinataFallback(path)
@@ -253,7 +253,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 			public.pinata.log = public.log
 			public.pinata.whole = public.fallback != nil && public.fallback.whole
 			public.pinata.wholeLimit = public.limit
-			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
+			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return retrieval.PutBlock(ctx, cl, base, b) }
 		}
 		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
 			public.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewRequest{}, true)))

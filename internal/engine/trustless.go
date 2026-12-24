@@ -19,6 +19,8 @@ import (
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 const defaultWarmFallbackGateways = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -204,7 +206,7 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 			}
 		}
 	case "car":
-		result.blocks, err = orderedLimit(job{CID: root.String(), Car: body}, limit)
+		result.blocks, err = retrieval.ValidateCARLimit(retrieval.CARJob{CID: root.String(), Car: body}, limit)
 	case "readd":
 		result.blocks, err = r.readdAndLoad(ctx, root, body, limit)
 	default:
@@ -380,7 +382,7 @@ func (r *warmHTTPRace) localDAG(ctx context.Context, root cid.Cid, limit int) ([
 	if err := walk(root, 0); err != nil {
 		return nil, err
 	}
-	return validateLimit(root, found, limit)
+	return retrieval.ValidateLimit(root, found, limit)
 }
 
 type transportOutcome struct {

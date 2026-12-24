@@ -6,6 +6,8 @@ import (
 
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/retrieval"
 )
 
 // Recover only a verified flat DAG after a direct warm miss. Reuse the original
@@ -41,7 +43,7 @@ func (f *flight) recoverFlat(ctx context.Context, fb *rawFallback, root cid.Cid,
 		}
 		offset = end
 	}
-	ordered, e := validateLimit(root, found, limit)
+	ordered, e := retrieval.ValidateLimit(root, found, limit)
 	if e != nil {
 		return nil, e
 	}
