@@ -1,0 +1,4 @@
+# Python test/development dependencies. Runtime pins stay in deploy/field/*.lock.
+-r deploy/field/requirements.lock
+-r deploy/field/logo.lock
+pytest==9.2.0

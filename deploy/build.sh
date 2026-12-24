@@ -12,4 +12,8 @@ go test -mod=readonly ./cmd/... ./internal/... ./deploy/... ./experiments/...
 go vet -mod=readonly ./cmd/... ./internal/... ./deploy/... ./experiments/...
 go build -mod=readonly -o bin/acceleratord ./cmd/accelerator
 go build -mod=readonly -o bin/checknode ./experiments
-.venv/bin/python -m pytest -q fetchd/tests experiments/test_p0.py experiments/test_nats.py
+py=${PYTHON:-python3}
+if [ -x .venv/bin/python ]; then
+  py=.venv/bin/python
+fi
+"$py" -m pytest -q fetchd/tests experiments/test_p0.py experiments/test_nats.py

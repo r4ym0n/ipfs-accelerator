@@ -69,13 +69,14 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install -r fetchd/requirements.txt
-.venv/bin/python -m pip install 'pytest>=8,<10'
-./deploy/build.sh
+.venv/bin/python -m pip install -r requirements-dev.txt
+make check
 .venv/bin/python experiments/health_smoke.py
 .venv/bin/python experiments/live_compare.py 65
 .venv/bin/python experiments/summarize.py runs/paired-*/results.jsonl
 ```
+
+`make check` 是标准本地/CI 护栏：Go build/vet/test、核心 Python 测试、field 测试、Compose 配置校验和发布目录 smoke。实验命令仍需按需单独执行。
 
 health_smoke 使用隔离节点和回环 API。live_compare 仅用新的 PumpDev 事件测试两套独立 Processor，使用 --swap 交换启动顺序。汇总只接受以 end 结束的完整日志。请按需选定轮次。运行目录包含实验数据，默认不入库。
 
