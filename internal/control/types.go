@@ -4,16 +4,20 @@ package control
 // Source is the input adapter name; Key/EventKey preserve source-specific
 // dedupe identity before token binding.
 type Candidate struct {
-	Source      string
-	Chain       string
-	Token       string
-	Key         string
-	Symbol      string
-	EventKey    string
-	MetadataRef string
-	ImageRef    string
-	SeenMS      int64
-	QueuedNS    int64
+	Source          string
+	Chain           string
+	Token           string
+	Key             string
+	Symbol          string
+	EventKey        string
+	MetadataRef     string
+	ImageRef        string
+	UpstreamGateway string
+	EventTS         int64
+	SeenMS          int64
+	Attempt         int
+	ReceivedNS      int64
+	QueuedNS        int64
 }
 
 type Admission struct {
