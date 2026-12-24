@@ -130,7 +130,7 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
-                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME', 'ENABLE_BSC_NEWBLOCK'):
+                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME', 'ENABLE_BSC_NEWBLOCK', 'ENABLE_WANT_FEED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
@@ -248,6 +248,7 @@ def effective_features():
             sources.append('fourmeme')
         if on('ENABLE_BSC_NEWBLOCK'):
             sources.append('newblock')
+    want_have = feed and on('ENABLE_WANT_FEED')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
     pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
     logo = 'off'
@@ -272,8 +273,13 @@ def effective_features():
         inactive['LOGO_PREHEAT'] = 'no_event_source' if not sources else 'no_logo_target'
     if not feed and on('ENABLE_BSC'):
         inactive['ENABLE_BSC'] = 'feed_disabled'
+    if on('ENABLE_WANT_FEED') and not feed:
+        inactive['ENABLE_WANT_FEED'] = 'feed_disabled'
     if on('ENABLE_BSC_NEWBLOCK') and not bsc:
         inactive['ENABLE_BSC_NEWBLOCK'] = 'feed_disabled' if not feed else 'bsc_disabled'
+    preheat_sources = list(sources)
+    if want_have:
+        preheat_sources.append('want-have')
     return dict(
         app_mode=os.getenv('APP_MODE', 'auto'),
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
@@ -282,7 +288,7 @@ def effective_features():
                      read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None,
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
-        preheat=dict(sources=sources, ads=on('ENABLE_ADS'), logo_target=logo),
+        preheat=dict(sources=preheat_sources, ads=on('ENABLE_ADS'), logo_target=logo),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
         inactive=inactive)

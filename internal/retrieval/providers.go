@@ -45,6 +45,9 @@ func (n *Network) ranked(primary peer.ID) []*source {
 	peers := make([]*source, 0, len(n.sources))
 	cost := map[*source]float64{}
 	for _, s := range n.sources {
+		if s.observeOnly {
+			continue
+		}
 		peers = append(peers, s)
 		ms, _ := s.health.snapshot()
 		w := float64(s.wins.Load())

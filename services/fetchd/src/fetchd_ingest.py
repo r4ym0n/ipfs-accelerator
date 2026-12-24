@@ -10,10 +10,10 @@ from dataclasses import replace
 
 if __package__:
     from .fetchd_core import *  # noqa: F401,F403
-    from .fetchd_transport import bsc_rpc, json_get, post_json
+    from .fetchd_transport import bsc_rpc, json_get, post_json, unix_post
 else:
     from fetchd_core import *  # noqa: F401,F403
-    from fetchd_transport import bsc_rpc, json_get, post_json
+    from fetchd_transport import bsc_rpc, json_get, post_json, unix_post
 
 log = logging.getLogger("fetchd")
 def emit_signal(q, store, source_name, cand):
@@ -261,6 +261,108 @@ class SignalStreamSource(threading.Thread):
                         self.name, self.last_error, backoff)
             time.sleep(backoff)
             backoff = min(30.0, backoff * 2)
+
+def want_peer_source(peer):
+    text = "".join(ch for ch in str(peer or "") if ch.isalnum())[:80]
+    return "want-" + (text or "unknown")
+
+
+class WantSignalSource(threading.Thread):
+    """Poll the private engine wantfeed and admit exact-CID demand hints.
+
+    The Bitswap wantlist is evidence of demand only. It never creates token
+    ownership; every CID stays an unbound hint and is bounded by unified admission.
+    """
+
+    source_spec = SourceSpec("bitswap", "wantlist", ((KIND_UNKNOWN, TRUST_HINT),))
+
+    def __init__(self, q, store, socket_path, wait_ms=500, limit=128):
+        super().__init__(daemon=True, name="want-have")
+        self.q = q
+        self.store = store
+        self.socket_path = socket_path
+        self.wait_ms = max(0, min(1000, int(wait_ms)))
+        self.limit = max(1, min(512, int(limit)))
+        self.last_error = ""
+        self.registered_peers = set()
+        self.last_dropped = 0
+        self.was_connected = False
+
+    def signal(self, row):
+        if not isinstance(row, dict):
+            return None
+        peer = row.get("peer") if isinstance(row.get("peer"), str) else ""
+        cid = row.get("cid") if isinstance(row.get("cid"), str) else ""
+        if not peer or not supported_root(cid):
+            return None
+        source = want_peer_source(peer)
+        key = source + ":" + cid
+        seen = int_row(row, "observed_ms") or now_ms()
+        received = time.monotonic_ns()
+        if seen:
+            received -= int(min(60000, max(0, now_ms() - seen)) * 1e6)
+        return Signal(
+            source=source, chain="bitswap", key=key, event_key=key,
+            seen_ms=seen, received_ns=received,
+            kind=KIND_UNKNOWN, trust=TRUST_HINT, cid=cid,
+        )
+
+    def handle_row(self, row):
+        sig = self.signal(row)
+        if sig is None:
+            self.store.incr(self.name + "_bad_signal")
+            return None
+        if sig.source not in self.registered_peers:
+            self.store.register_source(sig.source, self.source_spec)
+            self.registered_peers.add(sig.source)
+        return self.store.admission(self.q, sig)
+
+    def poll_once(self):
+        query = urllib.parse.urlencode({"wait_ms": self.wait_ms, "limit": self.limit})
+        raw = unix_post(self.socket_path, "/v1/want-signals?" + query, None, {},
+                        self.wait_ms / 1000 + 1.5, 65536, method="GET")
+        data = json.loads(raw.decode("utf-8"))
+        if not data.get("enabled"):
+            raise ValueError("engine wantfeed disabled")
+        dropped = int_row(data, "dropped")
+        if dropped < self.last_dropped:
+            self.last_dropped = 0
+        if dropped > self.last_dropped:
+            self.store.incr(self.name + "_queue_dropped", dropped - self.last_dropped)
+            self.last_dropped = dropped
+        rows = data.get("signals")
+        if not isinstance(rows, list):
+            rows = []
+        if not self.was_connected:
+            self.was_connected = True
+            self.last_error = ""
+            self.store.incr(self.name + "_connected")
+            log.info("wantfeed connected source=%s", self.name)
+        now = now_ms()
+        for row in rows:
+            seen = int_row(row, "observed_ms") if isinstance(row, dict) else 0
+            if seen and now - seen > 60000:
+                self.store.incr(self.name + "_stale_signal")
+                continue
+            self.handle_row(row)
+        return len(rows)
+
+    def run(self):
+        backoff = 0.2
+        log.info("source started name=%s endpoint=private-engine", self.name)
+        while True:
+            try:
+                self.poll_once()
+                backoff = 0.2
+            except Exception as e:  # noqa: BLE001
+                self.was_connected = False
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr(self.name + "_errors")
+                log.warning("wantfeed reconnecting source=%s error=%s retry_s=%.1f",
+                            self.name, self.last_error, backoff)
+                time.sleep(backoff)
+                backoff = min(2.0, backoff * 2)
+
 
 class SolanaChordSource(PollingSource):
     signal_sources = ("chord-new",)

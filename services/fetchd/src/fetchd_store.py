@@ -29,12 +29,15 @@ def env_int(name, default):
 class Store:
     speculative_hints = None
 
-    def offer_speculative(self, ref, upstream="", meta=True):
+    def offer_speculative(self, ref, upstream="", meta=True, kind=None):
         if not (self.speculative_hints and ref):
             return False
         offer_upstream = getattr(self.speculative_hints, "offer_with_upstream", None)
         if offer_upstream:
-            return bool(offer_upstream(ref, upstream, meta=meta))
+            kwargs = {"meta": meta}
+            if kind:
+                kwargs["kind"] = kind
+            return bool(offer_upstream(ref, upstream, **kwargs))
         return bool(self.speculative_hints.offer(ref, meta=meta))
 
     def image_hint_ref(self, cand):
@@ -45,6 +48,12 @@ class Store:
 
     def offer_image(self, cand, ref=None):
         return self.offer_image_ref(cand, self.image_hint_ref(cand) if ref is None else ref)
+
+    def offer_unknown_ref(self, cand, ref):
+        return self.offer_speculative(ref, cand.upstream_gateway, meta=False, kind="unknown")
+
+    def offer_unknown(self, cand, ref=None):
+        return self.offer_unknown_ref(cand, self.image_hint_ref(cand) if ref is None else ref)
 
     def metadata_hint_ref(self, cand):
         if cand.metadata_ref:
@@ -188,8 +197,11 @@ class Store:
                 return Admission(False, "unbound_duplicate", source, cand.seen_ms or now_ms())
             image_ref = self.image_hint_ref(cand)
             metadata_ref = self.metadata_hint_ref(cand)
-            image_hint_offered = (self.offer_image(cand, image_ref)
-                                  if (image_ref, "image") in allowed else False)
+            if (image_ref, "image") in allowed:
+                image_hint_offered = (self.offer_unknown(cand, image_ref) if cand.kind == KIND_UNKNOWN
+                                      else self.offer_image(cand, image_ref))
+            else:
+                image_hint_offered = False
             metadata_hint_offered = (self.offer_speculative_metadata_ref(metadata_ref, cand)
                                      if (metadata_ref, "metadata") in allowed else False)
             return Admission(False, "unbound_" + cand.trust, source, cand.seen_ms or now_ms(), 0,

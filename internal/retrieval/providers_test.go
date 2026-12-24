@@ -46,6 +46,45 @@ func TestProviderRanking(t *testing.T) {
 	}
 }
 
+func TestOpenObservedSeparatesObservationPeers(t *testing.T) {
+	wn6 := "12D3KooWN6PXAsNdSXW9VXzisetGWuKuZ9c9gMNg84SsRvLg55SQ"
+	waa := "12D3KooWAAb84uEDvfqdspVXMYhtH1TPuZxtrVp9rAJLZ2arUMj1"
+	addr := func(id string) string { return "/ip4/127.0.0.1/tcp/1/p2p/" + id }
+	n, err := OpenObserved([]string{addr(wn6)}, []string{addr(waa)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	waaID, err := peer.Decode(waa)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wn6ID, err := peer.Decode(wn6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n.sources[waaID].observeOnly || n.sources[wn6ID].observeOnly {
+		t.Fatal("observation roles wrong")
+	}
+	if len(n.ranked("")) != 1 {
+		t.Fatal("observation-only peer joined race set")
+	}
+}
+
+func TestObserveOnlyPeerDoesNotRace(t *testing.T) {
+	n := testProviders()
+	n.sources["c"].observeOnly = true
+	peers := n.ranked("")
+	if len(peers) != 2 {
+		t.Fatal("observe-only peer joined race")
+	}
+	for _, s := range peers {
+		if s.addr.ID == "c" {
+			t.Fatal("observe-only peer joined race")
+		}
+	}
+}
+
 func TestProviderHedge(t *testing.T) {
 	for _, mode := range []string{"miss", "timer", "disabled"} {
 		t.Run(mode, func(t *testing.T) {

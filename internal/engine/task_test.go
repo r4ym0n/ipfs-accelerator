@@ -115,6 +115,24 @@ func TestImageTaskUsesConfiguredPrefetchLimit(t *testing.T) {
 	}
 }
 
+func TestUnknownTaskUsesImageLimitAndMetadataProbe(t *testing.T) {
+	p := testPool()
+	key := dag.NewRawNode([]byte("unknown-kind")).Cid()
+	limit := 8 << 20
+	run := func(f *flight) { f.count = 1 }
+	handler := p.tasks(func(spec downloadSpec) func(*flight) {
+		if spec.CID != key || spec.Limit != limit || !spec.Metadata || !spec.ReadGateway || !spec.Pin {
+			t.Error("unexpected unknown task parameters")
+		}
+		return run
+	}, limit)
+	w := httptest.NewRecorder()
+	handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(fmt.Sprintf(`{"cid":%q,"kind":"unknown","source":"ipni","priority":"speculative"}`, key.String()))))
+	if w.Code != 200 {
+		t.Fatal(w.Code)
+	}
+}
+
 func TestImageTaskReceiptAllowsUnixFSOverhead(t *testing.T) {
 	key := dag.NodeWithData([]byte("root")).Cid()
 	limit := 8 << 20

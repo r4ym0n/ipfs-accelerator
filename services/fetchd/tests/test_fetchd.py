@@ -470,6 +470,67 @@ def test_intake_observability_tracks_confirmed_source_race(tmp_path):
     lag = intake_row(intake["lag_stats"], source="two", basis="token")
     assert lag["count"] == 1 and lag["total_ms"] == 30
 
+
+def test_want_signal_source_admits_exact_cid_hint(tmp_path):
+    import queue
+
+    class UnknownSink:
+        def __init__(self):
+            self.calls = []
+
+        def offer_with_upstream(self, ref, upstream="", meta=True, kind=None):
+            self.calls.append((ref, upstream, meta, kind))
+            return True
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = UnknownSink()
+    src = fetchd.WantSignalSource(queue.Queue(), store, "engine.sock")
+    peer = "12D3KooWN6PXAsNdSXW9VXzisetGWuKuZ9c9gMNg84SsRvLg55SQ"
+    row = {"peer": peer, "cid": CID, "want_type": "Have", "observed_ms": fetchd.now_ms() - 25}
+    before = fetchd.time.monotonic_ns()
+    sig = src.signal(row)
+    after = fetchd.time.monotonic_ns()
+    assert before - 100_000_000 <= sig.received_ns <= after - 10_000_000
+    assert sig.chain == "bitswap" and sig.kind == fetchd.KIND_UNKNOWN and sig.trust == fetchd.TRUST_HINT
+    assert sig.source == "want-" + peer and sig.cid == CID
+    result = src.handle_row(row)
+    assert result.reason == "unbound_hint" and result.image_hint_offered
+    assert store.speculative_hints.calls == [(CID, "", False, "unknown")]
+    intake = store.snapshot()["intake"]
+    assert intake_row(intake["result_stats"], source="want-" + peer, reason="unbound_hint")["count"] == 1
+
+
+def test_want_signal_source_rejects_bad_rows(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    src = fetchd.WantSignalSource(queue.Queue(), store, "engine.sock")
+    assert src.signal({"peer": "", "cid": CID}) is None
+    assert src.signal({"peer": "peer", "cid": "not-a-cid"}) is None
+    assert src.handle_row({"peer": "peer", "cid": "not-a-cid"}) is None
+    assert store.snapshot()["counters"]["want-have_bad_signal"] == 1
+
+
+def test_want_signal_source_polls_private_engine(tmp_path, monkeypatch):
+    import queue
+    import fetchd_ingest
+    peer = "12D3KooWN6PXAsNdSXW9VXzisetGWuKuZ9c9gMNg84SsRvLg55SQ"
+    calls = []
+
+    def fake_unix_post(path, target, data, headers, timeout, limit, method="POST"):
+        calls.append((path, target, timeout, limit, method))
+        return json.dumps({"enabled": True, "dropped": 0, "signals": [
+            {"peer": peer, "cid": CID, "want_type": "Have", "observed_ms": fetchd.now_ms()}
+        ]}).encode()
+
+    monkeypatch.setattr(fetchd_ingest, "unix_post", fake_unix_post)
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    src = fetchd.WantSignalSource(queue.Queue(), store, "engine.sock", wait_ms=500, limit=128)
+    assert src.poll_once() == 1
+    assert calls == [("engine.sock", "/v1/want-signals?wait_ms=500&limit=128", 2.0, 65536, "GET")]
+    assert store.speculative_hints.calls == [(CID, False)]
+    assert store.snapshot()["counters"]["want-have_connected"] == 1
+
 def test_declared_source_spec_describes_signal_shape():
     src = fetchd.PumpPortalWSSource(None, None, "wss://user:secret@example.com/ws", name="pumpdev")
     row = fetchd.describe_source(src)
@@ -622,6 +683,12 @@ def test_speculative_upstream_hint_reaches_engine_task():
     assert done.wait(1)
     assert calls[0][2]["upstream"] == fetchd.FLAP_GATEWAY
     assert calls[0][2]["source"] == "platform"
+    assert "kind" not in calls[0][2]
+
+    done.clear()
+    assert hints.offer_with_upstream(CID, meta=False, kind="unknown")
+    assert done.wait(1)
+    assert calls[-1][2]["kind"] == "unknown"
 
 
 def test_solana_ws_sources_accepts_comma_separated_endpoints():

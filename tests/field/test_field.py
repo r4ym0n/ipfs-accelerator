@@ -177,6 +177,19 @@ def test_ipni_source_factory_follows_enable_ads(monkeypatch):
     assert len(rows) == 1 and rows[0].name == 'ipni-ads'
 
 
+def test_want_source_factory_follows_enable_flag(monkeypatch):
+    class Args:
+        accelerator_socket = 'engine.sock'
+    monkeypatch.setenv('ENABLE_FEED', '1')
+    monkeypatch.setenv('ENABLE_WANT_FEED', '0')
+    assert service.want_sources(Args(), None, None) == []
+    monkeypatch.setenv('ENABLE_WANT_FEED', '1')
+    rows = service.want_sources(Args(), None, None)
+    assert len(rows) == 1 and rows[0].name == 'want-have'
+    monkeypatch.setenv('ENABLE_FEED', '0')
+    assert service.want_sources(Args(), None, None) == []
+
+
 def test_ad_receipt_uses_speculative_task(monkeypatch):
     import json
     def capture(path, target, data, headers, timeout, limit):
@@ -199,3 +212,5 @@ def test_chain_and_retry_tasks(monkeypatch):
     for src,priority in [('bsc','confirmed'),('solana','confirmed'),('retry','background')]:
         service.f.direct_warm('socket','api',CID,service.f.MAX_IMAGE_BYTES,6,src)
         assert requests[-1]==dict(cid=CID,kind='image',source=src,priority=priority)
+    service.f.direct_warm('socket','api',CID,service.f.MAX_IMAGE_BYTES,6,'platform',kind='unknown')
+    assert requests[-1]==dict(cid=CID,kind='unknown',source='platform',priority='speculative')

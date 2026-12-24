@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -175,6 +176,26 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 			}}
 		mux.Handle("POST /v1/resolve-path", warmPaths)
 	}
+	mux.HandleFunc("GET /v1/want-signals", func(w http.ResponseWriter, r *http.Request) {
+		waitMS, err := strconv.Atoi(r.URL.Query().Get("wait_ms"))
+		if err != nil {
+			waitMS = 0
+		}
+		waitMS = max(0, min(1000, waitMS))
+		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
+		if err != nil {
+			limit = 128
+		}
+		limit = max(1, min(512, limit))
+		signals := n.WaitWants(r.Context(), time.Duration(waitMS)*time.Millisecond, limit)
+		if signals == nil {
+			signals = []retrieval.WantSignal{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{
+			"enabled": n.WantFeedEnabled(), "dropped": n.WantDropped(), "filtered": n.WantFiltered(), "signals": signals,
+		})
+	})
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(n.PeerStats())

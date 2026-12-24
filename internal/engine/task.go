@@ -80,8 +80,9 @@ type downloadTask struct {
 }
 
 type downloadSpec struct {
-	CID         cid.Cid
-	Limit       int
+	CID   cid.Cid
+	Limit int
+	// Metadata means probe a verified root for a metadata image reference.
 	Metadata    bool
 	ReadGateway bool
 	Upstream    string
@@ -99,7 +100,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
 		d.DisallowUnknownFields()
 		if d.Decode(&req) != nil || d.Decode(new(any)) != io.EOF || len(req.CID) > 128 ||
-			(req.Kind != "metadata" && req.Kind != "image") {
+			(req.Kind != "metadata" && req.Kind != "image" && req.Kind != "unknown") {
 			http.Error(w, "invalid task", 400)
 			return
 		}
@@ -138,8 +139,9 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		if req.Kind == "metadata" {
 			limit = 1 << 20
 		}
-		readGateway := req.Kind == "image" && limit > maxBytes
-		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: req.Kind == "metadata", ReadGateway: readGateway, Upstream: req.Upstream, Pin: true}))
+		readGateway := req.Kind != "metadata" && limit > maxBytes
+		probeMetadata := req.Kind == "metadata" || req.Kind == "unknown"
+		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: probeMetadata, ReadGateway: readGateway, Upstream: req.Upstream, Pin: true}))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)

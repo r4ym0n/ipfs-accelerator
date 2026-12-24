@@ -85,10 +85,10 @@ Signal {
 | 当前代码 | ownership | 说明 |
 |---|---|---|
 | `internal/chainfeed` / `cmd/bsc-blockfeed` | Intake source adapter | 标准 eth/68 `NewBlock` consumer 与平台 calldata decoder；只输出统一 `Signal`，通过本地 NDJSON stream 交给 admission，不下载、pin 或绑定 token |
-| `services/fetchd` | transitional Intake + Acquisition control | Python 控制面：source adapter、统一 signal admission、token/metadata/image 绑定、重试和查询 API；目前同时承担第一层输入和第二层编排 |
+| `services/fetchd` | transitional Intake + Acquisition control | Python 控制面：source adapter（含 wantfeed intake adapter）、统一 signal admission、token/metadata/image 绑定、重试和查询 API；目前同时承担第一层输入和第二层编排 |
 | `services/field` | runtime composition | 生产装配、配置、supervisor、健康检查；不是数据面一层 |
 | `internal/engine` | transitional Acquisition + Serving | 当前仍混合 `flight` 编排、raw gateway、fallback、cache；后续整理必须按上表 ownership 收敛，而不是继续增加层数 |
-| `internal/retrieval` | Acquisition implementation | direct Bitswap/provider race、block set 验证等传输实现细节 |
+| `internal/retrieval` | Acquisition implementation | direct Bitswap/provider race、block set 验证等传输实现细节；入站 want 只作传输侧观测 tap，真正的 Intake adapter 在 `services/fetchd` |
 | `internal/pinning` | Serving / Retention implementation | `pin/add` 生命周期、去重、补 pin 和后台重试 |
 | `internal/race` | serving experiment/utility | 本地 Kubo gateway 间可验证读取竞速，不是独立产品层 |
 | external Kubo | authoritative blockstore | 最终持久 blockstore、pin 和默认 IPFS gateway |

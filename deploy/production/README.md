@@ -145,6 +145,18 @@ sidecar 使用 `/data/bsc-blockfeed.key` 固定节点 ID，devp2p listen 保持�
 
 入队边界只有 Store.admission：各来源先标准化为 Signal，再由同一段逻辑区分 confirmed token ownership 与 speculative prewarm。field 通过显式依赖注入替换 Store、Processor、Solana sources、heartbeat 和 startup hook，不再在启动时 monkeypatch fetchd 全局类或改写 sys.argv。
 
+### Bitswap wantfeed 小范围实验
+
+默认关闭。`PREHEAT_WANT_FEED=1` 后，Go engine 在现有直连 Bitswap 连接上只读记录远端主动发来的非 cancel `want-block/want-have`，fetchd 通过私有 Unix socket 长轮询 `/v1/want-signals`，把 exact CID 作为 `chain=bitswap`、`kind=unknown`、`trust=hint` 的统一 `Signal` 放入 admission。unknown CID 使用 image 大小预算下载；如果验证后的 root 实际是 metadata，engine 会继续提取并预热其中的 `ipfs://` image CID。它不响应对方 want、不发送 unsolicited block、不证明对方持有或缺少内容，也不创建 token ownership。
+
+    PREHEAT_WANT_FEED=1
+    # 可选：只连接观察、不参与 outbound race 的 peer 多地址
+    ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
+
+小范围口径：engine 只接受 raw/dag-pb sha2-256 CID，同一 peer+CID 60 秒内重复 want 只进入一次，队列最多 4096 条；fetchd 继续按 source+trust 限速和 60 秒内容去重，并丢弃积压超过 60 秒的 want 信号。`want-<peer>` 会出现在 `ipfs_fetchd_intake_admissions_total` 的 source label，可比较覆盖、重复率和丢弃原因；`ipfs_fetchd_intake_lag_ms_*` 记录的是同窗重复到达时的本机单调时钟差，label 挂在较晚到达的 source 上，不是该 source 的绝对提前量。engine 私有 `/v1/peers` 另按 peer 暴露 `inbound_wants`，顶层暴露 `want_filtered/want_dropped`；这些接口不公开监听。
+
+第一刀默认利用已配置的 Pinata/WN6 连接，实际有效信号主要来自 WN6。要观察 WAA 等高精度需求 peer，使用 `ENGINE_OBSERVE_PEERS`，不要把它加入 `ENGINE_EXTRA_PEERS`；R253 已证明静态扩容 peer 会增加 dont-have 噪声且没有中位速度收益。wantfeed 当前只做 CID 级 speculative prewarm；metadata 派生 image 沿用 engine 既有低优先级并发约束，不做 per-CID 动态 race activation，也不做 push。
+
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
     curl -fsS http://127.0.0.1:18711/health
@@ -353,6 +365,8 @@ GATEWAY_PINATA_RPM=60
 |ENABLE_LEAF_FALLBACK|GATEWAY_LEAF_FALLBACK|
 |ENABLE_DAG_HTTP|GATEWAY_DAG_HTTP|
 |ENABLE_ADS|PREHEAT_ADS|
+|ENABLE_WANT_FEED|PREHEAT_WANT_FEED|
+|ACCELERATOR_OBSERVE_PEERS|ENGINE_OBSERVE_PEERS|
 |LOGO_PORT|LEGACY_LOGO_PORT|
 |LOGO_METADATA|LEGACY_LOGO_METADATA|
 
