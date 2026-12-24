@@ -29,11 +29,19 @@ def env_int(name, default):
 class Store:
     speculative_hints = None
 
+    def offer_speculative(self, ref, upstream="", meta=True):
+        if not (self.speculative_hints and ref):
+            return False
+        offer_upstream = getattr(self.speculative_hints, "offer_with_upstream", None)
+        if offer_upstream:
+            return bool(offer_upstream(ref, upstream, meta=meta))
+        return bool(self.speculative_hints.offer(ref, meta=meta))
+
     def image_hint_ref(self, cand):
         return cand.image_ref or (cand.cid if cand.kind in (KIND_IMAGE, KIND_UNKNOWN) else "")
 
     def offer_image_ref(self, cand, ref):
-        return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=False))
+        return self.offer_speculative(ref, cand.upstream_gateway, meta=False)
 
     def offer_image(self, cand, ref=None):
         return self.offer_image_ref(cand, self.image_hint_ref(cand) if ref is None else ref)
@@ -43,11 +51,12 @@ class Store:
             return cand.metadata_ref
         return cand.cid if cand.kind == KIND_METADATA else ""
 
-    def offer_speculative_metadata_ref(self, ref):
-        return bool(self.speculative_hints and ref and self.speculative_hints.offer(ref, meta=True))
+    def offer_speculative_metadata_ref(self, ref, cand=None):
+        upstream = cand.upstream_gateway if cand else ""
+        return self.offer_speculative(ref, upstream, meta=True)
 
     def offer_speculative_metadata(self, cand):
-        return self.offer_speculative_metadata_ref(self.metadata_hint_ref(cand))
+        return self.offer_speculative_metadata_ref(self.metadata_hint_ref(cand), cand)
 
     def unbound_refs(self, cand):
         refs = []
@@ -147,7 +156,7 @@ class Store:
             metadata_ref = self.metadata_hint_ref(cand)
             image_hint_offered = (self.offer_image(cand, image_ref)
                                   if (image_ref, "image") in allowed else False)
-            metadata_hint_offered = (self.offer_speculative_metadata_ref(metadata_ref)
+            metadata_hint_offered = (self.offer_speculative_metadata_ref(metadata_ref, cand)
                                      if (metadata_ref, "metadata") in allowed else False)
             return Admission(False, "unbound_" + cand.trust, source, cand.seen_ms or now_ms(), 0,
                              image_hint_offered, metadata_hint_offered)

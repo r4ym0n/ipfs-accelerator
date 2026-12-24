@@ -20,7 +20,7 @@
 - Bitswap want / have 等网络需求或可用性信号；
 - NewBlock、mempool calldata、RPC polling 等后续可插拔 source adapter。
 
-输出是统一 `Signal`，而不是直接下载命令。CID 是第一类工作单元：业务 gateway 按 CID 读内容，所以合理的 CID 预加载不需要等待 token 绑定；token 关联主要用于发现 metadata→image、判断优先级、记录指标和发起持久处理，不是下载或 gateway serving 的前置条件。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`upstream_hint` 是后续输入类型需要的目标字段：
+输出是统一 `Signal`，而不是直接下载命令。CID 是第一类工作单元：业务 gateway 按 CID 读内容，所以合理的 CID 预加载不需要等待 token 绑定；token 关联主要用于发现 metadata→image、判断优先级、记录指标和发起持久处理，不是下载或 gateway serving 的前置条件。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`upstream_gateway` 是可选上游提示，只会在 admission/传输层收口为引擎允许的符号化 upstream：
 
 ```text
 Signal {
@@ -30,7 +30,7 @@ Signal {
   kind,                    # metadata / image / token_event / unknown
   source,                  # launchpad / log / ipni / da / want / have / newblock / ...
   trust,                   # confirmed / speculative / hint
-  upstream_hint?,
+  upstream_gateway?,
   observed_at
 }
 ```
@@ -84,6 +84,7 @@ Signal {
 
 | 当前代码 | ownership | 说明 |
 |---|---|---|
+| `internal/chainfeed` / `cmd/bsc-blockfeed` | Intake source adapter | 标准 eth/68 `NewBlock` consumer 与平台 calldata decoder；只输出统一 `Signal`，通过本地 NDJSON stream 交给 admission，不下载、pin 或绑定 token |
 | `services/fetchd` | transitional Intake + Acquisition control | Python 控制面：source adapter、统一 signal admission、token/metadata/image 绑定、重试和查询 API；目前同时承担第一层输入和第二层编排 |
 | `services/field` | runtime composition | 生产装配、配置、supervisor、健康检查；不是数据面一层 |
 | `internal/engine` | transitional Acquisition + Serving | 当前仍混合 `flight` 编排、raw gateway、fallback、cache；后续整理必须按上表 ownership 收敛，而不是继续增加层数 |

@@ -66,6 +66,8 @@ def test_sources(monkeypatch):
     args.enable_fourmeme=True
     monkeypatch.setenv('ENABLE_FLAP','0')
     assert names()==['fourmeme']
+    monkeypatch.setenv('ENABLE_BSC_NEWBLOCK','1')
+    assert names()==['fourmeme','bsc-newblock']
 
 
 def test_sources_register_metadata_prewarmer(tmp_path):
@@ -93,6 +95,22 @@ def test_disabled_and_invalid(monkeypatch):
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
     assert err.value.issues[0]['field']=='BSC_WSS'
+
+
+def test_newblock_settings_validation(monkeypatch):
+    for k, v in dict(IPFS_API='http://127.0.0.1:5001', IPFS_GATEWAY='http://127.0.0.1:8080',
+                     ENABLE_FEED='1', ENABLE_BSC='1', ENABLE_FLAP='0', ENABLE_BSC_NEWBLOCK='1').items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(settings.ConfigError) as err:
+        settings.config()
+    assert err.value.issues[0]['field'] == 'BSC_NEWBLOCK_TARGET'
+    monkeypatch.setenv('BSC_NEWBLOCK_TARGET', 'enode://' + 'ab' * 64 + '@127.0.0.1:30311')
+    settings.config()
+    assert 'newblock' in settings.effective_features()['preheat']['sources']
+    monkeypatch.setenv('BSC_NEWBLOCK_TARGET', 'enode://bad@127.0.0.1:30311')
+    with pytest.raises(settings.ConfigError) as err:
+        settings.config()
+    assert err.value.issues[0]['field'] == 'BSC_NEWBLOCK_TARGET'
 
 
 def test_stall_watchdog_and_live_parallel_source(tmp_path, monkeypatch):

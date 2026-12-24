@@ -451,7 +451,10 @@ class EarlyRoots:
         self.active = set()
         self.recent = {}
 
-    def offer(self, ref, meta=True):
+    def offer_with_upstream(self, ref, upstream="", meta=True):
+        return self.offer(ref, meta=meta, upstream=upstream)
+
+    def offer(self, ref, meta=True, upstream=""):
         normalized = ref if meta else image_hint(ref)
         cid, tail = split_ipfs_ref(normalized)
         if not self.path or not supported_root(cid) or (meta and tail):
@@ -466,8 +469,11 @@ class EarlyRoots:
         def run():
             try:
                 target = resolve_image_path(self.path, self.api, normalized)[1] if tail else cid
+                kwargs = {"source": self.source} if self.source else {}
+                if upstream:
+                    kwargs["upstream"] = upstream
                 ack = self.send(self.path, self.api, target, MAX_META_BYTES if meta else MAX_IMAGE_BYTES,
-                                6.5, **({"source": self.source} if self.source else {}))
+                                6.5, **kwargs)
                 if not meta and ack.status == 200:
                     with self.lock:
                         if len(self.recent) >= 512:

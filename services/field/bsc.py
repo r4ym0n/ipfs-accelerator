@@ -14,6 +14,7 @@ from telemetry import emit
 
 ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
 STATIC = 'https://static.four.meme/'
+NEWBLOCK_EVENTS = 'http://127.0.0.1:16061/events'
 FLAP_FILTER = {'address': f.FLAP_PORTAL, 'topics': [f.FLAP_TOPIC0]}
 
 
@@ -262,4 +263,7 @@ def sources(args,q,store,early,root):
         feeds.append(Feed('shrine-bnb',args,q,store,root))
     if args.enable_fourmeme:
         feeds.append(Feed('fourmeme',args,q,store,root))
+    if os.getenv('ENABLE_BSC_NEWBLOCK') == '1':
+        feeds.append(f.SignalStreamSource(q, store, os.getenv('BSC_NEWBLOCK_EVENTS', NEWBLOCK_EVENTS),
+                                          name='bsc-newblock', chain='bsc'))
     return feeds

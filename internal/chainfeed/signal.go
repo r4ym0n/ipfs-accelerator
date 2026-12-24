@@ -18,13 +18,26 @@ const (
 // Signal is the normalized Intake output consumed by the rest of the accelerator.
 // It is always speculative until a confirmed chain event binds it to a token.
 type Signal struct {
-	Chain        string    `json:"chain"`
+	// Unified Intake contract consumed by fetchd admission.
+	Source          string `json:"source"`
+	Chain           string `json:"chain"`
+	Key             string `json:"key"`
+	Token           string `json:"token,omitempty"`
+	Symbol          string `json:"symbol,omitempty"`
+	ImageRef        string `json:"image_ref,omitempty"`
+	MetadataRef     string `json:"metadata_ref,omitempty"`
+	UpstreamGateway string `json:"upstream_gateway,omitempty"`
+	EventTS         int64  `json:"event_ts,omitempty"`
+	EventKey        string `json:"event_key"`
+	SeenMS          int64  `json:"seen_ms"`
+	Kind            string `json:"kind"`
+	Trust           string `json:"trust"`
+	CID             string `json:"cid,omitempty"`
+
+	// NewBlock provenance and decoder diagnostics. These fields are not used
+	// for admission or token binding.
 	Platform     string    `json:"platform"`
-	Kind         string    `json:"kind"`
-	MetadataCID  string    `json:"metadata_cid,omitempty"`
 	RequestID    string    `json:"request_id,omitempty"`
-	Source       string    `json:"source"`
-	Trust        string    `json:"trust"`
 	TxHash       string    `json:"tx_hash"`
 	To           string    `json:"to,omitempty"`
 	BlockNumber  uint64    `json:"block_number"`
@@ -128,10 +141,18 @@ func (s *Scanner) ScanBlock(ev BlockInput) []Signal {
 		if tx.To() != nil {
 			to = tx.To().Hex()
 		}
+		txHash := tx.Hash().Hex()
+		metadataRef := ""
+		if hit.Kind == platforms.KindMetadata {
+			metadataRef = hit.CID
+		}
 		out = append(out, Signal{
-			Chain: "bsc", Platform: hit.Platform, Kind: hit.Kind,
-			MetadataCID: hit.CID, RequestID: hit.RequestID, Source: SourceNewBlock, Trust: TrustSpeculative,
-			TxHash: tx.Hash().Hex(), To: to,
+			Source: SourceNewBlock, Chain: "bsc", Key: txHash, EventKey: txHash,
+			MetadataRef: metadataRef, UpstreamGateway: hit.UpstreamGateway,
+			EventTS: ev.BlockTime.Unix(), SeenMS: ev.ReceivedAt.UnixMilli(),
+			Kind: hit.Kind, Trust: TrustSpeculative, CID: hit.CID,
+			Platform: hit.Platform, RequestID: hit.RequestID,
+			TxHash: txHash, To: to,
 			BlockNumber: ev.Number, BlockHash: ev.Hash.Hex(),
 			Extractor: hit.Extractor, Selector: hit.Selector, Peer: ev.Peer,
 			ObservedAt: ev.ReceivedAt.UTC(), BlockTimeMS: ev.BlockTime.UnixMilli(),

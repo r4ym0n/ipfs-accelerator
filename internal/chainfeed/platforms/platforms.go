@@ -32,13 +32,14 @@ func DefaultFlapSelectors() map[string]bool {
 }
 
 type Hit struct {
-	Platform  string
-	Kind      string
-	CID       string
-	RequestID string
-	Extractor string
-	Selector  string
-	Filtered  bool
+	Platform        string
+	Kind            string
+	CID             string
+	RequestID       string
+	UpstreamGateway string
+	Extractor       string
+	Selector        string
+	Filtered        bool
 }
 
 type Decoder interface {
@@ -60,7 +61,8 @@ func (d Flap) Decode(tx *types.Transaction) (Hit, bool) {
 	selector := calldata.SelectorHex(tx.Data())
 	return Hit{
 		Platform: d.Name(), Kind: KindMetadata, CID: cid,
-		Extractor: extractor, Selector: selector, Filtered: !d.Selectors[selector],
+		UpstreamGateway: "https://flap.mypinata.cloud",
+		Extractor:       extractor, Selector: selector, Filtered: !d.Selectors[selector],
 	}, true
 }
 

@@ -167,6 +167,8 @@ func serveHTTP(addr string, status func() interface{}, br *broker) *http.Server 
 		defer br.remove(sub)
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"type": "hello", "ts": time.Now().UnixMilli()})
 		flusher.Flush()
+		heartbeat := time.NewTicker(10 * time.Second)
+		defer heartbeat.Stop()
 		for {
 			select {
 			case row, ok := <-sub.ch:
@@ -174,6 +176,11 @@ func serveHTTP(addr string, status func() interface{}, br *broker) *http.Server 
 					return
 				}
 				if err := json.NewEncoder(w).Encode(row); err != nil {
+					return
+				}
+				flusher.Flush()
+			case <-heartbeat.C:
+				if err := json.NewEncoder(w).Encode(map[string]interface{}{"type": "heartbeat", "ts": time.Now().UnixMilli()}); err != nil {
 					return
 				}
 				flusher.Flush()
@@ -260,7 +267,7 @@ func main() {
 			row := eventRow{Type: "signal", Signal: signal}
 			out.write(row)
 			br.publish(row)
-			log.Info("NewBlock signal", "platform", signal.Platform, "kind", signal.Kind, "metadata_cid", signal.MetadataCID,
+			log.Info("NewBlock signal", "platform", signal.Platform, "kind", signal.Kind, "cid", signal.CID,
 				"request_id", signal.RequestID, "tx", signal.TxHash, "selector", signal.Selector,
 				"extractor", signal.Extractor, "block", signal.BlockNumber, "block_delay_ms", int64(signal.BlockDelayMS))
 		}

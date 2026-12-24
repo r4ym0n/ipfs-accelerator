@@ -3,6 +3,7 @@ package chainfeed
 import (
 	"bytes"
 	"encoding/hex"
+	"encoding/json"
 	"math/big"
 	"testing"
 	"time"
@@ -43,10 +44,10 @@ func TestScannerEmitsNormalizedSignalOnce(t *testing.T) {
 		t.Fatalf("got %d signals", len(signals))
 	}
 	h := signals[0]
-	if h.Chain != "bsc" || h.Platform != "flap" || h.Kind != platforms.KindMetadata || h.Trust != TrustSpeculative || h.Source != SourceNewBlock {
+	if h.Chain != "bsc" || h.Platform != "flap" || h.Kind != platforms.KindMetadata || h.Trust != TrustSpeculative || h.Source != SourceNewBlock || h.UpstreamGateway == "" || h.SeenMS == 0 {
 		t.Fatalf("bad signal %+v", h)
 	}
-	if h.MetadataCID == "" || h.TxHash != tx.Hash().Hex() || h.BlockNumber != 1 {
+	if h.CID == "" || h.MetadataRef != h.CID || h.TxHash != tx.Hash().Hex() || h.Key != tx.Hash().Hex() || h.EventKey != tx.Hash().Hex() || h.BlockNumber != 1 {
 		t.Fatalf("bad binding fields %+v", h)
 	}
 	if again := scanner.ScanBlock(ev); len(again) != 0 {
@@ -70,5 +71,39 @@ func TestScannerDropsFilteredSelector(t *testing.T) {
 	}
 	if stats := scanner.Stats(); stats.Filtered != 1 || stats.Signals != 0 {
 		t.Fatalf("bad stats %+v", stats)
+	}
+}
+
+func TestSignalJSONUsesUnifiedContract(t *testing.T) {
+	selectors := map[string]bool{"0x101e8952": true}
+	decoders, err := platforms.Enabled("flap", selectors)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner := NewScanner(decoders)
+	now := time.Now()
+	ev := BlockInput{
+		Number: 1, Hash: common.HexToHash("0xabc"), First: true,
+		ReceivedAt: now, BlockTime: now.Add(-100 * time.Millisecond), Transactions: testBlock(rawFlapTx()).Transactions(),
+	}
+	signals := scanner.ScanBlock(ev)
+	if len(signals) != 1 {
+		t.Fatalf("got %d signals", len(signals))
+	}
+	data, err := json.Marshal(signals[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row map[string]interface{}
+	if err := json.Unmarshal(data, &row); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"source", "chain", "key", "event_key", "seen_ms", "kind", "trust", "cid", "metadata_ref", "upstream_gateway", "observed_at"} {
+		if _, ok := row[key]; !ok {
+			t.Fatalf("missing %s in %s", key, data)
+		}
+	}
+	if _, ok := row["metadata_cid"]; ok {
+		t.Fatalf("legacy metadata_cid present in %s", data)
 	}
 }
