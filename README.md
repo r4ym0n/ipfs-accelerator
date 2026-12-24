@@ -65,7 +65,7 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 - `internal/retrieval` 是 Acquisition 内部实现：direct Bitswap peer race/batch、验证、完整 UnixFS block set 和 provider health。
 - `internal/pinning` 是 Serving/Retention 内部实现：`pin/add` 生命周期、去重、补 pin 和后台重试。
 - `internal/race` 是本地 Kubo 网关间的可验证读取竞速实现。
-- `services/fetchd` 当前是过渡中的 Intake + Acquisition control：链上/发射台/DA source、candidate admission、token 绑定、metadata→image 编排、状态和查询 API。它不再拥有默认传输竞速。
+- `services/fetchd` 当前是过渡中的 Intake + Acquisition control：链上/发射台/DA source、signal admission、token 绑定、metadata→image 编排、状态和查询 API。它不再拥有默认传输竞速。
 - `services/field` 是生产 Python 运行时装配：supervisor、配置、BSC/Solana wiring、增强图片服务、IPNI watcher/probe 和健康检查。生产代码不得反向依赖 `research/`。
 - `deploy/production` 只保留部署交付物：Compose/Docker 文件、锁文件、打包脚本和部署文档；`deploy/build.sh` 与 `deploy/start.sh` 是本机原生开发入口。
 - `tests/field` 是 field 服务测试；`tests/tools` 只放测速/隔离测试辅助二进制。

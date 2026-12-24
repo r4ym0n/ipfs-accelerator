@@ -7,9 +7,9 @@ import time
 from dataclasses import replace
 
 if __package__:
-    from .fetchd_core import Admission, AdmissionFull, now_ms, log
+    from .fetchd_core import Admission, AdmissionFull, candidate_from_signal, now_ms, log
 else:
-    from fetchd_core import Admission, AdmissionFull, now_ms, log
+    from fetchd_core import Admission, AdmissionFull, candidate_from_signal, now_ms, log
 class Store:
     image_hints = None
 
@@ -29,7 +29,8 @@ class Store:
             (key, n, n))
 
     def admission(self, q, cand, counter_source=None):
-        """Persist source-event dedupe, token first-seen ownership and enqueue atomically."""
+        """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
+        cand = candidate_from_signal(cand)
         if cand.image_ref:
             self.offer_image(cand)
         source = cand.source or "unknown"

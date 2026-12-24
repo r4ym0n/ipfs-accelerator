@@ -279,6 +279,36 @@ def test_shrine_candidate():
     assert fetchd.shrine_candidate({**ev, "type": "graduated"}) is None
 
 
+def test_intake_signal_contract(tmp_path):
+    from dataclasses import replace
+    import queue
+    import pytest
+    sig = fetchd.Signal("test", "bsc", "0xabc", "0xabc", "S", metadata_ref=CID)
+    assert sig.kind == fetchd.KIND_TOKEN_EVENT
+    assert sig.trust == fetchd.TRUST_CONFIRMED
+    assert not hasattr(sig, "attempt")
+    admitted = fetchd.candidate_from_signal(sig)
+    assert isinstance(admitted, fetchd.Candidate)
+    assert admitted.attempt == 0 and admitted.queued_ns == 0
+
+    hint = fetchd.shrine_candidate({"type": "new_launch", "token": "0xabc", "image": "ipfs://" + CID},
+                                   allow_hint=True)
+    assert hint.kind == fetchd.KIND_IMAGE
+    assert hint.trust == fetchd.TRUST_HINT
+
+    with pytest.raises(ValueError):
+        fetchd.validate_signal(replace(sig, kind="bad"))
+    with pytest.raises(ValueError):
+        fetchd.validate_signal(replace(sig, trust="bad"))
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    q = queue.Queue()
+    assert store.admit(q, sig)
+    assert type(q.get_nowait()) is fetchd.Candidate
+    with pytest.raises(ValueError):
+        store.admit(queue.Queue(), replace(sig, kind="bad"))
+
+
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
     from types import SimpleNamespace
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
@@ -751,6 +781,7 @@ def test_feed_source_description_sanitizes_endpoint():
 
 
 def test_python_module_ownership():
+    assert fetchd.Signal.__module__.endswith("fetchd_core")
     assert fetchd.Candidate.__module__.endswith("fetchd_core")
     assert fetchd.http_get.__module__.endswith("fetchd_transport")
     assert fetchd.Store.__module__.endswith("fetchd_store")

@@ -53,7 +53,7 @@ def four_rows(data):
         if isinstance(addr, str) and isinstance(ref, str):
             if ref.startswith('/') and not ref.startswith('//'):
                 ref = STATIC + ref[1:]
-            yield f.Candidate('fourmeme','bsc',addr,addr,'',image_ref=ref)
+            yield f.Signal('fourmeme','bsc',addr,addr,'',image_ref=ref)
 
 
 def static_path(ref):
@@ -135,7 +135,7 @@ class Feed(threading.Thread):
         c = replace(cand, token=token, key=token, event_key=token, seen_ms=seen,
                     symbol='', received_ns=received, metadata_ref=value if meta else '',
                     image_ref=f.image_hint(cand.image_ref) if meta else value)
-        if c.source == 'shrine-bnb' and not meta:
+        if c.trust == f.TRUST_HINT and not meta:
             self.store.offer_image(c)
             return
         accepted = self.store.admit(self.q,c)

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """meme-image-fetchd compatibility facade.
 
-The implementation is split by layer:
-core types/codecs, transport primitives, admission state, ingest adapters,
+The implementation is split by responsibility:
+core signal types/codecs, transport primitives, admission state, ingest adapters,
 token/preheat orchestration, and process control wiring.
 """
 if __package__:

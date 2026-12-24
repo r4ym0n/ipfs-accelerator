@@ -224,7 +224,7 @@ class Source(f.PumpPortalWSSource):
                 mint, meta = parsed
                 self.store.incr('feed_events_solana_' + self.source_name)
                 image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
-                c = f.Candidate(self.source_name,'solana',mint,mint,'',image_ref=image,
+                c = f.Signal(self.source_name,'solana',mint,mint,'',image_ref=image,
                                 metadata_ref='ipfs://'+meta if meta else '', upstream_gateway=f.PUMP_GATEWAY,
                                 seen_ms=now,received_ns=received)
                 if not meta:
