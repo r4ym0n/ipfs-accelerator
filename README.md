@@ -35,7 +35,7 @@ docker compose logs -f --tail 100 accelerator
 
 加速器启动时用自己的 libp2p 身份预连 Pinata 和 WN6。通过 .env 的 ACCELERATOR_EXTRA_PEERS 追加 Bitswap 源，ACCELERATOR_PEERS 可替换默认列表。详见[直连实测](docs/rounds/R151.md)。
 
-VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为 dist/ipfs-accelerator-0.2.0-linux-amd64。现场无需安装 Go。
+VM 上生成预编译发布目录可执行 ./deploy/field/package.sh，产物为 dist/ipfs-accelerator-0.4.0-rc.3-linux-amd64。现场无需安装 Go。
 
 ## 历史研究工作区与原生接入
 

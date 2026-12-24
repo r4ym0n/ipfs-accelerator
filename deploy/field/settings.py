@@ -133,21 +133,24 @@ def config():
         issues.append(dict(field='ENABLE_DAG_BATCH', reason='invalid_flag', hint='use 0, 1 or auto'))
     if os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')!='1':
         issues.append(dict(field='ENABLE_LEAF_FALLBACK',reason='missing_filebase',hint='enable Filebase or disable leaf fallback'))
-    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_SOLANA', '1') == '1':
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_SOLANA','1') == '1':
         from urllib.parse import urlsplit
-        value = os.getenv('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
-        values = [x.strip() for x in value.split(',')]
-        try:
-            if not all(values):
-                raise ValueError
-            for item in values:
-                u = urlsplit(item)
-                if (u.scheme != 'wss' or not u.hostname or u.username is not None
-                        or u.fragment or u.port == 0 or any(ch.isspace() for ch in item)):
+        for name in ('PUMPPORTAL_WS','SOLANA_WSS'):
+            value = os.getenv(name, '')
+            if not value:
+                continue
+            values = [x.strip() for x in value.split(',')]
+            try:
+                if not all(values):
                     raise ValueError
-        except ValueError:
-            issues.append(dict(field='PUMPPORTAL_WS', reason='invalid_endpoint',
-                               hint='expected comma-separated wss URLs'))
+                for item in values:
+                    u = urlsplit(item)
+                    if (u.scheme != 'wss' or not u.hostname or u.username is not None
+                            or u.fragment or u.port == 0 or any(ch.isspace() for ch in item)):
+                        raise ValueError
+            except ValueError:
+                issues.append(dict(field=name, reason='invalid_endpoint',
+                                   hint='expected comma-separated wss URLs without credentials'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_BSC') == '1':
         if os.getenv('ENABLE_FLAP','1') == '1':
             from urllib.parse import urlsplit
@@ -199,11 +202,16 @@ def effective_features():
     bsc = feed and on('ENABLE_BSC')
     sources = []
     if feed and on('ENABLE_SOLANA', '1'):
-        raw_sol_ws = os.getenv('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
-        sol_urls = [x.strip() for x in raw_sol_ws.split(',') if x.strip()]
-        if sol_urls:
+        raw_pump = os.getenv('PUMPPORTAL_WS', 'default')
+        pump_urls = [x.strip() for x in raw_pump.split(',') if x.strip()]
+        if raw_pump == 'default' or pump_urls:
+            count = max(1, len(pump_urls))
             sources.append('pumpdev')
-            sources.extend('pumpdev_' + str(i) for i in range(2, len(sol_urls) + 1))
+            sources.extend('pumpdev_' + str(i) for i in range(2, count + 1))
+        solana_urls = [x.strip() for x in os.getenv('SOLANA_WSS', '').split(',') if x.strip()]
+        if solana_urls:
+            sources.append('solana_logs')
+            sources.extend('solana_logs_' + str(i) for i in range(2, len(solana_urls) + 1))
     if bsc:
         if on('ENABLE_FLAP', '1'):
             raw_ws = os.getenv('BSC_WSS', 'default')

@@ -44,7 +44,7 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 4. 上游都没有可校验字节时（多见于刚发射，内容还没传播），只给 bitswap `PIN_RESCUE_WAIT` 秒，然后按 `RETRY_FAST`（默认 0.5/1/2/4/8 秒）短重试，再回到 `RETRY_MAX × RETRY_DELAY`。
 5. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片已验证可读；pin 可能仍后台收尾）。
 
-上游内容不需要信任：所有写入 Kubo 的字节都按 CID 校验过。pump.fun/Flap 事件分别使用 `pump.mypinata.cloud`/`flap.mypinata.cloud` 作为额外资速上游；它们只提供候选字节，不因发射台域名而跳过校验。带 path 的引用（`CID/xx.png`）和非 IPFS URL 保持旧逻辑。
+上游内容不需要信任：所有写入 Kubo 的字节都按 CID 校验过。pump.fun/Flap 事件分别使用 `pump.mypinata.cloud`/`flap.mypinata.cloud` 作为额外竞速上游；它们只提供候选字节，不因发射台域名而跳过校验。带 path 的引用（`CID/xx.png`）和非 IPFS URL 保持旧逻辑。
 
 ## 外部 Kubo 与持久化调优
 
@@ -163,7 +163,7 @@ Kubo 不在本 compose 里。fetchd 容器需要能访问 Kubo 的 RPC（默认 
 | 链 | 优先路径 | 兜底路径 |
 |---|---|---|
 | BSC | `SHRINE_BNB_WS` 发射台 launch 流（Flap，免 key，事件自带 metadata CID）+ `BSC_WSS` 订阅 Flap Portal `TokenCreated`，两路按 token 去重 | `BSC_RPC` HTTP 轮询；Four.meme API 可开关 |
-| Solana | `PUMPPORTAL_WS` 订阅 new token（PumpPortal/PumpDev 兼容格式） | Chord `/v1/chains/solana/tokens?sort=new` 轮询 |
+| Solana | `PUMPPORTAL_WS` 订阅 new token（PumpPortal/PumpDev 兼容格式）；`SOLANA_WSS` 用标准 Solana `logsSubscribe` 按 pump.fun program 过滤 processed 创建日志 | Chord `/v1/chains/solana/tokens?sort=new` 轮询 |
 | Robinhood Chain | 暂无带 metadata 的实时流 | Chord `/v1/rh/tokens` 轮询，默认只取 `meme` tag |
 
 调研过但没接入的发射台流：pump.fun 前端 NATS（`prod-v2.nats.realtime.pump.fun`）能鉴权但 `newCoinCreated.prod` 已无消息；pump.fun Socket.IO 返回 404/530；Shrine 的 Four.meme 事件和 Robinhood 事件不带 IPFS metadata（Four.meme 图片是 HTTPS）。
@@ -183,7 +183,8 @@ Kubo 不在本 compose 里。fetchd 容器需要能访问 Kubo 的 RPC（默认 
 |---|---|---|
 | `BSC_RPC` | `https://bsc-rpc.publicnode.com` | BSC HTTP RPC；未配置 WSS 时使用 |
 | `BSC_WSS` | 空 | BSC WebSocket RPC；配置后优先于 HTTP polling |
-| `PUMPPORTAL_WS` | 空 | Solana PumpPortal/PumpDev 兼容 WS；配置后启用实时订阅 |
+| `PUMPPORTAL_WS` | 空 | Solana PumpPortal/PumpDev 兼容 WS，逗号分隔多源；配置后启用实时订阅 |
+| `SOLANA_WSS` | 空 | 标准 Solana JSON-RPC WS，逗号分隔多源；按 pump.fun program 过滤 processed `logsSubscribe`，不是 pending/mempool 订阅 |
 | `CHORD_BASE_URL` | `https://api.getchord.xyz` | Solana/Robinhood 轮询兜底源 |
 | `ROBINHOOD_TAGS` | `meme` | Robinhood token tag 过滤，逗号分隔；设空表示不过滤 |
 | `ENABLE_BSC` / `ENABLE_SOLANA` / `ENABLE_ROBINHOOD` | `1` | 数据源总开关 |
