@@ -152,6 +152,12 @@ func TestTaskUpstreamValidation(t *testing.T) {
 			t.Fatal(upstream, w.Code)
 		}
 	}
+	w := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"cid":%q,"kind":"metadata","source":"platform","priority":"speculative","upstream":"flap"}`, key.String())
+	handler(w, httptest.NewRequest("POST", "/v1/tasks", strings.NewReader(body)))
+	if w.Code != 200 {
+		t.Fatal("platform upstream", w.Code)
+	}
 	for _, body := range []string{
 		fmt.Sprintf(`{"cid":%q,"kind":"image","source":"solana","priority":"confirmed","upstream":"https://evil.example"}`, key.String()),
 		fmt.Sprintf(`{"cid":%q,"kind":"image","source":"ipni","priority":"speculative","upstream":"pump"}`, key.String()),

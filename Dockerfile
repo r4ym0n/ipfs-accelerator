@@ -2,10 +2,14 @@ FROM golang:1.26.12 AS builder
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/accelerator ./cmd/accelerator
+COPY cmd/bsc-blockfeed ./cmd/bsc-blockfeed
 COPY internal/engine ./internal/engine
+COPY internal/chainfeed ./internal/chainfeed
 COPY internal/pinning ./internal/pinning
 COPY internal/retrieval ./internal/retrieval
-RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/acceleratord ./cmd/accelerator
+# BSC chainfeed types pull BLS code that requires cgo; netgo+static keeps release binaries portable.
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/acceleratord ./cmd/accelerator \
+    && CGO_ENABLED=1 GOTOOLCHAIN=local go build -tags netgo -mod=readonly -trimpath -ldflags="-s -w -linkmode external -extldflags=-static" -o /out/bsc-blockfeed ./cmd/bsc-blockfeed
 
 FROM builder AS kubo-builder
 COPY tests/tools/ab-kubo ./tests/tools/ab-kubo
@@ -17,7 +21,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp
 WORKDIR /app
 COPY deploy/production/requirements.lock deploy/production/logo.lock /tmp/
 RUN command -v openssl && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.lock -r /tmp/logo.lock && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
-COPY --from=builder --chown=10001:10001 /out/acceleratord /app/
+COPY --from=builder --chown=10001:10001 /out/acceleratord /out/bsc-blockfeed /app/
 COPY --chown=10001:10001 services/field/unified.py services/field/logo.py services/field/ab.py services/field/bsc.py services/field/logo_feed.py services/field/service.py services/field/start.py services/field/settings.py services/field/telemetry.py services/field/ads.py services/field/ad_images.py services/field/health.py services/fetchd/src/fetchd*.py services/field/watch.py services/field/probe.py /app/
 USER 10001:10001
 ENTRYPOINT ["python","start.py"]

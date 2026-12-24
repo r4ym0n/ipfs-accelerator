@@ -1,4 +1,6 @@
 """Launchpad, chain and polling input adapters."""
+import http.client
+import ipaddress
 import json
 import logging
 import threading
@@ -61,6 +63,8 @@ def source_chain(name):
     return "unknown"
 
 def source_kind(src):
+    if isinstance(src, SignalStreamSource):
+        return "ndjson_stream"
     endpoint = source_endpoint(src)
     if endpoint.startswith(("ws://", "wss://")) or getattr(src, "wss_url", ""):
         return "websocket"
@@ -124,6 +128,139 @@ class PollingSource(threading.Thread):
 
     def tick(self):
         raise NotImplementedError
+
+
+def int_row(row, name):
+    try:
+        return int(row.get(name) or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
+
+def stream_signal(row, default_chain="bsc"):
+    """Convert one trusted local NDJSON row to the first-layer Signal contract."""
+    if not isinstance(row, dict) or row.get("type") != "signal":
+        return None
+    kind = row.get("kind") if isinstance(row.get("kind"), str) else ""
+    trust = row.get("trust") if isinstance(row.get("trust"), str) else ""
+    # This loopback transport is only for unbound adapter hints. A confirmed
+    # token binding must enter through a source that validates that evidence;
+    # calldata/NewBlock adapters must never mint token ownership here.
+    if kind not in SIGNAL_KINDS or trust not in (TRUST_SPECULATIVE, TRUST_HINT):
+        return None
+    cid = row.get("cid") if isinstance(row.get("cid"), str) else ""
+    if cid and not supported_root(cid):
+        return None
+    key = row.get("key") or row.get("tx_hash") or row.get("request_id") or cid
+    if not isinstance(key, str) or not key or len(key) > 256:
+        return None
+    event_key = row.get("event_key") if isinstance(row.get("event_key"), str) and row.get("event_key") else key
+    seen_ms = int_row(row, "seen_ms") or int_row(row, "observed_ms") or now_ms()
+    return Signal(
+        source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else "newblock",
+        chain=row.get("chain") if isinstance(row.get("chain"), str) and row.get("chain") else default_chain,
+        key=key, event_key=event_key, seen_ms=seen_ms, received_ns=time.monotonic_ns(),
+        image_ref=row.get("image_ref") if isinstance(row.get("image_ref"), str) else "",
+        metadata_ref=row.get("metadata_ref") if isinstance(row.get("metadata_ref"), str) else "",
+        upstream_gateway=row.get("upstream_gateway") if isinstance(row.get("upstream_gateway"), str) else "",
+        event_ts=int_row(row, "event_ts"), kind=kind, trust=trust, cid=cid,
+    )
+
+
+def loopback_http_parts(url):
+    u = urllib.parse.urlsplit(url)
+    if u.scheme != "http" or not u.hostname or u.username is not None or u.password is not None:
+        raise ValueError("expected loopback http URL")
+    if u.hostname.lower() != "localhost":
+        try:
+            addr = ipaddress.ip_address(u.hostname)
+        except ValueError as exc:
+            raise ValueError("expected loopback http URL") from exc
+        if not addr.is_loopback:
+            raise ValueError("expected loopback http URL")
+    path = u.path or "/"
+    if u.query:
+        path += "?" + u.query
+    return u, path
+
+
+class SignalStreamSource(threading.Thread):
+    """Consume a local first-layer adapter's NDJSON stream into unified admission.
+
+    The stream is intentionally loopback-only. It carries already decoded signals;
+    this class does not parse chain transactions or create token ownership.
+    """
+
+    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc"):
+        super().__init__(daemon=True, name=name)
+        self.q = q
+        self.store = store
+        self.endpoint = url
+        self.chain = chain
+        self.signal_sources = ("newblock",)
+        self.source_spec = SourceSpec(chain, "ndjson_stream", tuple(
+            (kind, trust) for kind in SIGNAL_KINDS for trust in (TRUST_SPECULATIVE, TRUST_HINT)
+        ))
+        self.last_error = ""
+        loopback_http_parts(url)
+
+    def emit(self, signal):
+        return emit_signal(self.q, self.store, self.name, signal)
+
+    def connected(self):
+        self.last_error = ""
+        self.store.incr(self.name + "_connected")
+        self.store.incr("feed_connections_" + self.chain + "_" + self.name)
+        log.info("signal stream connected source=%s endpoint=%s", self.name,
+                 endpoint_authority(self.endpoint))
+
+    def listen(self):
+        u, path = loopback_http_parts(self.endpoint)
+        conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=30)
+        try:
+            conn.request("GET", path, headers={"Accept": "application/x-ndjson", **UA})
+            res = conn.getresponse()
+            if res.status != 200:
+                raise ValueError("stream status " + str(res.status))
+            # The connection timeout also applies to reads. The Go producer emits
+            # heartbeats more often than this, so a read timeout means the stream stalled.
+            self.connected()
+            while True:
+                line = res.readline(65537)
+                if not line:
+                    raise EOFError("stream closed")
+                if len(line) > 65536:
+                    raise ValueError("stream line too large")
+                try:
+                    row = json.loads(line)
+                    signal = stream_signal(row, default_chain=self.chain)
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    self.store.incr(self.name + "_bad_signal")
+                    continue
+                if signal is None:
+                    continue
+                platform = row.get("platform") if isinstance(row.get("platform"), str) else ""
+                log.info("intake signal source=%s platform=%s kind=%s trust=%s cid=%s key=%s",
+                         signal.source, platform, signal.kind, signal.trust,
+                         signal.cid[:16], signal.key[:80])
+                self.emit(signal)
+        finally:
+            conn.close()
+
+    def run(self):
+        backoff = 1.0
+        log.info("source started name=%s endpoint=%s", self.name, endpoint_authority(self.endpoint))
+        while True:
+            try:
+                self.listen()
+                self.last_error = "disconnected"
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+            self.store.incr(self.name + "_errors")
+            log.warning("signal stream reconnecting source=%s error=%s retry_s=%.0f",
+                        self.name, self.last_error, backoff)
+            time.sleep(backoff)
+            backoff = min(30.0, backoff * 2)
 
 class SolanaChordSource(PollingSource):
     signal_sources = ("chord-new",)

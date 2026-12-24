@@ -61,6 +61,7 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 产品主干 ownership 压平为 **Intake → Acquisition → Serving/Retention** 三层，见 [架构 ownership](docs/ARCHITECTURE.md)。早期 L0–L5 只是研究分析框架，不再作为代码分层目标。
 
 - `cmd/accelerator` 装配并构建唯一常驻二进制 `acceleratord`。
+- `cmd/bsc-blockfeed` 和 `internal/chainfeed` 是 BSC 第一层 Intake source adapter：`chainfeed/bsc` 只做标准 eth/68 `NewBlock` consumer，`chainfeed/platforms` 解码 Flap/Four.meme/GraFun calldata，`chainfeed` 输出带 `trust=speculative` 的统一 `Signal`，可经 loopback NDJSON stream 接入统一 admission。bsc-gateway 保持纯同步推送，不承载平台解析；该模块不直接下载、pin 或绑定 token。
 - `internal/engine` 当前是过渡中的 Acquisition + Serving 实现，仍混合下载编排、raw gateway、fallback 和 cache；后续整理按三层 ownership 收敛，不再增加架构层。
 - `internal/retrieval` 是 Acquisition 内部实现：direct Bitswap peer race/batch、验证、完整 UnixFS block set 和 provider health。
 - `internal/pinning` 是 Serving/Retention 内部实现：`pin/add` 生命周期、去重、补 pin 和后台重试。

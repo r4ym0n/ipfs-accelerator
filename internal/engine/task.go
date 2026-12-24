@@ -128,7 +128,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			return
 		}
 		if req.Upstream != "" {
-			validSource := req.Source == "solana" || req.Source == "bsc" || req.Source == "retry"
+			validSource := req.Source == "solana" || req.Source == "bsc" || req.Source == "retry" || req.Source == "platform"
 			if !validSource || (req.Upstream != "pump" && req.Upstream != "flap") {
 				http.Error(w, "invalid upstream", 400)
 				return

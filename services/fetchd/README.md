@@ -36,7 +36,7 @@ Python 控制面按职责拆分，`fetchd.py` 只保留兼容入口和导出：
 | `fetchd_core.py` | SourceSpec/Signal/Candidate 类型、CID/multihash/CAR 校验、链上事件编码 |
 | `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、legacy pin 原语 |
 | `fetchd_store.py` | SQLite 状态、跨源去重、unbound 限速/短期去重、唯一 admission 入队边界 |
-| `fetchd_ingest.py` | launchpad/链上/polling source adapters、SourceSpec 声明和 source race 描述 |
+| `fetchd_ingest.py` | launchpad/链上/polling/本地 NDJSON signal source adapters、SourceSpec 声明和 source race 描述 |
 | `fetchd_processor.py` | token 绑定、metadata→image 编排、重试、预热 worker |
 | `fetchd_control.py` | CLI、运行 wiring、health/metrics、进程入口 |
 
@@ -189,6 +189,7 @@ Kubo 不在加速器 Compose 里。加速器容器需要能访问 Kubo 的 RPC�
 | `ROBINHOOD_TAGS` | `meme` | Robinhood token tag 过滤，逗号分隔；设空表示不过滤 |
 | `ENABLE_BSC` / `ENABLE_SOLANA` / `ENABLE_ROBINHOOD` | `1` | 数据源总开关 |
 | `ENABLE_FOURMEME` | `0` | Four.meme API 默认关闭：直连可能遇到 Cloudflare/地域 403 |
+| `ENABLE_BSC_NEWBLOCK` / `BSC_NEWBLOCK_TARGET` | `0` / 空 | 可选 BSC NewBlock sidecar；target 为纯同步 gateway 的 enode，calldata 只产生 speculative signal |
 | `SOLANA_CHORD_POLL` | `1` | 即使配置了 Solana WS，也保留 Chord 补偿轮询 |
 | `WORKERS` | `4` | 并发取图 worker 数 |
 | `QUEUE_SIZE` | `500` | 内存队列长度，满了丢弃并计数 |

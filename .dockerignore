@@ -2,7 +2,10 @@
 !go.mod
 !go.sum
 !cmd/accelerator/*.go
+!cmd/bsc-blockfeed/*.go
 !internal/engine/*.go
+!internal/chainfeed/*.go
+!internal/chainfeed/**/*.go
 !internal/pinning/*.go
 !internal/retrieval/*.go
 !services/field/*.py

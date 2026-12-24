@@ -23,7 +23,7 @@ def candidate(meta=META, image=IMG, source='shrine-bnb'):
 @pytest.fixture
 def setup(tmp_path):
     calls = queue.Queue()
-    def send(path, api, cid, limit, timeout, source):
+    def send(path, api, cid, limit, timeout, source, **kwargs):
         calls.put((cid, limit, source))
         return f.FetchResult(200, b'', 1)
     store = service.FieldStore(str(tmp_path/'test.db'))

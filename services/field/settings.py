@@ -130,7 +130,7 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
-                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME'):
+                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME', 'ENABLE_BSC_NEWBLOCK'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
@@ -174,8 +174,25 @@ def config():
                 except ValueError:
                     hint = 'expected comma-separated wss URLs' if name == 'BSC_WSS' else 'expected '+scheme+' URL'
                     issues.append(dict(field=name,reason='invalid_endpoint',hint=hint))
-        elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME')):
+        elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME','ENABLE_BSC_NEWBLOCK')):
             issues.append(dict(field='ENABLE_BSC',reason='no_source',hint='enable at least one BSC source'))
+        if os.getenv('ENABLE_BSC_NEWBLOCK') == '1':
+            from urllib.parse import urlsplit
+            target = os.getenv('BSC_NEWBLOCK_TARGET', '')
+            items = [x.strip() for x in target.split(',')]
+            try:
+                if not target or not all(items):
+                    raise ValueError
+                for item in items:
+                    u = urlsplit(item)
+                    if (u.scheme != 'enode' or not re.fullmatch(r'[0-9a-fA-F]{128}', u.username or '')
+                            or u.password is not None or not u.hostname or not u.port
+                            or not 1 <= u.port <= 65535 or u.path not in ('', '/') or u.fragment
+                            or any(ch.isspace() for ch in item)):
+                        raise ValueError
+            except ValueError:
+                issues.append(dict(field='BSC_NEWBLOCK_TARGET', reason='invalid_endpoint',
+                                   hint='expected comma-separated enode://128hex@host:port URLs without spaces'))
     if os.getenv('ENABLE_GATEWAY')=='1':
         if os.getenv('IPFS_ACCELERATION_MODE','standard') not in ('standard','aggressive'):
             issues.append(dict(field='IPFS_ACCELERATION_MODE',reason='use_standard_or_aggressive'))
@@ -229,6 +246,8 @@ def effective_features():
             sources.append('shrine')
         if on('ENABLE_FOURMEME'):
             sources.append('fourmeme')
+        if on('ENABLE_BSC_NEWBLOCK'):
+            sources.append('newblock')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
     pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
     logo = 'off'
@@ -253,6 +272,8 @@ def effective_features():
         inactive['LOGO_PREHEAT'] = 'no_event_source' if not sources else 'no_logo_target'
     if not feed and on('ENABLE_BSC'):
         inactive['ENABLE_BSC'] = 'feed_disabled'
+    if on('ENABLE_BSC_NEWBLOCK') and not bsc:
+        inactive['ENABLE_BSC_NEWBLOCK'] = 'feed_disabled' if not feed else 'bsc_disabled'
     return dict(
         app_mode=os.getenv('APP_MODE', 'auto'),
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',

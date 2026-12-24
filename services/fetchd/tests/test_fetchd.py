@@ -4,6 +4,8 @@ import pytest
 import os
 import sys
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import fetchd
@@ -381,7 +383,6 @@ def test_unbound_cid_signal_prewarms_without_token(tmp_path):
 
 
 
-
 def test_unbound_intake_dedupes_repeated_content(tmp_path):
     import queue
     store = fetchd.Store(str(tmp_path / "state.sqlite"))
@@ -445,6 +446,131 @@ def test_register_sources_registers_declared_signal_aliases(tmp_path):
     rejected = store.admission(None, bad)
     assert rejected.reason == "undeclared_source_shape"
     assert store.snapshot()["intake"]["source_shape_rejected"] == 1
+
+
+def test_newblock_stream_signal_matches_unified_contract(tmp_path):
+    import queue
+    row = {
+        "type": "signal", "source": "newblock", "chain": "bsc", "platform": "flap",
+        "kind": fetchd.KIND_METADATA, "trust": fetchd.TRUST_SPECULATIVE,
+        "cid": CID, "metadata_ref": CID, "upstream_gateway": fetchd.FLAP_GATEWAY,
+        "key": "0xabc", "event_key": "0xabc", "tx_hash": "0xabc",
+        "event_ts": 1798100000, "seen_ms": 1798100000123,
+    }
+    sig = fetchd.stream_signal(row)
+    assert sig is not None
+    assert sig.source == "newblock" and sig.chain == "bsc" and sig.cid == CID
+    assert sig.key == sig.event_key == "0xabc" and sig.seen_ms == 1798100000123
+    assert sig.kind == fetchd.KIND_METADATA and sig.trust == fetchd.TRUST_SPECULATIVE
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    result = store.admission(queue.Queue(), sig)
+    assert not result.accepted and result.reason == "unbound_speculative"
+    assert result.metadata_hint_offered
+    assert store.speculative_hints.calls == [(CID, True)]
+
+
+def test_unbound_upstream_hint_reaches_speculative_sink(tmp_path):
+    import queue
+
+    class UpstreamSink:
+        def __init__(self):
+            self.calls = []
+
+        def offer_with_upstream(self, ref, upstream="", meta=True):
+            self.calls.append((ref, upstream, meta))
+            return True
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    sink = UpstreamSink()
+    store.speculative_hints = sink
+    sig = fetchd.Signal("newblock", "bsc", "0xabc", "0xabc", kind=fetchd.KIND_METADATA,
+                        trust=fetchd.TRUST_SPECULATIVE, cid=CID,
+                        upstream_gateway=fetchd.FLAP_GATEWAY)
+    result = store.admission(queue.Queue(), sig)
+    assert result.metadata_hint_offered
+    assert sink.calls == [(CID, fetchd.FLAP_GATEWAY, True)]
+
+
+def test_newblock_stream_input_validation():
+    row = {"type": "signal", "chain": "bsc", "kind": fetchd.KIND_METADATA,
+           "trust": fetchd.TRUST_SPECULATIVE, "cid": CID, "key": "0xabc"}
+    assert fetchd.stream_signal({**row, "trust": "confirmed"}) is None
+    assert fetchd.stream_signal({**row, "trust": "bad"}) is None
+    assert fetchd.stream_signal({**row, "cid": "not-a-cid"}) is None
+    assert fetchd.stream_signal({**row, "type": "hello"}) is None
+    with pytest.raises(ValueError):
+        fetchd.SignalStreamSource(None, None, "http://192.0.2.1:16061/events")
+    src = fetchd.SignalStreamSource(None, None, "http://127.0.0.1:16061/events")
+    assert src.endpoint.endswith("/events")
+    row = fetchd.describe_source(src)
+    assert row["chain"] == "bsc" and row["kind"] == "ndjson_stream"
+    assert row["binds_tokens"] is False
+    assert "metadata/speculative" in row["signals"]
+
+
+def test_newblock_stream_source_registration_covers_wire_source(tmp_path):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    src = fetchd.SignalStreamSource(None, store, "http://127.0.0.1:16061/events")
+    fetchd.register_sources([src])
+    assert store.source_specs["bsc-newblock"] is src.source_spec
+    assert store.source_specs["newblock"] is src.source_spec
+
+
+def test_signal_stream_source_consumes_chunked_ndjson(tmp_path):
+    import http.server
+    import queue
+    import threading
+    row = json.dumps({"type": "signal", "source": "newblock", "chain": "bsc",
+                      "kind": fetchd.KIND_METADATA, "trust": fetchd.TRUST_SPECULATIVE,
+                      "cid": CID, "metadata_ref": CID, "key": "0xabc", "seen_ms": 1}).encode() + b"\n"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for line in [b'{"type":"hello"}\n', row]:
+                self.wfile.write(b"%x\r\n" % len(line) + line + b"\r\n")
+                self.wfile.flush()
+            self.wfile.write(b"0\r\n\r\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        store = fetchd.Store(str(tmp_path / "state.sqlite"))
+        store.speculative_hints = HintSink()
+        src = fetchd.SignalStreamSource(queue.Queue(), store,
+                                        f"http://127.0.0.1:{server.server_port}/events")
+        with pytest.raises(EOFError):
+            src.listen()
+        assert store.speculative_hints.calls == [(CID, True)]
+        assert store.snapshot()["counters"]["bsc-newblock_connected"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_speculative_upstream_hint_reaches_engine_task():
+    import threading
+    done = threading.Event()
+    calls = []
+
+    def send(path, api, cid, limit, timeout, **kwargs):
+        calls.append((cid, limit, kwargs))
+        done.set()
+        return fetchd.FetchResult(200, b"", 1, winner="direct", via="direct")
+
+    hints = fetchd.EarlyRoots("socket", "api", send=send, source="platform")
+    assert hints.offer_with_upstream(CID, fetchd.FLAP_GATEWAY, meta=True)
+    assert done.wait(1)
+    assert calls[0][2]["upstream"] == fetchd.FLAP_GATEWAY
+    assert calls[0][2]["source"] == "platform"
 
 
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
