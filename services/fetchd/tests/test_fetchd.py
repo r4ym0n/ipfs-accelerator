@@ -419,6 +419,57 @@ def test_unbound_intake_rate_limit_is_per_source_and_trust(tmp_path, monkeypatch
     assert intake["unbound_rate_limited_ipni:speculative"] == 1
 
 
+def intake_row(rows, **want):
+    for row in rows:
+        if all(row.get(key) == value for key, value in want.items()):
+            return row
+    return None
+
+
+def test_intake_observability_tracks_unbound_coverage_and_lag(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    first = fetchd.Signal("newblock", chain="bsc", kind=fetchd.KIND_IMAGE,
+                          trust=fetchd.TRUST_SPECULATIVE, cid=CID, received_ns=1_000_000_000)
+    duplicate = fetchd.Signal("ipni", chain="ipni", kind=fetchd.KIND_IMAGE,
+                              trust=fetchd.TRUST_SPECULATIVE, cid=CID, received_ns=1_050_000_000)
+    assert store.admission(queue.Queue(), first).reason == "unbound_speculative"
+    assert store.admission(queue.Queue(), duplicate).reason == "unbound_duplicate"
+    intake = store.snapshot()["intake"]
+    assert intake_row(intake["result_stats"], source="newblock", reason="unbound_speculative")["count"] == 1
+    assert intake_row(intake["result_stats"], source="ipni", reason="unbound_duplicate")["count"] == 1
+    lag = intake_row(intake["lag_stats"], source="ipni", basis="image")
+    assert lag["count"] == 1 and lag["total_ms"] == 50
+    text = fetchd.render_fetchd_prometheus(store.snapshot())
+    assert 'reason="unbound_duplicate"} 1' in text
+    assert 'basis="image"} 50' in text
+
+
+def test_intake_observability_marks_unactionable_unbound_signal(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    sig = fetchd.Signal("newblock", chain="bsc", kind=fetchd.KIND_UNKNOWN,
+                        trust=fetchd.TRUST_SPECULATIVE, key="0xabc")
+    result = store.admission(queue.Queue(), sig)
+    assert result.reason == "unbound_no_ref"
+    row = intake_row(store.snapshot()["intake"]["result_stats"], source="newblock", reason="unbound_no_ref")
+    assert row["count"] == 1
+
+
+def test_intake_observability_tracks_confirmed_source_race(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    q = queue.Queue()
+    first = fetchd.Signal("one", "bsc", "0xabc", "0xabc", "S", event_key="tx1", received_ns=1_000_000_000)
+    duplicate = fetchd.Signal("two", "bsc", "0xabc", "0xabc", "S", event_key="tx2", received_ns=1_030_000_000)
+    assert store.admission(q, first).reason == "first"
+    assert store.admission(q, duplicate).reason == "duplicate_token"
+    intake = store.snapshot()["intake"]
+    assert intake_row(intake["result_stats"], source="one", reason="first")["count"] == 1
+    assert intake_row(intake["result_stats"], source="two", reason="duplicate_token")["count"] == 1
+    lag = intake_row(intake["lag_stats"], source="two", basis="token")
+    assert lag["count"] == 1 and lag["total_ms"] == 30
+
 def test_declared_source_spec_describes_signal_shape():
     src = fetchd.PumpPortalWSSource(None, None, "wss://user:secret@example.com/ws", name="pumpdev")
     row = fetchd.describe_source(src)
@@ -648,7 +699,13 @@ def test_render_fetchd_prometheus():
         "candidates": 6,
         "metadata_cache": 8,
         "intake": {"unbound_refs_admitted": 9, "unbound_duplicate": 2,
-                   "unbound_rate_limited": 1, "source_shape_rejected": 3, "unbound_dedupe_entries": 4},
+                   "unbound_rate_limited": 1, "source_shape_rejected": 3, "unbound_dedupe_entries": 4,
+                   "result_stats": [dict(chain="bsc", source="newblock", kind="metadata", trust="speculative",
+                                         reason="unbound_speculative", count=5),
+                                    dict(chain="ipni", source="ipni", kind="image", trust="speculative",
+                                         reason="unbound_rate_limited", count=1)],
+                   "lag_stats": [dict(chain="bsc", source="newblock", kind="metadata", trust="speculative",
+                                      basis="metadata", total_ms=120, count=3)]},
     })
     assert 'ipfs_fetchd_candidates_seen_total 7' in text
     assert 'ipfs_fetchd_feed_events_total{chain="solana",source="pumpdev"} 5' in text
@@ -666,6 +723,10 @@ def test_render_fetchd_prometheus():
     assert 'ipfs_fetchd_intake_unbound_rate_limited_total 1' in text
     assert 'ipfs_fetchd_intake_source_shape_rejected_total 3' in text
     assert 'ipfs_fetchd_intake_unbound_dedupe_entries 4' in text
+    assert 'ipfs_fetchd_intake_admissions_total{chain="bsc",source="newblock",kind="metadata",trust="speculative",reason="unbound_speculative"} 5' in text
+    assert 'ipfs_fetchd_intake_admissions_total{chain="ipni",source="ipni",kind="image",trust="speculative",reason="unbound_rate_limited"} 1' in text
+    assert 'ipfs_fetchd_intake_lag_ms_sum{chain="bsc",source="newblock",kind="metadata",trust="speculative",basis="metadata"} 120' in text
+    assert 'ipfs_fetchd_intake_lag_ms_count{chain="bsc",source="newblock",kind="metadata",trust="speculative",basis="metadata"} 3' in text
 
 
 def test_retry_delay_fast_then_slow():

@@ -368,6 +368,10 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 
 管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。copycat 容量看 ipfs_accelerator_copycat_entries 与 ipfs_accelerator_copycat_bytes（tier 为 hot、speculative、gateway）。pin 生命周期看 ipfs_accelerator_pin_events_total（start/ok/error/refresh/background_failed）。外部 HTTP 兜底看 ipfs_accelerator_fallback_triggered_total、fallback_won_total 与 fallback_results_total；内部 deadline 截止看 ipfs_accelerator_deadline_504_total，label 记录当时 flight、direct、filebase 和 pinata 状态。共享读取排队看 ipfs_accelerator_gateway_read_admissions_total、gateway_readers 与 gateway_read_queue_seconds；join/recent 是否真提前看 ipfs_accelerator_warm_joins_total 的 readiness，精确 warm_lead_ms 见 gateway_read 日志。同一端点还追加低基数 fetchd 指标：ipfs_fetchd_feed_events_total 按 chain/source 计有效输入事件，ipfs_fetchd_feed_connections_total 计连接或重连次数，ipfs_fetchd_preheat_total 按 chain/source/ok 计完成的预热尝试，另有 metadata parse cache、image 去重、本地命中和队列丢弃计数。site/地区不要写入实例 label，应由 Prometheus scrape target 或外部标签注入。
 
+第一层端到端观测使用两组低基数指标，均不带 CID、token 或 URL label：ipfs_fetchd_intake_admissions_total 按 chain/source/kind/trust/reason 记录统一 admission 输入和结果，重复、限速、队列满和未声明形状分别看 duplicate_*、unbound_duplicate、unbound_rate_limited、unbound_no_ref、queue_full、undeclared_source_shape；ipfs_fetchd_intake_lag_ms_sum/count 按 basis=token/image/metadata 统计同一 token 或内容首次出现后，后续来源落后的总毫秒和次数。GET /metrics 的 intake.result_stats、lag_stats 暴露同一组 JSON 明细。
+
+示例：source 首到覆盖看 sum by (source)(increase(ipfs_fetchd_intake_admissions_total{kind="token_event",reason="first"}[1h]))；平均落后毫秒看 sum by (source,basis)(increase(ipfs_fetchd_intake_lag_ms_sum[1h])) / sum by (source,basis)(increase(ipfs_fetchd_intake_lag_ms_count[1h]))；重复率用 duplicate_* / unbound_duplicate 与对应 source 总输入相除。lag 使用 fetchd 本机单调时钟比较 admission 可见先后，衡量对加速器实际可用的端到端提前量，不代表链上 blockTime；unbound 内容覆盖受短期 dedupe TTL 限制，适合比较同窗抢先/重复，不是永久唯一内容清单。
+
 ## 0.4 RC.2 高级开关
 
 - ENGINE_PROVIDER_RACE 默认 1。预热和网关共享 Peer 排序。普通块先发两路，45 ms 未返回则补发其余，明确失败立即补位。默认两 Peer 时仍全发。设 0 恢复旧调度。
