@@ -79,6 +79,19 @@ class Candidate:
     queued_ns: int = 0
 
 
+@dataclass(frozen=True)
+class Admission:
+    accepted: bool
+    reason: str
+    first_source: str = ""
+    first_ms: int = 0
+    lag_ms: int = 0
+
+
+class AdmissionFull(Exception):
+    pass
+
+
 @dataclass
 class FetchResult:
     status: int
@@ -758,6 +771,88 @@ class Store:
         return bool(self.image_hints and cand.chain in ("bsc", "solana") and cand.image_ref
                     and self.image_hints.offer(cand.image_ref, meta=False))
 
+    def after_admit(self, cand):
+        pass
+
+    def admission_event(self, event, cand, **fields):
+        pass
+
+    def _count_tx(self, key, n=1):
+        self.db.execute(
+            "insert into counters(key,value) values(?,?) on conflict(key) do update set value=value+?",
+            (key, n, n))
+
+    def admission(self, q, cand, counter_source=None):
+        """Persist source-event dedupe, token first-seen ownership and enqueue atomically."""
+        if cand.image_ref:
+            self.offer_image(cand)
+        source = cand.source or "unknown"
+        token = (cand.token or cand.key).lower()
+        token_key = cand.chain + ":" + token
+        event_key = cand.event_key or cand.key or token
+        source_key = source + ":" + event_key
+        seen_ms = cand.seen_ms or now_ms()
+        first_source = source
+        first_ms = seen_ms
+        lag_ms = 0
+        accepted = False
+        reason = "duplicate_event"
+        try:
+            with self.lock, self.db:
+                self._count_tx("feed_mints" if cand.chain == "solana" else
+                               "bsc_candidates" if cand.chain == "bsc" else cand.chain + "_candidates")
+                new_event = self.db.execute("insert or ignore into candidates values(?,?)",
+                                            (source_key, int(time.time()))).rowcount
+                if new_event:
+                    new_token = self.db.execute("insert or ignore into token_sources values(?,?,?)",
+                                                (token_key, source, seen_ms)).rowcount
+                    if new_token:
+                        reason = "first"
+                        accepted = True
+                        self._count_tx("token_first_" + source)
+                    else:
+                        row = self.db.execute(
+                            "select first_source,first_ms from token_sources where token_key=?",
+                            (token_key,)).fetchone()
+                        first_source, first_ms = row
+                        lag_ms = max(0, seen_ms - first_ms)
+                        self._count_tx("token_dup_" + source)
+                        self._count_tx("token_dup_lag_ms_" + source, lag_ms)
+                        self._count_tx("source_race_lag_ms_total", lag_ms)
+                        self._count_tx("source_race_lag_count")
+                        prior = self.db.execute("select status from tokens where token_key=?",
+                                                (token_key,)).fetchone()
+                        if first_source != source and prior and prior[0] == "failed":
+                            reason = "takeover"
+                            accepted = True
+                            self._count_tx("token_takeover")
+                        else:
+                            reason = "duplicate_token"
+                            self._count_tx("feed_duplicate")
+                    if accepted:
+                        self._count_tx((counter_source or source) + "_emitted")
+                        self._count_tx(cand.chain + "_admitted")
+                        queued = replace(cand, seen_ms=seen_ms, queued_ns=time.monotonic_ns())
+                        try:
+                            q.put_nowait(queued)
+                        except queue.Full:
+                            raise AdmissionFull()
+                else:
+                    self._count_tx("feed_duplicate")
+        except AdmissionFull:
+            self.incr("queue_dropped")
+            self.admission_event("queue_full", cand, source=source, token=token)
+            return Admission(False, "queue_full", first_source, first_ms, lag_ms)
+        if accepted:
+            try:
+                self.after_admit(queued)
+            except Exception:
+                log.exception("post-admission hook failed source=%s token=%s", source, token)
+        return Admission(accepted, reason, first_source, first_ms, lag_ms)
+
+    def admit(self, q, cand):
+        return self.admission(q, cand).accepted
+
     def __init__(self, path, metadata_cache_entries=10000):
         self.metadata_cache_entries = max(0, int(metadata_cache_entries or 0))
         parent = os.path.dirname(path)
@@ -1348,8 +1443,8 @@ def record_latency(cand, t):
         LATENCY.add("event_lag_ms.source." + cand.source, cand.seen_ms - cand.event_ts * 1000)
 
 
-def worker(q, args, store):
-    proc = Processor(args, store)
+def worker(q, args, store, processor_cls=Processor):
+    proc = processor_cls(args, store)
 
     def retry_later(cand):
         try:
@@ -1404,37 +1499,22 @@ def worker(q, args, store):
 
 def emit_candidate(q, store, source_name, cand):
     """先按来源事件去重，再按 token 跨来源去重：发射台 WS 与链上事件谁先到用谁，后到的只记领先量。"""
-    source_key = cand.source + ":" + (cand.event_key or cand.key)
-    if store.candidate_seen(source_key):
-        return False
-    cand = replace(cand, seen_ms=cand.seen_ms or now_ms())
+    result = store.admission(q, cand, counter_source=source_name)
     token = cand.token or cand.key
-    first, first_source, first_ms = store.token_first_seen(cand.chain, token, cand.source, cand.seen_ms)
-    if not first:
-        lag = cand.seen_ms - first_ms
-        store.incr("token_dup_" + cand.source)
-        store.incr("token_dup_lag_ms_" + cand.source, max(0, lag))
-        prior = store.token_get(cand.chain, token) or {}
-        if prior.get("status") != "failed" or first_source == cand.source:
-            log.info("candidate dup source=%s chain=%s token=%s first=%s lag_ms=%d",
-                     cand.source, cand.chain, token[:80], first_source, lag)
-            return False
+    if result.reason == "duplicate_token":
+        log.info("candidate dup source=%s chain=%s token=%s first=%s lag_ms=%d",
+                 cand.source, cand.chain, token[:80], result.first_source, result.lag_ms)
+    elif result.reason == "takeover":
         log.info("candidate takeover source=%s chain=%s token=%s first=%s failed",
-                 cand.source, cand.chain, token[:80], first_source)
-    else:
-        store.incr("token_first_" + cand.source)
-    try:
-        q.put_nowait(replace(cand, queued_ns=time.monotonic_ns()) if cand.received_ns else cand)
-        store.incr(source_name + "_emitted")
+                 cand.source, cand.chain, token[:80], result.first_source)
+    elif result.reason == "queue_full":
+        log.warning("queue full; dropped candidate source=%s chain=%s token=%s",
+                    cand.source, cand.chain, token[:80])
+    if result.accepted:
         log.info("candidate source=%s chain=%s token=%s symbol=%s image=%s metadata=%s",
                  cand.source, cand.chain, token[:80], cand.symbol[:40],
                  describe_ref(cand.image_ref), describe_ref(cand.metadata_ref))
-        return True
-    except queue.Full:
-        store.incr("queue_dropped")
-        log.warning("queue full; dropped candidate source=%s chain=%s token=%s",
-                    cand.source, cand.chain, token[:80])
-        return False
+    return result.accepted
 
 
 class PollingSource(threading.Thread):
@@ -2026,7 +2106,7 @@ def env_bool(name, default):
     return raw.lower() not in ("0", "false", "no", "off")
 
 
-def parse_args():
+def parse_args(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--early-ws-roots", action="store_true", help="start bounded direct work before the worker queue")
     ap.add_argument("--accelerator-socket", default=os.environ.get("ACCELERATOR_SOCKET", ""))
@@ -2072,16 +2152,16 @@ def parse_args():
     ap.add_argument("--chord-delta", action="store_true", help="skip the initial Solana Chord list on startup")
     ap.add_argument("--solana-chord-poll", action=argparse.BooleanOptionalAction,
                     default=env_bool("SOLANA_CHORD_POLL", True))
-    return ap.parse_args()
+    return ap.parse_args(argv)
 
 
-def solana_ws_sources(args, q, store):
+def solana_ws_sources(args, q, store, source_cls=None):
     """Build one source per comma-separated compatible Solana websocket endpoint."""
     urls = [x.strip() for x in args.pumpportal_ws.split(",") if x.strip()]
     if not urls:
         return []
     early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
-    source_cls = PumpPortalWSSource
+    source_cls = source_cls or PumpPortalWSSource
     base_name = getattr(source_cls, "default_source_name", "pumpportal-ws")
     out = []
     for i, url in enumerate(urls):
@@ -2090,21 +2170,23 @@ def solana_ws_sources(args, q, store):
     return out
 
 
-def main(bsc_factory=None):
+def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None, heartbeat_func=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    args = parse_args()
+    args = parse_args(argv)
     args.ipfs_fallback_gateways = [x.strip() for x in args.ipfs_fallback_gateways.split(",") if x.strip()]
     args.retry_fast = [float(x) for x in args.retry_fast.split(",") if x.strip()]
     log.info("starting fetchd workers=%d queue=%d", args.workers, args.queue_size)
     wait_ipfs(args.ipfs_api)
-    store = Store(args.state, metadata_cache_entries=args.metadata_cache_entries)
+    store_cls = store_cls or Store
+    processor_cls = processor_cls or Processor
+    store = store_cls(args.state, metadata_cache_entries=args.metadata_cache_entries)
     if args.early_ws_roots and args.accelerator_socket:
         store.image_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
     q = queue.Queue(maxsize=args.queue_size)
     started = time.time()
     for i in range(args.workers):
-        threading.Thread(target=worker, args=(q, args, store), daemon=True,
+        threading.Thread(target=worker, args=(q, args, store, processor_cls), daemon=True,
                          name=f"worker-{i}").start()
     sources = []
     if args.enable_bsc and bsc_factory:
@@ -2120,7 +2202,7 @@ def main(bsc_factory=None):
             sources.append(FourMemeSource(q, store, interval=args.fourmeme_interval,
                                           base_url=args.fourmeme_base))
     if args.enable_solana:
-        solana_sources = solana_ws_sources(args, q, store)
+        solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls)
         sources.extend(solana_sources)
         if args.solana_chord_poll or not solana_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,
@@ -2131,7 +2213,7 @@ def main(bsc_factory=None):
                                             base_url=args.chord_base, tags=rh_tags))
     for src in sources:
         src.start()
-    threading.Thread(target=heartbeat, args=(args, store, q), daemon=True, name="heartbeat").start()
+    threading.Thread(target=heartbeat_func or heartbeat, args=(args, store, q), daemon=True, name="heartbeat").start()
     server = make_health(args, store, q, started, sources)
     log.info("api listening bind=%s port=%d sources=%s", args.bind, args.port,
              ",".join(x.name for x in sources))

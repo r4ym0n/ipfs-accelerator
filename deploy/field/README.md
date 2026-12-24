@@ -123,6 +123,8 @@ Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 
 
 Solana 使用 PumpPortal/PumpDev 风格 subscribeNewToken。PREHEAT_SOLANA_WSS 可用英文逗号配置多个兼容端点并行订阅，按 mint 跨源去重，source 指标依次为 pumpdev、pumpdev-2。非兼容消息格式、Solana 链上 logsSubscribe 和任意程序/账户过滤尚不是生产配置项。
 
+入队边界只有 Store.admission：各来源先标准化为 Candidate，再由同一段逻辑完成来源事件去重、跨源 token 去重、失败接管判断、计数和队列写入。field 通过显式依赖注入替换 Store、Processor、Solana source 和 heartbeat，不再在启动时 monkeypatch fetchd 全局类或改写 sys.argv。
+
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
     curl -fsS http://127.0.0.1:18711/health
