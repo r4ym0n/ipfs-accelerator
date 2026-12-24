@@ -77,6 +77,7 @@ def test_rediscovered_backfill_edge_resumes_predecessors(monkeypatch):
         "b": ({"Entries": {}, "PreviousID": {"/": "c"}}, ""),
         "c": ({"Entries": {}, "PreviousID": {}}, ""),
     }
+    monkeypatch.setattr(obs, "http_session", lambda: object())
     monkeypatch.setattr(obs, "ipni_json", lambda _session, key: objects[key])
     monkeypatch.setattr(obs, "emit", lambda _row: None)
     scanned = {}

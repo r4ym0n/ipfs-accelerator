@@ -222,6 +222,13 @@ def decode_create_event(raw):
     return mint, uri
 
 
+
+def http_session():
+    import requests
+    session = requests.Session()
+    session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
+    return session
+
 class MetadataFetcher:
     def __init__(self, workers=4):
         self.pool = concurrent.futures.ThreadPoolExecutor(max_workers=workers)
@@ -241,9 +248,7 @@ class MetadataFetcher:
     def session(self):
         session = getattr(self.session_local, "session", None)
         if session is None:
-            import requests
-            session = requests.Session()
-            session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
+            session = http_session()
             self.session_local.session = session
         return session
 
@@ -337,9 +342,7 @@ def scan_ad(key, seen_at, source, status_info, stop, scanned, scanned_lock, dept
             return
         scanned[key] = depth
     rediscovered = previous_depth is not None
-    import requests
-    session = requests.Session()
-    session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
+    session = http_session()
     try:
         ad, lastmod = ipni_json(session, key)
         entries_key = (ad.get("Entries") or {}).get("/", "")
@@ -370,9 +373,7 @@ def scan_ad(key, seen_at, source, status_info, stop, scanned, scanned_lock, dept
 
 
 def scan_entries(seconds, stop):
-    import requests
-    session = requests.Session()
-    session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
+    session = http_session()
     seen = set()
     scanned = {}
     scanned_lock = threading.Lock()
