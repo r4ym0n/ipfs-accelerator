@@ -3,6 +3,7 @@
 !go.sum
 !cmd/accelerator/*.go
 !internal/engine/*.go
+!internal/pinning/*.go
 !services/field/*.py
 !deploy/production/requirements.lock
 !services/fetchd/src/fetchd*.py
