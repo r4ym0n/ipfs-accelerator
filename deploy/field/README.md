@@ -124,7 +124,7 @@ Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 
 
 Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun program，并按 processed commitment 解码创建事件。两路按 token 去重。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
 
-入队边界只有 Store.admission：各来源先标准化为 Candidate，再由同一段逻辑完成来源事件去重、跨源 token 去重、失败接管判断、计数和队列写入。field 通过显式依赖注入替换 Store、Processor、PumpDev source 和 heartbeat，不再在启动时 monkeypatch fetchd 全局类或改写 sys.argv。
+入队边界只有 Store.admission：各来源先标准化为 Candidate，再由同一段逻辑完成来源事件去重、跨源 token 去重、失败接管判断、计数和队列写入。field 通过显式依赖注入替换 Store、Processor、Solana sources、heartbeat 和 startup hook，不再在启动时 monkeypatch fetchd 全局类或改写 sys.argv。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -177,7 +177,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 仅绑定本机的查询服务不提供鉴权。健康检查包含 RPC id、网关 TCP、引擎 socket 和查询 API，不能证明源已连通、网关内容可读或两端点属于同一节点。不可达时等待并重试；运行中断开由健康检查和请求错误反映。请确认 heartbeat 中 mints 和 images 持续变化。仅在无新币时不增长不能判故障。
 
-默认 stdout 输出 JSON，按 mint 跟踪 ingress、preheat，feed_reconnect 记录断流，heartbeat 每 30 秒报告累计计数、队列和 fetchd 进程占用的 CPU 核数。LOG_LEVEL 支持 DEBUG、INFO、WARNING、ERROR。Docker 日志轮转默认 3 × 10 MB，通过 LOG_MAX_FILES 和 LOG_MAX_SIZE 设置。不要把原始日志发送到外部。
+默认 stdout 输出 JSON，按 mint 跟踪 ingress、preheat，feed_reconnect 记录断流，heartbeat 每 30 秒报告累计计数、队列和 fetchd 进程占用的 CPU 核数。启动时 feed_sources 列出实际启用的 source、类型、chain、starting 状态和脱敏 endpoint（只保留 scheme://host[:port]，不含凭据、路径或查询）；随后 feed_connected/feed_reconnect 按 source 报告 connected 或 reconnecting。LOG_LEVEL 支持 DEBUG、INFO、WARNING、ERROR。Docker 日志轮转默认 3 × 10 MB，通过 LOG_MAX_FILES 和 LOG_MAX_SIZE 设置。不要把原始日志发送到外部。
 
 |字段|说明|
 |---|---|

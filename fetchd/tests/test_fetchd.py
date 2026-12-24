@@ -294,11 +294,16 @@ def test_solana_ws_sources_accepts_explicit_source_class():
     class FieldLikeSource(fetchd.PumpPortalWSSource):
         default_source_name = "pumpdev"
 
+    class FieldLogsSource(fetchd.SolanaLogsWSSource):
+        pass
+
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example",
+                           solana_wss="wss://sol-one.example",
                            accelerator_socket="", ipfs_api="", early_ws_roots=False)
-    sources = fetchd.solana_ws_sources(args, None, None, source_cls=FieldLikeSource)
-    assert [type(x) for x in sources] == [FieldLikeSource, FieldLikeSource]
-    assert [x.name for x in sources] == ["pumpdev", "pumpdev-2"]
+    sources = fetchd.solana_ws_sources(args, None, None, source_cls=FieldLikeSource,
+                                       logs_source_cls=FieldLogsSource)
+    assert [type(x) for x in sources] == [FieldLikeSource, FieldLikeSource, FieldLogsSource]
+    assert [x.name for x in sources] == ["pumpdev", "pumpdev-2", "solana-logs-ws"]
 
 
 def test_cross_source_token_dedupe(tmp_path):
@@ -724,3 +729,19 @@ def test_split_ws_urls_dedupes():
     assert fetchd.split_ws_urls("wss://one.example, wss://two.example,wss://one.example") == [
         "wss://one.example", "wss://two.example"]
     assert fetchd.split_ws_urls("") == []
+
+
+def test_feed_source_description_sanitizes_endpoint():
+    from types import SimpleNamespace
+    src = SimpleNamespace(name="pumpdev", wss_url="wss://user:secret@example.com:443/ws?token=1")
+    row = fetchd.describe_source(src)
+    assert row == dict(source="pumpdev", chain="solana", kind="websocket",
+                       status="starting", endpoint="wss://example.com:443")
+    assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)
+
+    rpc = SimpleNamespace(name="bsc-flap-rpc", endpoint="",
+                          args=SimpleNamespace(bsc_rpc="https://user:secret@bsc.example:443/rpc?token=1"))
+    row = fetchd.describe_source(rpc)
+    assert row["chain"] == "bsc" and row["kind"] == "rpc_poll"
+    assert row["endpoint"] == "https://bsc.example:443"
+    assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)

@@ -354,6 +354,74 @@ def split_ws_urls(raw):
     return out
 
 
+def endpoint_authority(url):
+    """Return scheme://host[:port], never credentials, path, query or fragment."""
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        host = parsed.hostname
+        if not parsed.scheme or not host:
+            return ""
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        return parsed.scheme + "://" + host + ((":" + str(port)) if port else "")
+    except ValueError:
+        return ""
+
+
+def source_endpoint(src):
+    for attr in ("wss_url", "endpoint", "base_url"):
+        value = getattr(src, attr, "")
+        if value:
+            return value
+    args = getattr(src, "args", None)
+    if args:
+        if getattr(src, "name", "") == "bsc-flap-rpc":
+            return getattr(args, "bsc_rpc", "")
+        if getattr(src, "name", "") == "shrine-bnb":
+            return getattr(args, "shrine_bnb_ws", "")
+        if getattr(src, "name", "") == "fourmeme":
+            return getattr(args, "fourmeme_base", "https://four.meme/meme-api/v1")
+    return ""
+
+
+def source_chain(name):
+    if name.startswith(("pumpdev", "pumpportal", "solana")):
+        return "solana"
+    if name.startswith(("bsc", "shrine", "fourmeme")):
+        return "bsc"
+    if name.startswith("robinhood"):
+        return "robinhood"
+    return "unknown"
+
+
+def source_kind(src):
+    endpoint = source_endpoint(src)
+    if endpoint.startswith(("ws://", "wss://")) or getattr(src, "wss_url", ""):
+        return "websocket"
+    if getattr(src, "name", "").endswith("-rpc"):
+        return "rpc_poll"
+    if isinstance(src, PollingSource):
+        return "poll"
+    return "unknown"
+
+
+def describe_source(src):
+    row = dict(source=getattr(src, "name", type(src).__name__), chain=source_chain(getattr(src, "name", "")),
+               kind=source_kind(src), status="starting")
+    endpoint = endpoint_authority(source_endpoint(src))
+    if endpoint:
+        row["endpoint"] = endpoint
+    return row
+
+
+def source_startup(sources):
+    log.info("feed sources=%s", json.dumps([describe_source(src) for src in sources], separators=(",", ":")))
+
+
 def read_varint(buf, i):
     n = shift = 0
     while True:
@@ -1926,6 +1994,9 @@ class SolanaLogsWSSource(threading.Thread):
         self.early = early
         self.last_error = ""
 
+    def connected(self):
+        log.info("%s subscribed", self.name)
+
     def run(self):
         while True:
             try:
@@ -1953,7 +2024,7 @@ class SolanaLogsWSSource(threading.Thread):
                     if "result" not in ack:
                         raise ValueError("subscription rejected")
                     subscription = ack["result"]
-            log.info("%s subscribed", self.name)
+            self.connected()
             async for raw in ws:
                 try:
                     msg = json.loads(raw)
@@ -2290,7 +2361,7 @@ def parse_args(argv=None):
     return ap.parse_args(argv)
 
 
-def solana_ws_sources(args, q, store, source_cls=None):
+def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
     """Build PumpPortal-compatible and standard Solana websocket sources."""
     urls = split_ws_urls(args.pumpportal_ws)
     chain_urls = split_ws_urls(getattr(args, "solana_wss", ""))
@@ -2298,6 +2369,7 @@ def solana_ws_sources(args, q, store, source_cls=None):
         return []
     early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
     source_cls = source_cls or PumpPortalWSSource
+    logs_source_cls = logs_source_cls or SolanaLogsWSSource
     base_name = getattr(source_cls, "default_source_name", "pumpportal-ws")
     out = []
     for i, url in enumerate(urls):
@@ -2305,11 +2377,12 @@ def solana_ws_sources(args, q, store, source_cls=None):
         out.append(source_cls(q, store, url, early, name=name))
     for i, url in enumerate(chain_urls):
         name = "solana-logs-ws" if i == 0 else f"solana-logs-ws-{i + 1}"
-        out.append(SolanaLogsWSSource(q, store, url, early, name=name))
+        out.append(logs_source_cls(q, store, url, early, name=name))
     return out
 
 
-def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None, heartbeat_func=None):
+def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None,
+         solana_logs_source_cls=None, heartbeat_func=None, startup_func=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parse_args(argv)
@@ -2341,7 +2414,8 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
             sources.append(FourMemeSource(q, store, interval=args.fourmeme_interval,
                                           base_url=args.fourmeme_base))
     if args.enable_solana:
-        solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls)
+        solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls,
+                                           logs_source_cls=solana_logs_source_cls)
         sources.extend(solana_sources)
         if args.solana_chord_poll or not solana_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,
@@ -2350,6 +2424,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
         rh_tags = [x.strip() for x in args.robinhood_tags.split(",") if x.strip()]
         sources.append(RobinhoodChordSource(q, store, interval=args.robinhood_interval,
                                             base_url=args.chord_base, tags=rh_tags))
+    (startup_func or source_startup)(sources)
     for src in sources:
         src.start()
     threading.Thread(target=heartbeat_func or heartbeat, args=(args, store, q), daemon=True, name="heartbeat").start()
