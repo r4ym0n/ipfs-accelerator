@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -42,6 +43,33 @@ func unixClient(socket string) *http.Client {
 	}}
 }
 
+func localKuboHost(host string) bool {
+	ip := net.ParseIP(host)
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	if os.Getenv("IPFS_ALLOW_DOCKER0") != "1" || ip.To4() == nil || !ip.IsPrivate() || ip.String() != host {
+		return false
+	}
+	dev, err := net.InterfaceByName("docker0")
+	if err != nil {
+		return false
+	}
+	addrs, err := dev.Addrs()
+	if err != nil {
+		return false
+	}
+	for _, addr := range addrs {
+		if subnet, ok := addr.(*net.IPNet); ok && subnet.IP.To4() != nil {
+			return subnet.IP.Equal(ip)
+		}
+	}
+	return false
+}
+
 func validateKuboAPI(raw string) error {
 	if path, ok := strings.CutPrefix(raw, "unix://"); ok {
 		if !filepath.IsAbs(path) {
@@ -53,9 +81,8 @@ func validateKuboAPI(raw string) error {
 	if err != nil || u.Scheme != "http" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
 		return errors.New("Kubo API must be unix:// or plain http://loopback:port")
 	}
-	ip := net.ParseIP(u.Hostname())
-	if ip == nil || !ip.IsLoopback() || u.Port() == "" {
-		return errors.New("Kubo API must stay on loopback")
+	if !localKuboHost(u.Hostname()) || u.Port() == "" {
+		return errors.New("Kubo API must stay on loopback or approved docker0")
 	}
 	return nil
 }

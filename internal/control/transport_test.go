@@ -191,7 +191,7 @@ func TestValidateKuboAPI(t *testing.T) {
 	if err := validateKuboAPI("unix:///run/kubo.sock"); err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range []string{"https://127.0.0.1:5001", "http://8.8.8.8:5001", "http://127.0.0.1:5001/api", "unix://relative"} {
+	for _, raw := range []string{"https://127.0.0.1:5001", "http://8.8.8.8:5001", "http://172.17.0.1:5001", "http://127.0.0.1:5001/api", "unix://relative"} {
 		if err := validateKuboAPI(raw); err == nil {
 			t.Fatalf("%s accepted", raw)
 		}

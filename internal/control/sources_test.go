@@ -170,3 +170,11 @@ func TestFourMemeRowsAndStaticPath(t *testing.T) {
 		t.Fatal("bad EVM address validation")
 	}
 }
+
+func TestParsePumpPortalEventAcceptsMissingTxTypeLikeField(t *testing.T) {
+	event := map[string]any{"mint": "11111111111111111111111111111111", "uri": "ipfs://" + testMetaCID}
+	_, meta, _, _, ok := ParsePumpPortalEvent(event)
+	if !ok || meta != testMetaCID {
+		t.Fatalf("missing txType rejected meta=%q ok=%v", meta, ok)
+	}
+}

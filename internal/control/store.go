@@ -57,6 +57,10 @@ func (s *Store) Close() error { return s.db.Close() }
 func (s *Store) migrate() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	_, _ = s.db.Exec(`pragma journal_mode=WAL`)
+	if _, err := s.db.Exec(`pragma synchronous=FULL`); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(`
 create table if not exists candidates(
   source_key text primary key,

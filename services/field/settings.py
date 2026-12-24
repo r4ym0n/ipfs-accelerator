@@ -124,6 +124,7 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_endpoint',
                                hint='use HTTP loopback:port or set IPFS_ALLOW_DOCKER0=1 for the host docker0 private IPv4, no path'))
+    port = 0
     try:
         port = int(os.getenv('API_PORT', '18711'))
         if not 1024 <= port <= 65535:
@@ -145,7 +146,7 @@ def config():
                     int(url.rsplit(':', 1)[1]) == go_port for url in endpoints.values()):
                 raise ValueError
             endpoints['GO_API_PORT'] = f'http://127.0.0.1:{go_port}'
-        except (ValueError, UnboundLocalError):
+        except ValueError:
             issues.append(dict(field='GO_API_PORT', reason='invalid_or_conflicting_port',
                                hint='use 1024-65535 distinct from API_PORT and both Kubo ports'))
         if go_state_db() == '/data/state.sqlite':
