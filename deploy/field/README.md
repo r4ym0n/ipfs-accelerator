@@ -4,7 +4,7 @@
 
 ## 选择部署模式
 
-首次部署用 `cp -n .env.example .env`，设置 Kubo 地址和 APP_MODE。日常模板只有 15 项。高级参数按需从 `.env.advanced.example` 添加到同一个 .env，无需加载第二份文件。
+首次部署用 `cp -n .env.example .env`，设置 Kubo 地址和 APP_MODE。日常模板只有 18 项。高级参数按需从 `.env.advanced.example` 添加到同一个 .env，无需加载第二份文件。
 
 |APP_MODE|业务网关|事件订阅|IPNI|
 |---|---|---|---|
@@ -110,10 +110,11 @@ PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且�
 预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。pump.fun 与 Flap 分别额外使用 pump.mypinata.cloud、flap.mypinata.cloud 做已校验竞速上游；它们只提供候选字节，不跳过 CID 校验。
 
     PREHEAT_SOLANA=1
+    PREHEAT_PUMPDEV_WSS=wss://pumpdev.io/ws
+    PREHEAT_SOLANA_WSS=
     PREHEAT_BSC=1
     PREHEAT_FLAP=1
     PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
-    PREHEAT_SOLANA_WSS=wss://pumpdev.io/ws
     BSC_FLAP_STALL_SECONDS=120
     PREHEAT_BSC_RPC=https://bsc-rpc.publicnode.com
     PREHEAT_SHRINE=0
@@ -121,7 +122,7 @@ PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且�
 
 Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。BSC 的合约地址和事件主题目前固定为 Flap TokenCreated；没有通用 EVM filter 或 pending 交易订阅配置。
 
-Solana 使用 PumpPortal/PumpDev 风格 subscribeNewToken。PREHEAT_SOLANA_WSS 可用英文逗号配置多个兼容端点并行订阅，按 mint 跨源去重，source 指标依次为 pumpdev、pumpdev-2。非兼容消息格式、Solana 链上 logsSubscribe 和任意程序/账户过滤尚不是生产配置项。
+Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun program，并按 processed commitment 解码创建事件。两路按 token 去重。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -306,6 +307,8 @@ GATEWAY_PINATA_RPM=60
 |IPFS_ALLOW_DOCKER0|KUBO_ALLOW_DOCKER0|
 |IPFS_ACCELERATION_MODE|GATEWAY_MODE|
 |ENABLE_SOLANA|PREHEAT_SOLANA|
+|PUMPPORTAL_WS|PREHEAT_PUMPDEV_WSS|
+|SOLANA_WSS|PREHEAT_SOLANA_WSS|
 |ENABLE_BSC|PREHEAT_BSC|
 |ENABLE_FLAP|PREHEAT_FLAP|
 |ENABLE_SHRINE|PREHEAT_SHRINE|

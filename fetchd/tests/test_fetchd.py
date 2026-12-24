@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import sys
@@ -278,10 +279,11 @@ def test_shrine_candidate():
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
     from types import SimpleNamespace
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
+                           solana_wss="wss://sol-one.example",
                            accelerator_socket="", ipfs_api="", early_ws_roots=False)
     sources = fetchd.solana_ws_sources(args, None, None)
-    assert [x.name for x in sources] == ["pumpportal-ws", "pumpportal-ws-2"]
-    assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example"]
+    assert [x.name for x in sources] == ["pumpportal-ws", "pumpportal-ws-2", "solana-logs-ws"]
+    assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example", "wss://sol-one.example"]
     assert fetchd.solana_ws_sources(SimpleNamespace(pumpportal_ws="", accelerator_socket="",
                                                     ipfs_api="", early_ws_roots=False), None, None) == []
 
@@ -681,3 +683,31 @@ def test_chord_delta(monkeypatch):
     for _ in range(4):
         src.tick()
     assert [(x.token, x.image_ref) for x in emitted] == [("new", "b"), ("old", "c")]
+
+
+def test_pump_create_event_decode_and_logs_scope():
+    mint = bytes(range(32))
+    uri = "https://example.test/metadata.json"
+
+    def field(value):
+        raw = value.encode()
+        return len(raw).to_bytes(4, "little") + raw
+
+    payload = (fetchd.PUMP_CREATE_DISCRIMINATOR + field("Name") + field("SYM") + field(uri) + mint)
+    assert fetchd.decode_pump_create_event(payload) == (fetchd.b58encode(mint), uri)
+    assert fetchd.decode_pump_create_event(b"bad") is None
+    encoded = base64.b64encode(payload).decode()
+    inside = fetchd.pump_create_events_from_logs([
+        "Program " + fetchd.PUMP_PROGRAM + " invoke [1]",
+        "Program data: " + encoded,
+        "Program " + fetchd.PUMP_PROGRAM + " success",
+    ])
+    assert inside == [(fetchd.b58encode(mint), uri)]
+    outside = fetchd.pump_create_events_from_logs(["Program data: " + encoded])
+    assert outside == []
+
+
+def test_split_ws_urls_dedupes():
+    assert fetchd.split_ws_urls("wss://one.example, wss://two.example,wss://one.example") == [
+        "wss://one.example", "wss://two.example"]
+    assert fetchd.split_ws_urls("") == []
