@@ -1,13 +1,10 @@
 """Field release accepts configured Solana and BSC launch feeds."""
 import asyncio
 import logging
-import queue
-from dataclasses import replace
 from telemetry import emit
 import json
 import os
 import re
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -55,51 +52,18 @@ class FieldStore(f.Store):
              age_ms=round((time.monotonic_ns()-cand.received_ns)/1e6,3) if cand.received_ns else None)
         return offered
 
-    def admit(self, q, cand):
-        """Admission shared by all configured sources. Persist dedup and counters in one transaction."""
-        # A hint never owns token binding, even when the token queue rejects it.
-        if cand.image_ref:
-            self.offer_image(cand)
-        if q.full():
-            self.incr('queue_dropped')
-            emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
-            return False
-        key = cand.source + ':' + (cand.event_key or cand.key)
-        token = cand.chain + ':' + cand.token.lower()
-        with self.lock, self.db:
-            def count(name):
-                self.db.execute("insert into counters(key,value) values(?,1) "
-                                "on conflict(key) do update set value=value+1",(name,))
-            count('feed_mints' if cand.chain == 'solana' else 'bsc_candidates')
-            if not self.db.execute("insert or ignore into candidates values(?,?)",
-                                   (key,int(time.time()))).rowcount:
-                count('feed_duplicate')
-                return False
-            if not self.db.execute("insert or ignore into token_sources values(?,?,?)",
-                                   (token,cand.source,cand.seen_ms)).rowcount:
-                count('feed_duplicate')
-                return False
-            keys = ('token_first_'+cand.source, cand.source+'_emitted', cand.chain+'_admitted')
-            for k in keys:
-                count(k)
-        try:
-            q.put_nowait(replace(cand,queued_ns=time.monotonic_ns()))
-        except queue.Full:
-            # A retry can take the final slot while SQLite is syncing.
-            with self.lock, self.db:
-                self.db.execute("delete from candidates where source_key=?",(key,))
-                self.db.execute("delete from token_sources where token_key=?",(token,))
-                self.db.executemany("update counters set value=value-1 where key=?", [(k,) for k in keys])
-                count('queue_dropped')
-            emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,mint=cand.token if cand.chain=='solana' else None)
-            return False
+    def admission_event(self, event, cand, **fields):
+        if event == 'queue_full':
+            emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,
+                 mint=cand.token if cand.chain=='solana' else None)
+
+    def after_admit(self, cand):
         if self.logo_feed:
             meta = bool(cand.metadata_ref)
             cid = root(cand.metadata_ref if meta else cand.image_ref)
             if cid:
                 offered = self.logo_feed.offer(cid, meta=meta)
                 emit('logo_offer', chain=cand.chain, cid=cid, metadata=meta, offered=offered)
-        return True
 
 
 class Processor(f.Processor):
@@ -338,29 +302,33 @@ def bsc_sources(args, q, store):
     return bsc.sources(args,q,store,early,root)
 
 
-if __name__ == '__main__':
-    logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
-    f.heartbeat = heartbeat
-    f.Store = FieldStore
-    f.Processor = Processor
-    f.PumpPortalWSSource = Source
-    f.SolanaLogsWSSource = SolanaLogsSource
-    f.source_startup = startup_sources
-    pump_ws = os.getenv('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
-    sys.argv = ['fetchd','--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
-                '--no-solana-chord-poll','--pumpportal-ws',pump_ws,
-                '--queue-size','96','--workers','4','--pin-wait','8',
-                '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
-                '--retry-max','1','--ipfs-fallback-gateways','https://ipfs.filebase.io']
-    active = os.getenv('ENABLE_FEED','1') == '1'
-    if not active or os.getenv('ENABLE_SOLANA','1') != '1':
-        sys.argv.extend(['--no-enable-solana','--pumpportal-ws',''])
-    enabled = active and os.getenv('ENABLE_BSC') == '1'
-    flap = enabled and os.getenv('ENABLE_FLAP','1') == '1'
-    sys.argv.extend(['--enable-bsc' if enabled else '--no-enable-bsc',
-                     '--shrine-bnb-ws', f.SHRINE_BNB_WS if enabled and os.getenv('ENABLE_SHRINE')=='1' else ''])
+def runtime_argv(env):
+    pump_ws = env.get('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
+    argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
+            '--no-solana-chord-poll','--pumpportal-ws',pump_ws,
+            '--queue-size','96','--workers','4','--pin-wait','8',
+            '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
+            '--retry-max','1','--ipfs-fallback-gateways','https://ipfs.filebase.io']
+    active = env.get('ENABLE_FEED','1') == '1'
+    if not active or env.get('ENABLE_SOLANA','1') != '1':
+        argv.extend(['--no-enable-solana','--pumpportal-ws',''])
+    enabled = active and env.get('ENABLE_BSC') == '1'
+    flap = enabled and env.get('ENABLE_FLAP','1') == '1'
+    argv.extend(['--enable-bsc' if enabled else '--no-enable-bsc',
+                 '--shrine-bnb-ws', f.SHRINE_BNB_WS if enabled and env.get('ENABLE_SHRINE')=='1' else ''])
     if not flap:
-        sys.argv.extend(['--bsc-wss',''])
+        argv.extend(['--bsc-wss',''])
     if not enabled:
-        sys.argv.append('--no-enable-fourmeme')
-    f.main(bsc_factory=bsc_sources)
+        argv.append('--no-enable-fourmeme')
+    return argv
+
+
+def main():
+    logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
+    f.main(bsc_factory=bsc_sources, argv=runtime_argv(os.environ), store_cls=FieldStore,
+           processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
+           heartbeat_func=heartbeat, startup_func=startup_sources)
+
+
+if __name__ == '__main__':
+    main()

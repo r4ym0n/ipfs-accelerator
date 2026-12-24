@@ -288,6 +288,24 @@ def test_solana_ws_sources_accepts_comma_separated_endpoints():
                                                     ipfs_api="", early_ws_roots=False), None, None) == []
 
 
+def test_solana_ws_sources_accepts_explicit_source_class():
+    from types import SimpleNamespace
+
+    class FieldLikeSource(fetchd.PumpPortalWSSource):
+        default_source_name = "pumpdev"
+
+    class FieldLogsSource(fetchd.SolanaLogsWSSource):
+        pass
+
+    args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example",
+                           solana_wss="wss://sol-one.example",
+                           accelerator_socket="", ipfs_api="", early_ws_roots=False)
+    sources = fetchd.solana_ws_sources(args, None, None, source_cls=FieldLikeSource,
+                                       logs_source_cls=FieldLogsSource)
+    assert [type(x) for x in sources] == [FieldLikeSource, FieldLikeSource, FieldLogsSource]
+    assert [x.name for x in sources] == ["pumpdev", "pumpdev-2", "solana-logs-ws"]
+
+
 def test_cross_source_token_dedupe(tmp_path):
     import queue
     store = fetchd.Store(str(tmp_path / "state.sqlite"))

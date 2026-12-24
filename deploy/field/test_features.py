@@ -2,6 +2,7 @@ import os
 from unittest.mock import patch
 
 import pytest
+import service
 import settings
 
 
@@ -58,6 +59,15 @@ def test_invalid_engine_config(configured, name, value):
     with pytest.raises(settings.ConfigError) as err:
         configured(**{name: value})
     assert [i['field'] for i in err.value.issues] == [name]
+
+
+def test_runtime_argv_is_explicit():
+    argv = service.runtime_argv({'ENABLE_FEED': '1', 'ENABLE_BSC': '1', 'ENABLE_SOLANA': '0',
+                                 'PUMPPORTAL_WS': 'wss://one.example,wss://two.example'})
+    assert argv[argv.index('--pumpportal-ws') + 1] == 'wss://one.example,wss://two.example'
+    assert '--no-enable-solana' in argv and '--no-enable-robinhood' in argv
+    assert '--enable-bsc' in argv
+    assert service.runtime_argv({'ENABLE_FEED': '0'})[-1] == '--no-enable-fourmeme'
 
 
 def test_multiple_solana_websockets(configured):
