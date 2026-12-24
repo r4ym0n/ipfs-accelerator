@@ -5,7 +5,6 @@ import sys
 import time
 from collections import Counter
 
-import requests
 
 import importlib.util
 from pathlib import Path
@@ -39,6 +38,7 @@ def load_jobs(inp):
 
 
 def fetch_tx(rpc, tx):
+    import requests
     payload = {"jsonrpc": "2.0", "id": 1, "method": "eth_getTransactionByHash", "params": [tx]}
     reply = requests.post(rpc, json=payload, timeout=10).json()
     return reply.get("result")

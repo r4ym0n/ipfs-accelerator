@@ -19,7 +19,6 @@ import threading
 import time
 import urllib.request
 
-import requests
 import websockets
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
@@ -242,6 +241,7 @@ class MetadataFetcher:
     def session(self):
         session = getattr(self.session_local, "session", None)
         if session is None:
+            import requests
             session = requests.Session()
             session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
             self.session_local.session = session
@@ -337,6 +337,7 @@ def scan_ad(key, seen_at, source, status_info, stop, scanned, scanned_lock, dept
             return
         scanned[key] = depth
     rediscovered = previous_depth is not None
+    import requests
     session = requests.Session()
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
     try:
@@ -369,6 +370,7 @@ def scan_ad(key, seen_at, source, status_info, stop, scanned, scanned_lock, dept
 
 
 def scan_entries(seconds, stop):
+    import requests
     session = requests.Session()
     session.headers.update({"User-Agent": "ipfs-accelerator-lab/1"})
     seen = set()
