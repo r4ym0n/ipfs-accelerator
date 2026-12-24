@@ -2,7 +2,9 @@
 !go.mod
 !go.sum
 !cmd/accelerator/*.go
+!cmd/controlplane/*.go
 !internal/engine/*.go
+!internal/control/*.go
 !services/field/*.py
 !deploy/production/requirements.lock
 !services/fetchd/src/fetchd*.py
