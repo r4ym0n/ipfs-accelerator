@@ -70,6 +70,9 @@ func AdmitBSC(sink CandidateSink, early EarlyOfferer, feedName string, cand *Can
 }
 
 func connectedBSC(sink CandidateSink, name string) {
+	if sink.Sources != nil {
+		sink.Sources.Connected(name)
+	}
 	sink.Incr(name+"_connected", 1)
 	sink.Incr("feed_connections_bsc_"+name, 1)
 }
@@ -345,6 +348,9 @@ func (s *FourMemeSource) Run(ctx context.Context) {
 			err = errors.New("disconnected")
 		}
 		s.Sink.Incr(s.sourceName()+"_errors", 1)
+		if s.Sink.Sources != nil {
+			s.Sink.Sources.Error(s.sourceName(), err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return

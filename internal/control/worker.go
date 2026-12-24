@@ -62,6 +62,11 @@ func Worker(ctx context.Context, q chan Candidate, store *Store, transport Trans
 		case cand := <-q:
 			started := time.Now()
 			ok, err := processSafely(ctx, proc, cand)
+			outcome := "_failed"
+			if ok && err == nil {
+				outcome = "_ok"
+			}
+			_ = store.Incr("preheat_"+cand.Chain+"_"+cand.Source+outcome, 1)
 			if err != nil {
 				_ = store.Incr("worker_errors", 1)
 				log.Printf("worker error chain=%s token=%s error=%v", cand.Chain, cand.Token, err)
@@ -70,6 +75,7 @@ func Worker(ctx context.Context, q chan Candidate, store *Store, transport Trans
 				continue
 			}
 			if ok {
+				recordLatency(cand, proc.Trace)
 				continue
 			}
 			nextAttempt := cand.Attempt + 1

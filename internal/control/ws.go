@@ -90,6 +90,7 @@ func (w *wsConnection) close() error {
 func reconnect(ctx context.Context, name string, sink CandidateSink, initial, limit time.Duration, listen func(context.Context) error) {
 	backoff := initial
 	for {
+		started := time.Now()
 		err := listen(ctx)
 		if ctx.Err() != nil {
 			return
@@ -98,7 +99,13 @@ func reconnect(ctx context.Context, name string, sink CandidateSink, initial, li
 			err = errors.New("disconnected")
 		}
 		sink.Incr(name+"_errors", 1)
+		if sink.Sources != nil {
+			sink.Sources.Error(name, err.Error())
+		}
 		log.Printf("source reconnect name=%s error=%v retry_s=%s", name, err, backoff)
+		if sink.Sources != nil && sink.Sources.ConnectedSince(name, started) {
+			backoff = initial
+		}
 		select {
 		case <-ctx.Done():
 			return

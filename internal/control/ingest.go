@@ -1,15 +1,72 @@
 package control
 
-import "log"
+import (
+	"log"
+	"sync"
+	"time"
+)
 
 // EarlyOfferer is speculative CID prefill. It must not create token bindings.
 type EarlyOfferer interface {
 	Offer(ref string, meta bool) bool
 }
 
+type SourceStatus struct {
+	mu          sync.RWMutex
+	errors      map[string]string
+	connectedAt map[string]time.Time
+}
+
+func NewSourceStatus() *SourceStatus {
+	return &SourceStatus{errors: map[string]string{}, connectedAt: map[string]time.Time{}}
+}
+
+func (s *SourceStatus) Error(name, text string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.errors[name] = text
+	s.mu.Unlock()
+}
+
+func (s *SourceStatus) Connected(name string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	delete(s.errors, name)
+	s.connectedAt[name] = time.Now()
+	s.mu.Unlock()
+}
+
+func (s *SourceStatus) ConnectedSince(name string, since time.Time) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.RLock()
+	at, ok := s.connectedAt[name]
+	s.mu.RUnlock()
+	return ok && !at.Before(since)
+}
+
+func (s *SourceStatus) Errors() map[string]string {
+	out := map[string]string{}
+	if s == nil {
+		return out
+	}
+	s.mu.RLock()
+	for key, value := range s.errors {
+		out[key] = value
+	}
+	s.mu.RUnlock()
+	return out
+}
+
 type CandidateSink struct {
-	Store *Store
-	Queue chan Candidate
+	Store   *Store
+	Queue   chan Candidate
+	Sources *SourceStatus
 }
 
 func (s CandidateSink) Emit(cand Candidate, counterSource string) bool {

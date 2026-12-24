@@ -38,6 +38,9 @@ func (s *PumpPortalSource) Listen(ctx context.Context) error {
 	go ws.pingLoop(ctx)
 	s.Sink.Incr("feed_connected", 1)
 	s.Sink.Incr("feed_connections_solana_"+name, 1)
+	if s.Sink.Sources != nil {
+		s.Sink.Sources.Connected(name)
+	}
 	for {
 		raw, err := ws.readRaw()
 		if err != nil {
@@ -128,6 +131,9 @@ func (s *SolanaLogsSource) Listen(ctx context.Context) error {
 	go ws.pingLoop(ctx)
 	s.Sink.Incr("feed_connected", 1)
 	s.Sink.Incr("feed_connections_solana_"+name, 1)
+	if s.Sink.Sources != nil {
+		s.Sink.Sources.Connected(name)
+	}
 	for {
 		var msg map[string]any
 		if err := ws.readJSON(&msg); err != nil {

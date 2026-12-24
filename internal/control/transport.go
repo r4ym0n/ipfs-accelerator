@@ -138,6 +138,25 @@ func (t *RPCTransport) enginePost(ctx context.Context, path string, payload any,
 	return nil
 }
 
+func (t *RPCTransport) Metrics(ctx context.Context) ([]byte, error) {
+	ctx, cancel := contextTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://accelerator/v1/metrics", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := t.engine.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if res.StatusCode != 200 {
+		return nil, responseError("engine metrics", res, body)
+	}
+	return body, nil
+}
+
 func (t *RPCTransport) Warm(ctx context.Context, request WarmRequest) (WarmReceipt, error) {
 	payload := map[string]string{
 		"cid":      request.CID,

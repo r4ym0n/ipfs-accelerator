@@ -316,6 +316,7 @@ func (p *Processor) fetchMetadata(ctx context.Context, cand Candidate) (string, 
 }
 
 func (p *Processor) finish(cand Candidate, key, status, cidText string, nbytes int64, errorText, sourceURL string) error {
+	_ = p.store.Incr(cand.Chain+"_"+status, 1)
 	var ready *int64
 	if cand.SeenMS != 0 && status == "ok" {
 		v := nowMS() - cand.SeenMS
