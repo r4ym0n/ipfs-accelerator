@@ -110,6 +110,15 @@ def render_fetchd_prometheus(snapshot):
     if "unbound_dedupe_entries" in intake:
         add("ipfs_fetchd_intake_unbound_dedupe_entries", "Live unbound intake dedupe keys.", "gauge",
             intake["unbound_dedupe_entries"])
+    for row in intake.get("result_stats", ()):
+        labels = {key: row[key] for key in ("chain", "source", "kind", "trust", "reason")}
+        add("ipfs_fetchd_intake_admissions_total", "Unified admission outcomes by reason.", "counter", row["count"], labels)
+    for row in intake.get("lag_stats", ()):
+        labels = {key: row[key] for key in ("chain", "source", "kind", "trust", "basis")}
+        add("ipfs_fetchd_intake_lag_ms_sum", "Total milliseconds behind the first observed equivalent signal.", "counter",
+            row["total_ms"], labels)
+        add("ipfs_fetchd_intake_lag_ms_count", "Observations behind the first equivalent signal.", "counter",
+            row["count"], labels)
 
     for status, count in snapshot.get("images", {}).items():
         add("ipfs_fetchd_images", "Rows in the image result store by status.", "gauge", count, {"status": status})

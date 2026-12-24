@@ -66,7 +66,22 @@ class Store:
                 refs.append(item)
         return refs
 
-    def admit_unbound_refs(self, source, trust, refs):
+    def intake_key(self, cand):
+        return (cand.chain or "unknown", cand.source or "unknown", cand.kind or "unknown", cand.trust or "unknown")
+
+    def record_intake_lag(self, cand, basis, lag_ms):
+        key = self.intake_key(cand) + (basis,)
+        with self.intake_lock:
+            row = self.intake_lag_stats.setdefault(key, [0, 0])
+            row[0] += max(0.0, float(lag_ms or 0))
+            row[1] += 1
+
+    def record_admission(self, cand, result):
+        key = self.intake_key(cand)
+        with self.intake_lock:
+            self.intake_result_stats[key + (result.reason,)] += 1
+
+    def admit_unbound_refs(self, cand, refs):
         """Deduplicate and rate-limit unbound work atomically.
 
         Duplicates never consume rate tokens, and rate-limited references are not
@@ -74,22 +89,26 @@ class Store:
         """
         if not refs:
             return "ok", []
+        source = cand.source or "unknown"
+        trust = cand.trust or "unknown"
+        arrival_ns = cand.received_ns or time.monotonic_ns()
         now = time.monotonic()
+        duplicate_lags = []
         with self.intake_lock:
-            while self.unbound_seen and next(iter(self.unbound_seen.values())) <= now:
+            while self.unbound_seen and next(iter(self.unbound_seen.values()))[0] <= now:
                 self.unbound_seen.popitem(last=False)
-            unseen = []
-            local = set()
+            unseen, local = [], set()
             for ref, mode in refs:
                 key = image_key(ref) + ":" + mode
-                if key in local or (key in self.unbound_seen and self.unbound_seen[key] > now):
+                prior = self.unbound_seen.get(key)
+                if key in local or (prior and prior[0] > now):
                     self.intake_stats["unbound_duplicate"] += 1
+                    duplicate_lags.append((mode, max(0.0, (arrival_ns - (prior[1] if prior else arrival_ns)) / 1e6)))
                     continue
                 local.add(key)
                 unseen.append((ref, mode, key))
-            if not unseen:
-                return "duplicate", []
-            if self.unbound_rate > 0:
+            decision = "ok" if unseen else "duplicate"
+            if unseen and self.unbound_rate > 0:
                 bucket = source + ":" + trust
                 tokens, updated = self.unbound_buckets.get(bucket, (float(self.unbound_burst), now))
                 tokens = min(float(self.unbound_burst), tokens + max(0.0, now - updated) * self.unbound_rate)
@@ -97,17 +116,23 @@ class Store:
                     self.unbound_buckets[bucket] = (tokens, now)
                     self.intake_stats["unbound_rate_limited"] += 1
                     self.intake_stats["unbound_rate_limited_" + bucket] += 1
-                    return "rate_limited", []
-                self.unbound_buckets[bucket] = (tokens - 1.0, now)
-            if self.unbound_dedupe_seconds > 0:
-                expiry = now + self.unbound_dedupe_seconds
-                for _, _, key in unseen:
-                    self.unbound_seen[key] = expiry
-                    self.unbound_seen.move_to_end(key)
-                while len(self.unbound_seen) > self.unbound_dedupe_entries:
-                    self.unbound_seen.popitem(last=False)
-            self.intake_stats["unbound_refs_admitted"] += len(unseen)
-            return "ok", [(ref, mode) for ref, mode, _ in unseen]
+                    decision = "rate_limited"
+                else:
+                    self.unbound_buckets[bucket] = (tokens - 1.0, now)
+            if decision == "ok":
+                if self.unbound_dedupe_seconds > 0:
+                    expiry = now + self.unbound_dedupe_seconds
+                    for _, _, key in unseen:
+                        self.unbound_seen[key] = (expiry, arrival_ns)
+                        self.unbound_seen.move_to_end(key)
+                    while len(self.unbound_seen) > self.unbound_dedupe_entries:
+                        self.unbound_seen.popitem(last=False)
+                self.intake_stats["unbound_refs_admitted"] += len(unseen)
+        for mode, lag_ms in duplicate_lags:
+            self.record_intake_lag(cand, mode, lag_ms)
+        if decision != "ok":
+            return decision, []
+        return "ok", [(ref, mode) for ref, mode, _ in unseen]
 
     def register_source(self, name, spec):
         self.source_specs[name] = spec
@@ -137,8 +162,15 @@ class Store:
             (key, n, n))
 
     def admission(self, q, cand, counter_source=None):
-        """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
         cand = candidate_from_signal(cand)
+        if not cand.received_ns:
+            cand = replace(cand, received_ns=time.monotonic_ns())
+        result = self._admission(q, cand, counter_source)
+        self.record_admission(cand, result)
+        return result
+
+    def _admission(self, q, cand, counter_source=None):
+        """Validate Signal input, persist dedupe/ownership and enqueue a Candidate atomically."""
         source = cand.source or "unknown"
         if not self.validate_source_shape(cand):
             with self.intake_lock:
@@ -147,7 +179,9 @@ class Store:
             return Admission(False, "undeclared_source_shape", source, cand.seen_ms or now_ms())
         if cand.trust != TRUST_CONFIRMED:
             refs = self.unbound_refs(cand)
-            decision, allowed = self.admit_unbound_refs(source, cand.trust, refs)
+            if not refs:
+                return Admission(False, "unbound_no_ref", source, cand.seen_ms or now_ms())
+            decision, allowed = self.admit_unbound_refs(cand, refs)
             if decision == "rate_limited":
                 return Admission(False, "unbound_rate_limited", source, cand.seen_ms or now_ms())
             if decision == "duplicate":
@@ -189,12 +223,19 @@ class Store:
                         reason = "first"
                         accepted = True
                         self._count_tx("token_first_" + source)
+                        self.token_first_received[token_key] = cand.received_ns
+                        self.token_first_received.move_to_end(token_key)
+                        while len(self.token_first_received) > 10000:
+                            self.token_first_received.popitem(last=False)
                     else:
                         row = self.db.execute(
                             "select first_source,first_ms from token_sources where token_key=?",
                             (token_key,)).fetchone()
                         first_source, first_ms = row
                         lag_ms = max(0, seen_ms - first_ms)
+                        first_received = self.token_first_received.get(token_key)
+                        if first_received:
+                            self.record_intake_lag(cand, "token", max(0.0, (cand.received_ns - first_received) / 1e6))
                         self._count_tx("token_dup_" + source)
                         self._count_tx("token_dup_lag_ms_" + source, lag_ms)
                         self._count_tx("source_race_lag_ms_total", lag_ms)
@@ -248,6 +289,9 @@ class Store:
         self.unbound_seen = OrderedDict()
         self.unbound_buckets = {}
         self.intake_stats = Counter()
+        self.intake_result_stats = Counter()
+        self.intake_lag_stats = {}
+        self.token_first_received = OrderedDict()
         parent = os.path.dirname(path)
         if parent:
             os.makedirs(parent, exist_ok=True)
@@ -424,10 +468,19 @@ class Store:
             imgs = dict(self.db.execute("select status,count(*) from images group by status"))
             with self.intake_lock:
                 now = time.monotonic()
-                while self.unbound_seen and next(iter(self.unbound_seen.values())) <= now:
+                while self.unbound_seen and next(iter(self.unbound_seen.values()))[0] <= now:
                     self.unbound_seen.popitem(last=False)
                 intake = dict(self.intake_stats)
                 intake["unbound_dedupe_entries"] = len(self.unbound_seen)
+                intake["result_stats"] = [
+                    dict(chain=key[0], source=key[1], kind=key[2], trust=key[3], reason=key[4], count=value)
+                    for key, value in sorted(self.intake_result_stats.items())
+                ]
+                intake["lag_stats"] = [
+                    dict(chain=key[0], source=key[1], kind=key[2], trust=key[3], basis=key[4],
+                         total_ms=value[0], count=value[1])
+                    for key, value in sorted(self.intake_lag_stats.items())
+                ]
             return {"counters": counters, "images": imgs, "intake": intake,
                     "candidates": self.db.execute("select count(*) from candidates").fetchone()[0],
                     "metadata_cache": self.db.execute("select count(*) from metadata_cache").fetchone()[0]}
