@@ -75,6 +75,12 @@ func TestPumpPortalEventProductionParsing(t *testing.T) {
 		image != "ipfs://"+testImageCID || key != "sig" {
 		t.Fatalf("mint=%q meta=%q image=%q key=%q ok=%v", mint, meta, image, key, ok)
 	}
+	nested := map[string]any{"type": "new-token", "data": map[string]any{
+		"mint": "11111111111111111111111111111111", "uri": "ipfs://" + testMetaCID,
+	}}
+	if _, meta, _, _, ok = ParsePumpPortalEvent(nested); !ok || meta != testMetaCID {
+		t.Fatalf("nested new-token rejected meta=%q ok=%v", meta, ok)
+	}
 	event["uri"] = "https://example.com/metadata.json"
 	_, meta, _, _, ok = ParsePumpPortalEvent(event)
 	if !ok || meta != "" {

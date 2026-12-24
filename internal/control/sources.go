@@ -186,10 +186,11 @@ func ParsePumpPortalEvent(event map[string]any) (mint, metaCID, image, eventKey 
 		row = nested
 	}
 	txType := jsonString(row, "txType")
-	if txType != "" && txType != "create" {
-		return "", "", "", "", false
-	}
-	if jsonString(row, "type") != "" && txType == "" {
+	if txType != "" {
+		if txType != "create" {
+			return "", "", "", "", false
+		}
+	} else if jsonString(event, "type") != "new-token" {
 		return "", "", "", "", false
 	}
 	mint = jsonString(row, "mint", "token")
