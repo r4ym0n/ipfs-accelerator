@@ -217,6 +217,8 @@ class Processor(f.Processor):
 
 
 class Source(f.PumpPortalWSSource):
+    default_source_name = 'pumpdev'
+
     def run(self):
         while True:
             try:
@@ -231,8 +233,8 @@ class Source(f.PumpPortalWSSource):
         async with websockets.connect(self.wss_url, open_timeout=10, max_size=2<<20) as ws:
             await ws.send(json.dumps({'method':'subscribeNewToken'}))
             self.store.incr('feed_connected')
-            self.store.incr('feed_connections_solana_pumpdev')
-            emit('feed_connected',chain='solana',source='pumpdev')
+            self.store.incr('feed_connections_solana_' + self.source_name)
+            emit('feed_connected',chain='solana',source=self.source_name)
             self.last_error = ''
             async for raw in ws:
                 received = time.monotonic_ns()
@@ -247,9 +249,9 @@ class Source(f.PumpPortalWSSource):
                 if not parsed:
                     continue
                 mint, meta = parsed
-                self.store.incr('feed_events_solana_pumpdev')
+                self.store.incr('feed_events_solana_' + self.source_name)
                 image = f.event_image(event['data'] if isinstance(event.get('data'),dict) else event)
-                c = f.Candidate('pumpdev','solana',mint,mint,'',image_ref=image,
+                c = f.Candidate(self.source_name,'solana',mint,mint,'',image_ref=image,
                                 metadata_ref='ipfs://'+meta if meta else '', upstream_gateway=f.PUMP_GATEWAY,
                                 seen_ms=now,received_ns=received)
                 if not meta:
@@ -262,7 +264,7 @@ class Source(f.PumpPortalWSSource):
                 offered = bool(self.early and self.early.offer(meta))
                 early_ms = round((time.monotonic_ns()-received)/1e6,3)
                 accepted = self.store.admit(self.q,c)
-                emit('ingress',chain='solana',source='pumpdev',token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
+                emit('ingress',chain='solana',source=self.source_name,token=mint,mint=mint,accepted=accepted,parse_us=parse_us,early_offered=offered,early_ms=early_ms,queue=self.q.qsize())
         await asyncio.sleep(3)
 
 
@@ -302,8 +304,9 @@ if __name__ == '__main__':
     f.Store = FieldStore
     f.Processor = Processor
     f.PumpPortalWSSource = Source
+    pump_ws = os.getenv('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
     sys.argv = ['fetchd','--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
-                '--no-solana-chord-poll','--pumpportal-ws','wss://pumpdev.io/ws',
+                '--no-solana-chord-poll','--pumpportal-ws',pump_ws,
                 '--queue-size','96','--workers','4','--pin-wait','8',
                 '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
                 '--retry-max','1','--ipfs-fallback-gateways','https://ipfs.filebase.io']

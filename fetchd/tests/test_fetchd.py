@@ -275,6 +275,17 @@ def test_shrine_candidate():
     assert fetchd.shrine_candidate({**ev, "type": "graduated"}) is None
 
 
+def test_solana_ws_sources_accepts_comma_separated_endpoints():
+    from types import SimpleNamespace
+    args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
+                           accelerator_socket="", ipfs_api="", early_ws_roots=False)
+    sources = fetchd.solana_ws_sources(args, None, None)
+    assert [x.name for x in sources] == ["pumpportal-ws", "pumpportal-ws-2"]
+    assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example"]
+    assert fetchd.solana_ws_sources(SimpleNamespace(pumpportal_ws="", accelerator_socket="",
+                                                    ipfs_api="", early_ws_roots=False), None, None) == []
+
+
 def test_cross_source_token_dedupe(tmp_path):
     import queue
     store = fetchd.Store(str(tmp_path / "state.sqlite"))
