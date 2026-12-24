@@ -6,6 +6,9 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import fetchd
+import fetchd_ingest
+import fetchd_processor
+import fetchd_transport
 
 CID = "bafkreibwjuzzns6yf4wytfr5nk6vujb4yja4iejff2k76nshn2z5jkmiy4"
 
@@ -164,7 +167,7 @@ def test_fetch_ipfs_accepts_mixed_candidate_shapes(tmp_path, monkeypatch):
     def fake_http_get(url, timeout=1, max_bytes=1024, untrusted=False):
         return fetchd.FetchResult(0, b"", 1, "offline")
 
-    monkeypatch.setattr(fetchd, "http_get", fake_http_get)
+    monkeypatch.setattr(fetchd_transport, "http_get", fake_http_get)
     store = fetchd.Store(str(tmp_path / "state.sqlite"))
     args = SimpleNamespace(ipfs_api="", ipfs_gateway="http://node", race_timeout=0.01,
                            fetch_timeout=1, ipfs_fallback_gateways=["http://fallback"])
@@ -524,17 +527,17 @@ def test_accelerator_outage_falls_back(tmp_path):
 
 def test_direct_receipt_must_match(monkeypatch):
     import pytest
-    monkeypatch.setattr(fetchd,"unix_post",lambda *args:b'{"cid":"wrong","blocks":1}')
+    monkeypatch.setattr(fetchd_transport,"unix_post",lambda *args:b'{"cid":"wrong","blocks":1}')
     with pytest.raises(ValueError):
         fetchd.direct_warm("test","test",CID,1024,1)
 
 
 def test_direct_receipt_allows_65_blocks(monkeypatch):
     receipt = json.dumps(dict(cid=CID, blocks=65, root_peer="peer")).encode()
-    monkeypatch.setattr(fetchd, "unix_post", lambda *args: receipt)
+    monkeypatch.setattr(fetchd_transport, "unix_post", lambda *args: receipt)
     assert fetchd.direct_warm("test", "test", CID, 1024, 1).via == "direct"
     receipt = json.dumps(dict(cid=CID, blocks=66, root_peer="peer")).encode()
-    monkeypatch.setattr(fetchd, "unix_post", lambda *args: receipt)
+    monkeypatch.setattr(fetchd_transport, "unix_post", lambda *args: receipt)
     import pytest
     with pytest.raises(ValueError):
         fetchd.direct_warm("test", "test", CID, 1024, 1)
@@ -548,13 +551,13 @@ def test_direct_without_gateway():
 def test_verified_import_returns_before_pin(tmp_path, monkeypatch):
     store = fetchd.Store(str(tmp_path / "state.sqlite"))
     proc = fetchd.Processor(make_args(""), store)
-    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: False)
     monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: (object(), {}))
     monkeypatch.setattr(proc, "trustless_candidates", lambda *args: [])
     monkeypatch.setattr(proc, "wait_pin", lambda *args: (_ for _ in ()).throw(AssertionError("wait_pin called")))
     monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
     result = fetchd.FetchResult(200, b"image", 12, via="raw", winner="fallback-0")
-    monkeypatch.setattr(fetchd, "race_verified", lambda *args, **kwargs: result)
+    monkeypatch.setattr(fetchd_processor, "race_verified", lambda *args, **kwargs: result)
     warm = proc.warm_cid(CID, timeout=1)
     assert warm.ok and warm.pin_pending
     assert warm.pin_ms == 0
@@ -620,7 +623,7 @@ def test_background_pin_retries_failed_refresh(tmp_path, monkeypatch):
         calls.append((cid, force))
         return DoneThread(), {"ok": len(calls) == 3}
 
-    monkeypatch.setattr(fetchd, "PIN_BACKGROUND_RETRY_DELAYS", (0, 0))
+    monkeypatch.setattr(fetchd_processor, "PIN_BACKGROUND_RETRY_DELAYS", (0, 0))
     monkeypatch.setattr(proc, "start_pin", start)
     assert proc.background_pin(pending, CID)
     deadline = time.time() + 1
@@ -637,7 +640,7 @@ def test_dedup_hit_keeps_pinning_in_background(tmp_path, monkeypatch):
     proc = fetchd.Processor(make_args(""), store)
     store.image_done(fetchd.image_key(CID), "ok", cid=CID, nbytes=10)
     calls = []
-    monkeypatch.setattr(fetchd, "ipfs_present", lambda *_: True)
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: True)
     monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: calls.append((cid, force)) or (object(), {}))
     monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
     cand = fetchd.Candidate("test", "solana", "mint", "mint", "X", image_ref=CID)
@@ -649,7 +652,7 @@ def test_dedup_hit_keeps_pinning_in_background(tmp_path, monkeypatch):
 
 def test_pin_scoped_by_node(monkeypatch):
     calls=[]
-    monkeypatch.setattr(fetchd,'ipfs_pin',lambda api,cid:calls.append(api))
+    monkeypatch.setattr(fetchd_transport,'ipfs_pin',lambda api,cid:calls.append(api))
     for api in ("a","b","b"):
         fetchd.start_pin(api,CID)[0].join(1)
     assert calls==["a","b"]
@@ -659,11 +662,11 @@ def test_partial_root_is_not_complete(monkeypatch):
     # Same hash encoded as dag-pb and raw. Only raw is necessarily a single block.
     pb = 'bafybei' + CID[7:]
     assert fetchd.decode_cid(pb)[0] == fetchd.CODEC_DAG_PB
-    monkeypatch.setattr(fetchd, "ipfs_block_size", lambda *_: 123)
-    monkeypatch.setattr(fetchd, "ipfs_api", lambda *a, **kw: b'{"Keys":{}}')
+    monkeypatch.setattr(fetchd_transport, "ipfs_block_size", lambda *_: 123)
+    monkeypatch.setattr(fetchd_transport, "ipfs_api", lambda *a, **kw: b'{"Keys":{}}')
     assert fetchd.ipfs_present('test', CID)
     assert not fetchd.ipfs_present('test', pb)
-    monkeypatch.setattr(fetchd, "ipfs_api", lambda *a, **kw: json.dumps({"Keys": {pb: {}}}).encode())
+    monkeypatch.setattr(fetchd_transport, "ipfs_api", lambda *a, **kw: json.dumps({"Keys": {pb: {}}}).encode())
     assert fetchd.ipfs_present('test', pb)
 
 
@@ -694,7 +697,7 @@ def test_chord_delta(monkeypatch):
     seq = iter([[], [{"token": "old", "image": "a"}],
                 [{"token": "old", "image": "a"}, {"token": "new", "image": "b"}],
                 [{"token": "old", "image": "c"}]])
-    monkeypatch.setattr(fetchd, "json_get", lambda _: {"tokens": next(seq)})
+    monkeypatch.setattr(fetchd_ingest, "json_get", lambda _: {"tokens": next(seq)})
     src = fetchd.SolanaChordSource(None, None, delta=True)
     emitted = []
     src.emit = emitted.append
@@ -745,3 +748,12 @@ def test_feed_source_description_sanitizes_endpoint():
     assert row["chain"] == "bsc" and row["kind"] == "rpc_poll"
     assert row["endpoint"] == "https://bsc.example:443"
     assert "secret" not in json.dumps(row) and "token=1" not in json.dumps(row)
+
+
+def test_layered_module_ownership():
+    assert fetchd.Candidate.__module__.endswith("fetchd_core")
+    assert fetchd.http_get.__module__.endswith("fetchd_transport")
+    assert fetchd.Store.__module__.endswith("fetchd_store")
+    assert fetchd.PumpPortalWSSource.__module__.endswith("fetchd_ingest")
+    assert fetchd.Processor.__module__.endswith("fetchd_processor")
+    assert fetchd.main.__module__.endswith("fetchd_control")

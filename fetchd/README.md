@@ -27,6 +27,17 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 5. SQLite 记录 dedupe、token→CID、counters 和处理结果。
 6. 消费方通过 fetchd `:8711` 查 token→CID；真实图片流量走外部 Kubo gateway，命中已预热 block。
 
+Python 控制面按层拆分，`fetchd.py` 只保留兼容入口和导出：
+
+| 模块 | 职责 |
+|---|---|
+| `fetchd_core.py` | candidate/result 类型、CID/multihash/CAR 校验、链上事件编码 |
+| `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、pin 原语 |
+| `fetchd_store.py` | SQLite 状态、跨源去重、唯一 admission 入队边界 |
+| `fetchd_ingest.py` | launchpad/链上/polling source adapters 和 source race 描述 |
+| `fetchd_processor.py` | token 绑定、metadata→image 编排、重试、预热 worker |
+| `fetchd_control.py` | CLI、运行 wiring、health/metrics、进程入口 |
+
 ## IPFS 预热流程
 
 对每个无 path 的 CID（metadata 和图片都一样）：

@@ -3,6 +3,7 @@ import json
 import threading
 
 import service
+import fetchd_transport
 import ads
 
 CID = 'QmZYmLms9sLo6GU6tcZAbBxQzffRPmzLarXwq3LPRftqGM'
@@ -110,7 +111,7 @@ def test_ad_receipt_uses_speculative_task(monkeypatch):
         assert target == '/v1/tasks'
         assert json.loads(data) == dict(cid=CID, kind='metadata', source='ipni', priority='speculative')
         return json.dumps(dict(cid=CID, blocks=1, root_peer='peer')).encode()
-    monkeypatch.setattr(service.f, 'unix_post', capture)
+    monkeypatch.setattr(fetchd_transport, 'unix_post', capture)
     assert service.f.direct_warm('socket','api', CID, service.f.MAX_META_BYTES, 6,'ipni').via == 'direct'
 
 def test_chain_and_retry_tasks(monkeypatch):
@@ -120,7 +121,7 @@ def test_chain_and_retry_tasks(monkeypatch):
         assert target=='/v1/tasks'
         requests.append(json.loads(data))
         return json.dumps(dict(cid=CID,blocks=1,root_peer='peer')).encode()
-    monkeypatch.setattr(service.f,'unix_post',capture)
+    monkeypatch.setattr(fetchd_transport,'unix_post',capture)
     for src,priority in [('bsc','confirmed'),('solana','confirmed'),('retry','background')]:
         service.f.direct_warm('socket','api',CID,service.f.MAX_IMAGE_BYTES,6,src)
         assert requests[-1]==dict(cid=CID,kind='image',source=src,priority=priority)

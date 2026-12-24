@@ -7,6 +7,7 @@ import pytest
 
 import bsc
 import service
+import fetchd_transport
 
 f = service.f
 META = 'QmZYmLms9sLo6GU6tcZAbBxQzffRPmzLarXwq3LPRftqGM'
@@ -78,7 +79,7 @@ def test_paths_and_duplicates(setup, monkeypatch):
         ref = json.loads(body)['ref']
         child = {'ipfs://'+META+'/a%20b': IMG, 'ipfs://'+META+'/c': OTHER}[ref]
         return json.dumps(dict(Child=child, Directories=[META])).encode()
-    monkeypatch.setattr(f, 'unix_post', resolve)
+    monkeypatch.setattr(fetchd_transport, 'unix_post', resolve)
     hints = store.image_hints
     assert hints.offer(META+'/a b', meta=False)
     assert calls.get(timeout=1)[0] == IMG
