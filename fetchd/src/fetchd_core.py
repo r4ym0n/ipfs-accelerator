@@ -70,6 +70,7 @@ class FetchResult:
     content_type: str = ""
     winner: str = ""
     via: str = ""
+    pin_pending: bool | None = None
 
 @dataclass
 class Warm:

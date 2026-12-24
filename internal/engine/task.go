@@ -77,7 +77,16 @@ type downloadTask struct {
 	Upstream string `json:"upstream,omitempty"`
 }
 
-type downloadFactory func(cid.Cid, int, bool, bool, string) func(*flight)
+type downloadSpec struct {
+	CID         cid.Cid
+	Limit       int
+	Metadata    bool
+	ReadGateway bool
+	Upstream    string
+	Pin         bool
+}
+
+type downloadFactory func(downloadSpec) func(*flight)
 
 // Local producers can submit content identifiers and bounded scheduling intent.
 // Upstream is symbolic only; no caller-selected URL, arbitrary Peer address,
@@ -128,7 +137,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			limit = 1 << 20
 		}
 		readGateway := req.Kind == "image" && limit > maxBytes
-		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", readGateway, req.Upstream))
+		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: req.Kind == "metadata", ReadGateway: readGateway, Upstream: req.Upstream, Pin: true}))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)
@@ -150,7 +159,8 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			http.Error(w, "direct miss", 502)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds()})
+		pinStateText, pinPending := pinState(p.pins.current(c))
+		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "pin_state": pinStateText, "pin_pending": pinPending})
 	}
 }
 

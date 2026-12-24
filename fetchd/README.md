@@ -32,7 +32,7 @@ Python 控制面按层拆分，`fetchd.py` 只保留兼容入口和导出：
 | 模块 | 职责 |
 |---|---|
 | `fetchd_core.py` | candidate/result 类型、CID/multihash/CAR 校验、链上事件编码 |
-| `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、pin 原语 |
+| `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、legacy pin 原语 |
 | `fetchd_store.py` | SQLite 状态、跨源去重、唯一 admission 入队边界 |
 | `fetchd_ingest.py` | launchpad/链上/polling source adapters 和 source race 描述 |
 | `fetchd_processor.py` | token 绑定、metadata→image 编排、重试、预热 worker |
@@ -42,8 +42,8 @@ Python 控制面按层拆分，`fetchd.py` 只保留兼容入口和导出：
 
 对每个无 path 的 CID（metadata 和图片都一样）：
 
-1. 后台立即 `pin/add`：本地 Kubo 开始 bitswap 拉取；同一 CID 的在途 pin 跨 worker、跨重试复用。
-2. Python 控制面把 `DownloadTask` 提交给 Go engine。engine 在同一个任务内并发执行定向 Bitswap 和**可校验 HTTP candidates**，第一个完整通过校验的结果写进 Kubo：
+1. Python 控制面把 `DownloadTask` 提交给 Go engine。engine 在任务受理时表达 pin intent：PinManager 后台 `pin/add`、按 CID 跨任务/重试去重；这条 pin 通道仍可作为慢速 rescue，但不归 Python 管理。
+2. engine 在同一个任务内并发执行定向 Bitswap 和**可校验 HTTP candidates**，第一个完整通过校验的结果写进 Kubo：
 
    | CID 类型 | 请求 | 校验 | 写入 |
    |---|---|---|---|
@@ -52,9 +52,10 @@ Python 控制面按层拆分，`fetchd.py` 只保留兼容入口和导出：
    | dag-pb，fallback gateway | `?format=car&dag-scope=all` | CAR 每个块 hash 校验，且目标 DAG 的链接块完整 | 逐块 `block/put` |
 
    `/v1/tasks` 不接收任意 gateway URL；fetchd 只能传符号化 `upstream`（`pump`/`flap`），实际地址由 engine 环境变量配置。引擎不可用或版本过旧时，fetchd 保留 legacy Python race 作为兼容路径；新 engine 已返回 direct miss 时不再重复同一竞速。
-3. 字节进了本地 blockstore 后即可读取；worker 不再等待 pin 收尾。后台先给原 pin 100 ms，仍未完成则补一个能直接看到本地块的新 pin，并做两次短重试。
-4. 上游都没有可校验字节时（多见于刚发射，内容还没传播），只给 bitswap `PIN_RESCUE_WAIT` 秒，然后按 `RETRY_FAST`（默认 0.5/1/2/4/8 秒）短重试，再回到 `RETRY_MAX × RETRY_DELAY`。
-5. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片已验证可读；pin 可能仍后台收尾）。
+3. 字节进了本地 blockstore 后即可读取；worker 不再等待 pin 收尾。Go PinManager 先给原 pin 100 ms，仍未完成则补一个能直接看到本地块的新 pin，并做两次短重试；`/v1/tasks`/`/v1/warm` receipt 带 `pin_state` 与 `pin_pending`。
+4. 带 path 的根 CID 由 fetchd 通过 `/v1/pin` 表达 pin intent 并等待结果；非 IPFS 原图的 `ipfs add` 仍由 Python 执行，因为原始字节由 Python 获取。只有旧 engine/无 engine 兼容路径才使用 legacy Python pin。
+5. 上游都没有可校验字节时（多见于刚发射，内容还没传播），engine pin 会在后台继续；legacy 路径只给 bitswap `PIN_RESCUE_WAIT` 秒，然后按 `RETRY_FAST`（默认 0.5/1/2/4/8 秒）短重试，再回到 `RETRY_MAX × RETRY_DELAY`。
+6. tokens 表同时记录 `meta_cid`、`meta_status`、图片 `cid` 和 `ready_ms`（收到信号到图片已验证可读；pin 可能仍后台收尾）。
 
 上游内容不需要信任：所有写入 Kubo 的字节都按 CID 校验过。pump.fun/Flap 事件分别使用 `pump.mypinata.cloud`/`flap.mypinata.cloud` 作为额外竞速上游；它们只提供候选字节，不因发射台域名而跳过校验。带 path 的引用（`CID/xx.png`）和非 IPFS URL 保持旧逻辑。
 

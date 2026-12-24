@@ -14,7 +14,6 @@ import (
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
-	"github.com/ipfs/go-cid"
 )
 
 func fileFixture(t *testing.T, payload string) (*dag.ProtoNode, blocks.Block) {
@@ -144,7 +143,7 @@ func TestTaskUpstreamValidation(t *testing.T) {
 	p := testPool()
 	key := dag.NewRawNode([]byte("upstream")).Cid()
 	run := func(f *flight) { f.count = 1 }
-	handler := p.tasks(func(cid.Cid, int, bool, bool, string) func(*flight) { return run }, maxBytes)
+	handler := p.tasks(func(downloadSpec) func(*flight) { return run }, maxBytes)
 	for _, upstream := range []string{"pump", "flap"} {
 		w := httptest.NewRecorder()
 		body := fmt.Sprintf(`{"cid":%q,"kind":"image","source":"solana","priority":"confirmed","upstream":%q}`, key.String(), upstream)

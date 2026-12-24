@@ -46,8 +46,8 @@ func TestPromotionAndCancellation(t *testing.T) {
 		<-gate
 		f.count = 1
 	}
-	handler := p.tasks(func(c cid.Cid, limit int, meta, read bool, upstream string) func(*flight) {
-		if c != key || limit != 1<<20 || !meta || read {
+	handler := p.tasks(func(spec downloadSpec) func(*flight) {
+		if spec.CID != key || spec.Limit != 1<<20 || !spec.Metadata || spec.ReadGateway || !spec.Pin {
 			t.Error("unexpected task parameters")
 		}
 		return run
@@ -102,8 +102,8 @@ func TestImageTaskUsesConfiguredPrefetchLimit(t *testing.T) {
 	key := dag.NewRawNode([]byte("image-limit")).Cid()
 	limit := 8 << 20
 	run := func(f *flight) { f.count = 1 }
-	handler := p.tasks(func(c cid.Cid, got int, meta, read bool, upstream string) func(*flight) {
-		if c != key || got != limit || meta || !read {
+	handler := p.tasks(func(spec downloadSpec) func(*flight) {
+		if spec.CID != key || spec.Limit != limit || spec.Metadata || !spec.ReadGateway || !spec.Pin {
 			t.Error("unexpected image task parameters")
 		}
 		return run
@@ -128,7 +128,7 @@ func TestImageTaskReceiptAllowsUnixFSOverhead(t *testing.T) {
 	} {
 		t.Run(x.name, func(t *testing.T) {
 			p := testPool()
-			handler := p.tasks(func(cid.Cid, int, bool, bool, string) func(*flight) {
+			handler := p.tasks(func(downloadSpec) func(*flight) {
 				return func(f *flight) {
 					f.count = 1
 					f.bytes.Store(x.written)
