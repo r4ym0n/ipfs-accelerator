@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/pinning"
 )
 
 func localKuboHost(host string) bool {
@@ -95,7 +97,11 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	}
 	obs := newObservations()
 	pool := &flights{obs: obs, active: make(map[cid.Cid]*flight), copycat: cacheCfg}
-	pins := newPinManager(pinCl, base, obs)
+	pins := pinning.NewManager(pinCl, base, func(name string) {
+		if obs != nil {
+			obs.pinEvents.WithLabelValues(name).Inc()
+		}
+	})
 	pool.pins = pins
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
@@ -111,9 +117,9 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	var download func(downloadSpec) func(*flight)
 	download = func(spec downloadSpec) func(*flight) {
 		c, limit, metadata, readGateway, upstream := spec.CID, spec.Limit, spec.Metadata, spec.ReadGateway, spec.Upstream
-		var pin *pinFlight
+		var pin *pinning.Flight
 		if spec.Pin {
-			pin = pins.start(c, false)
+			pin = pins.Start(c, false)
 		}
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
@@ -152,13 +158,13 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 			if spec.Pin && f.err == nil && f.writeErr == nil {
-				pins.supervise(c, pin)
+				pins.Supervise(c, pin)
 			}
 		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/tasks", pool.tasks(download, earlyLimit))
-	mux.HandleFunc("POST /v1/pin", pins.handler())
+	mux.HandleFunc("POST /v1/pin", pins.Handler(supported))
 	mux.Handle("GET /v1/metrics", pool.obs.handler)
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
@@ -213,7 +219,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 			http.Error(w, "direct miss", 502)
 			return
 		}
-		pinStateText, pinPending := pinState(pins.current(c))
+		pinStateText, pinPending := pinning.State(pins.Current(c))
 		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state, "pin_state": pinStateText, "pin_pending": pinPending})
 	}
 	mux.HandleFunc("POST /v1/warm", handler)
@@ -263,7 +269,7 @@ func supported(c cid.Cid) bool {
 
 type flights struct {
 	obs  *observations
-	pins *pinManager
+	pins *pinning.Manager
 	sync.Mutex
 	active      map[cid.Cid]*flight
 	recentHot   []recentFlight

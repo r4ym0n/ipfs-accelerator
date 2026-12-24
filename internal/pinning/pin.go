@@ -1,12 +1,14 @@
-package engine
+package pinning
 
 import (
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -16,7 +18,10 @@ import (
 
 const pinRPCTimeout = 60 * time.Second
 
-type pinFlight struct {
+var writeLog = slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+// Flight is one deduplicated Kubo pin lifecycle.
+type Flight struct {
 	done     chan struct{}
 	started  time.Time
 	finished time.Time
@@ -25,7 +30,7 @@ type pinFlight struct {
 	err      string
 }
 
-func (p *pinFlight) finish(err error) {
+func (p *Flight) finish(err error) {
 	p.mu.Lock()
 	p.ok = err == nil
 	if err != nil {
@@ -36,13 +41,13 @@ func (p *pinFlight) finish(err error) {
 	close(p.done)
 }
 
-func (p *pinFlight) result() (bool, string) {
+func (p *Flight) result() (bool, string) {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	return p.ok, p.err
 }
 
-func (p *pinFlight) running() bool {
+func (p *Flight) running() bool {
 	select {
 	case <-p.done:
 		return false
@@ -51,7 +56,7 @@ func (p *pinFlight) running() bool {
 	}
 }
 
-func (p *pinFlight) successful() bool {
+func (p *Flight) successful() bool {
 	select {
 	case <-p.done:
 		ok, _ := p.result()
@@ -61,22 +66,24 @@ func (p *pinFlight) successful() bool {
 	}
 }
 
-// pinManager owns preheat pin intent inside the engine. It deduplicates calls
+// Manager owns preheat pin intent inside the engine. It deduplicates calls
 // across tasks/retries and refreshes a still-waiting pin after verified blocks
 // have been written locally.
-type pinManager struct {
+type Manager struct {
 	client *http.Client
 	base   string
-	obs    *observations
+	eventf func(string)
 	mu     sync.Mutex
-	active map[cid.Cid]*pinFlight
+	active map[cid.Cid]*Flight
 }
 
-func newPinManager(client *http.Client, base string, obs *observations) *pinManager {
-	return &pinManager{client: client, base: base, obs: obs, active: make(map[cid.Cid]*pinFlight)}
+// NewManager creates a pin lifecycle owner. event is an optional metrics callback.
+func NewManager(client *http.Client, base string, event func(string)) *Manager {
+	return &Manager{client: client, base: base, eventf: event, active: make(map[cid.Cid]*Flight)}
 }
 
-func (m *pinManager) current(c cid.Cid) *pinFlight {
+// Current returns the latest pin lifecycle for c, if any.
+func (m *Manager) Current(c cid.Cid) *Flight {
 	if m == nil {
 		return nil
 	}
@@ -85,9 +92,9 @@ func (m *pinManager) current(c cid.Cid) *pinFlight {
 	return m.active[c]
 }
 
-func (m *pinManager) event(name string) {
-	if m.obs != nil {
-		m.obs.pinEvents.WithLabelValues(name).Inc()
+func (m *Manager) event(name string) {
+	if m.eventf != nil {
+		m.eventf(name)
 	}
 }
 
@@ -117,7 +124,7 @@ func kuboPin(ctx context.Context, cl *http.Client, base string, c cid.Cid) error
 	return nil
 }
 
-func (m *pinManager) pruneLocked(now time.Time) {
+func (m *Manager) pruneLocked(now time.Time) {
 	if len(m.active) <= 5000 {
 		return
 	}
@@ -144,7 +151,8 @@ func (m *pinManager) pruneLocked(now time.Time) {
 	}
 }
 
-func (m *pinManager) start(c cid.Cid, force bool) *pinFlight {
+// Start deduplicates and starts a Kubo pin. force refreshes an unsuccessful or stalled lifecycle.
+func (m *Manager) Start(c cid.Cid, force bool) *Flight {
 	m.mu.Lock()
 	cur := m.active[c]
 	if cur != nil && cur.successful() {
@@ -155,7 +163,7 @@ func (m *pinManager) start(c cid.Cid, force bool) *pinFlight {
 		m.mu.Unlock()
 		return cur
 	}
-	p := &pinFlight{done: make(chan struct{}), started: time.Now()}
+	p := &Flight{done: make(chan struct{}), started: time.Now()}
 	m.active[c] = p
 	m.pruneLocked(time.Now())
 	m.mu.Unlock()
@@ -179,7 +187,7 @@ func (m *pinManager) start(c cid.Cid, force bool) *pinFlight {
 	return p
 }
 
-func waitPin(p *pinFlight, timeout time.Duration) (ok, done bool) {
+func wait(p *Flight, timeout time.Duration) (ok, done bool) {
 	if p == nil {
 		return false, true
 	}
@@ -203,12 +211,13 @@ func waitPin(p *pinFlight, timeout time.Duration) (ok, done bool) {
 	}
 }
 
-func (m *pinManager) supervise(c cid.Cid, first *pinFlight) {
+// Supervise refreshes a pin that remains pending after verified blocks were written.
+func (m *Manager) Supervise(c cid.Cid, first *Flight) {
 	if first == nil {
 		return
 	}
 	go func() {
-		if ok, _ := waitPin(first, 100*time.Millisecond); ok {
+		if ok, _ := wait(first, 100*time.Millisecond); ok {
 			return
 		}
 		m.event("refresh")
@@ -216,8 +225,8 @@ func (m *pinManager) supervise(c cid.Cid, first *pinFlight) {
 			if delay > 0 {
 				time.Sleep(delay)
 			}
-			refreshed := m.start(c, attempt == 0)
-			if ok, _ := waitPin(refreshed, 2*time.Second); ok {
+			refreshed := m.Start(c, attempt == 0)
+			if ok, _ := wait(refreshed, 2*time.Second); ok {
 				return
 			}
 		}
@@ -226,7 +235,8 @@ func (m *pinManager) supervise(c cid.Cid, first *pinFlight) {
 	}()
 }
 
-func pinState(p *pinFlight) (string, bool) {
+// State reports the receipt state and whether work is still pending.
+func State(p *Flight) (string, bool) {
 	if p == nil {
 		return "disabled", false
 	}
@@ -243,14 +253,15 @@ func pinState(p *pinFlight) (string, bool) {
 	return "pending", true
 }
 
-type pinRequest struct {
+type request struct {
 	CID       string `json:"cid"`
 	TimeoutMS int    `json:"timeout_ms,omitempty"`
 }
 
-func (m *pinManager) handler() http.HandlerFunc {
+// Handler serves the private bounded pin endpoint.
+func (m *Manager) Handler(supported func(cid.Cid) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var req pinRequest
+		var req request
 		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		d.DisallowUnknownFields()
 		if d.Decode(&req) != nil || len(req.CID) > 128 || req.TimeoutMS < 0 || req.TimeoutMS > 60000 {
@@ -258,15 +269,15 @@ func (m *pinManager) handler() http.HandlerFunc {
 			return
 		}
 		c, err := cid.Decode(req.CID)
-		if err != nil || !supported(c) {
+		if err != nil || supported == nil || !supported(c) {
 			http.Error(w, "unsupported CID", 400)
 			return
 		}
-		p := m.start(c, false)
+		p := m.Start(c, false)
 		if req.TimeoutMS > 0 {
-			waitPin(p, time.Duration(req.TimeoutMS)*time.Millisecond)
+			wait(p, time.Duration(req.TimeoutMS)*time.Millisecond)
 		}
-		state, pending := pinState(p)
+		state, pending := State(p)
 		_, errText := p.result()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "pin_pending": pending, "error": errText})

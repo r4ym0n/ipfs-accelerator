@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/pinning"
 )
 
 // Numeric order is intentional. All changes to an active flight happen under
@@ -159,7 +161,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			http.Error(w, "direct miss", 502)
 			return
 		}
-		pinStateText, pinPending := pinState(p.pins.current(c))
+		pinStateText, pinPending := pinning.State(p.pins.Current(c))
 		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "pin_state": pinStateText, "pin_pending": pinPending})
 	}
 }
