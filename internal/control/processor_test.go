@@ -360,18 +360,31 @@ func TestWorkerSchedulesFastRetry(t *testing.T) {
 	cand.ImageRef = "ipfs://" + testImageCID
 	q <- cand
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go Worker(ctx, q, store, transport, ProcessorConfig{}, RetryConfig{
-		Fast: []time.Duration{time.Millisecond}, Delay: 15 * time.Second, Max: 0,
-	})
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		Worker(ctx, q, store, transport, ProcessorConfig{}, RetryConfig{
+			Fast: []time.Duration{time.Millisecond}, Delay: 15 * time.Second, Max: 0,
+		})
+	}()
 	deadline := time.Now().Add(2 * time.Second)
+	scheduled := false
 	for time.Now().Before(deadline) {
 		snap, err := store.Snapshot()
 		if err == nil && snap.Counters["retries_scheduled"] == 1 {
-			return
+			scheduled = true
+			break
 		}
 		time.Sleep(time.Millisecond)
 	}
-	snap, _ := store.Snapshot()
-	t.Fatalf("retry was not scheduled: %+v", snap.Counters)
+	if !scheduled {
+		snap, _ := store.Snapshot()
+		t.Fatalf("retry was not scheduled: %+v", snap.Counters)
+	}
+	cancel()
+	select {
+	case <-workerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not stop")
+	}
 }
