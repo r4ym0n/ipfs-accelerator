@@ -13,6 +13,7 @@ import (
 type observations struct {
 	admissions, promotions, finishes, responses, delivered       *prometheus.CounterVec
 	fallbackTriggered, fallbackWon, fallbackResults, deadline504 *prometheus.CounterVec
+	pinEvents                                                    *prometheus.CounterVec
 	readAdmissions, warmJoins                                    *prometheus.CounterVec
 	active, copycatEntries, copycatBytes, readers                *prometheus.GaugeVec
 	latency, readQueue                                           *prometheus.HistogramVec
@@ -36,6 +37,7 @@ func newObservations() *observations {
 		fallbackWon:       counter("fallback_won_total", "External HTTP fallback reads that supplied the winning response.", "peer"),
 		fallbackResults:   counter("fallback_results_total", "External HTTP fallback read outcomes.", "peer", "result"),
 		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "flight", "direct", "fallback", "pinata"),
+		pinEvents:         counter("pin_events_total", "Engine-owned preheat pin lifecycle events.", "event"),
 		readAdmissions:    counter("gateway_read_admissions_total", "Shared gateway read admission outcomes.", "result"),
 		warmJoins:         counter("warm_joins_total", "Gateway reads joining or reusing an existing engine flight by readiness.", "state", "readiness"),
 		active:            prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "ipfs_accelerator_active", Help: "Direct tasks including pending writes."}, []string{"priority"}),

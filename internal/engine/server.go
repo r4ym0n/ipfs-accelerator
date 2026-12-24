@@ -49,12 +49,17 @@ func Handler(n *Network, api string) (http.Handler, error) {
 
 // Handlers keeps the control socket and the read-only listener separate.
 func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, error) {
-	tr := &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
+	newTransport := func() *http.Transport {
+		return &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
+	}
+	tr, pinTr := newTransport(), newTransport()
 	base := strings.TrimSuffix(api, "/")
 	if path, yes := strings.CutPrefix(base, "unix://"); yes && filepath.IsAbs(path) {
-		tr.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", path)
 		}
+		tr.DialContext = dial
+		pinTr.DialContext = dial
 		base = "http://localhost"
 	} else {
 		u, e := url.Parse(base)
@@ -63,6 +68,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	pinCl := &http.Client{Transport: pinTr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", maxBytes)
 	if err != nil {
 		return nil, nil, err
@@ -87,7 +93,10 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight), copycat: cacheCfg}
+	obs := newObservations()
+	pool := &flights{obs: obs, active: make(map[cid.Cid]*flight), copycat: cacheCfg}
+	pins := newPinManager(pinCl, base, obs)
+	pool.pins = pins
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
 	warmDAGHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
@@ -99,8 +108,13 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 		fallback.delay = delay
 	}
-	var download func(cid.Cid, int, bool, bool, string) func(*flight)
-	download = func(c cid.Cid, limit int, metadata, readGateway bool, upstream string) func(*flight) {
+	var download func(downloadSpec) func(*flight)
+	download = func(spec downloadSpec) func(*flight) {
+		c, limit, metadata, readGateway, upstream := spec.CID, spec.Limit, spec.Metadata, spec.ReadGateway, spec.Upstream
+		var pin *pinFlight
+		if spec.Pin {
+			pin = pins.start(c, false)
+		}
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
@@ -115,7 +129,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 							if level := pool.current(f); level < confirmed {
 								origin = level.String()
 							}
-							pool.launch(image, origin, false, download(image, earlyLimit, false, earlyLimit > maxBytes, upstream))
+							pool.launch(image, origin, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin}))
 						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
@@ -137,15 +151,21 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 				}
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
+			if spec.Pin && f.err == nil && f.writeErr == nil {
+				pins.supervise(c, pin)
+			}
 		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/tasks", pool.tasks(download, earlyLimit))
+	mux.HandleFunc("POST /v1/pin", pins.handler())
 	mux.Handle("GET /v1/metrics", pool.obs.handler)
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
-			store:  func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
-			launch: func(child cid.Cid) { pool.launch(child, "early", false, download(child, earlyLimit, false, true, "")) }}
+			store: func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
+			launch: func(child cid.Cid) {
+				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true}))
+			}}
 		mux.Handle("POST /v1/resolve-path", warmPaths)
 	}
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +189,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata, false, ""))
+		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand}))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
@@ -193,7 +213,8 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 			http.Error(w, "direct miss", 502)
 			return
 		}
-		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state})
+		pinStateText, pinPending := pinState(pins.current(c))
+		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "state": state, "pin_state": pinStateText, "pin_pending": pinPending})
 	}
 	mux.HandleFunc("POST /v1/warm", handler)
 	mux.HandleFunc("POST /v1/demand", handler)
@@ -201,7 +222,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		return mux, nil, nil
 	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
-		return pool.start(c, true, joinOnly, download(c, limit, true, true, ""))
+		return pool.start(c, true, joinOnly, download(downloadSpec{CID: c, Limit: limit, Metadata: true, ReadGateway: true}))
 	})
 	if err != nil {
 		return nil, nil, err
@@ -241,7 +262,8 @@ func supported(c cid.Cid) bool {
 }
 
 type flights struct {
-	obs *observations
+	obs  *observations
+	pins *pinManager
 	sync.Mutex
 	active      map[cid.Cid]*flight
 	recentHot   []recentFlight

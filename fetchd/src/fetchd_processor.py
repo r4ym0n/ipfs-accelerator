@@ -32,6 +32,42 @@ class Processor:
             return None
         return start_pin(self.args.ipfs_api, cid, force=force)
 
+    def engine_pin(self, cid):
+        """通过 Go engine 表达 pin intent；engine 负责去重、后台监督和补 pin。"""
+        accelerator = getattr(self.args, "accelerator_socket", "")
+        if not accelerator or not cid:
+            return None
+        try:
+            ack = direct_pin(accelerator, cid, timeout=0)
+            if ack.get("cid") != cid:
+                raise ValueError("bad pin receipt")
+        except Exception:
+            self.store.incr("pin_engine_miss")
+            return None
+        self.store.incr("pin_engine_hint")
+        return ack
+
+    def wait_engine_pin(self, cid, timeout):
+        ack = direct_pin(self.args.accelerator_socket, cid, timeout=timeout)
+        if ack.get("cid") != cid:
+            return False, "pin:bad_receipt"
+        state = ack.get("state")
+        if state == "ok":
+            return True, ""
+        if state == "pending":
+            return False, "pin_timeout"
+        return False, "pin:" + str(ack.get("error") or "unknown")[:100]
+
+    def wait_managed_pin(self, use_engine, pin, cid, timeout):
+        if use_engine:
+            try:
+                return self.wait_engine_pin(cid, timeout)
+            except Exception:
+                self.store.incr("pin_engine_miss")
+                if pin is None:
+                    pin = self.start_pin(cid)
+        return self.wait_pin(pin, cid, timeout)
+
     def wait_pin(self, pin, cid, timeout):
         """等 pin 通道完成。返回 (ok, error)。
         超时但 blocks 已在本地时补一次短 pin：pin/add 对已本地化内容会立即完成。"""
@@ -112,17 +148,17 @@ class Processor:
                                 self.args.ipfs_fallback_gateways, max_bytes)
 
     def warm_cid(self, cid, upstream_gateway="", timeout=25, max_bytes=MAX_IMAGE_BYTES):
-        """把一个无 path 的 CID 预热进本地 kubo，并让 pin 在后台收尾。
-        pin 表达持久化意图；新 engine 统一执行 Bitswap/HTTP 传输竞速并写回。"""
+        """把一个无 path 的 CID 预热进本地 kubo。新 engine 统一执行传输竞速、写回和 pin 收尾。"""
         t0 = time.time()
+        accelerator = getattr(self.args, "accelerator_socket", "")
         if ipfs_present(self.args.ipfs_api, cid):
-            pending = self.background_pin(self.start_pin(cid), cid)
+            ack = self.engine_pin(cid)
+            pending = bool(ack.get("pin_pending")) if ack is not None else self.background_pin(self.start_pin(cid), cid)
             ms = int((time.time() - t0) * 1000)
             return Warm(True, via="local", pin_ms=0, total_ms=ms, pin_pending=pending)
-        pin = self.start_pin(cid)
         parsed = decode_cid(cid)
-        accelerator = getattr(self.args, "accelerator_socket", "")
         source = self.t.get("task_source")
+        pin = None
         r = None
         if accelerator:
             try:
@@ -136,19 +172,27 @@ class Processor:
         if r is None:
             # Compatibility for a missing/older engine. New engines own this same
             # trustless race internally; a direct-miss response is not duplicated here.
+            pin = self.start_pin(cid)
             r = race_verified(self.trustless_candidates(cid, parsed, upstream_gateway, max_bytes),
                               timeout=timeout, pin=pin)
         fetch_ms = int((time.time() - t0) * 1000)
         if r.via:
             self.store.incr("ipfs_import_" + r.via)
-            pending = self.background_pin(pin, cid)
+            if r.via == "direct" and r.pin_pending is not None:
+                pending = bool(r.pin_pending)
+            else:
+                if pin is None:
+                    pin = self.start_pin(cid)
+                pending = self.background_pin(pin, cid)
             total = int((time.time() - t0) * 1000)
             body = r.body if r.via in ("raw", "readd") else b""
             return Warm(True, via=r.via, winner=r.winner, body=body, content_type=r.content_type,
                         fetch_ms=fetch_ms, pin_ms=0, total_ms=total, pin_pending=pending)
-        # 上游没有可校验字节（常见：刚发射，内容还没传播）：只给 bitswap 通道一个短窗口，
-        # pin 在后台继续跑，worker 的短重试会复用它。
-        ok, err = self.wait_pin(pin, cid, self.args.pin_rescue_wait)
+        # Legacy compatibility path still gives its pin channel a short rescue window.
+        # With a new engine the pin manager continues in the background after direct_miss.
+        ok, err = (False, "")
+        if pin is not None:
+            ok, err = self.wait_pin(pin, cid, self.args.pin_rescue_wait)
         total = int((time.time() - t0) * 1000)
         if ok:
             self.store.incr("ipfs_import_bitswap")
@@ -187,7 +231,8 @@ class Processor:
         else:
             if cid:
                 self.t["meta_cid"] = cid
-                self.start_pin(cid)
+                if not self.engine_pin(cid):
+                    self.start_pin(cid)
                 r = self.fetch_ipfs(cid, ref, cand.upstream_gateway)
             else:
                 r = http_get(ref, timeout=self.args.fetch_timeout, max_bytes=MAX_META_BYTES, untrusted=True)
@@ -244,7 +289,9 @@ class Processor:
             if existing_cid and ipfs_present(self.args.ipfs_api, existing_cid):
                 self.store.incr("images_dedup_hit")
                 self.t["image_via"] = "dedup"
-                self.t["pin_pending"] = self.background_pin(self.start_pin(existing_cid), existing_cid)
+                ack = self.engine_pin(existing_cid)
+                self.t["pin_pending"] = (bool(ack.get("pin_pending")) if ack is not None
+                                         else self.background_pin(self.start_pin(existing_cid), existing_cid))
                 self.finish(cand, key, "ok", cid=existing_cid, nbytes=prior[2] or 0, source_url=ref)
                 return True
 
@@ -293,20 +340,24 @@ class Processor:
     def process_cid_path_image(self, cand, key, cid, ref, prior):
         t0 = time.time()
         if ipfs_present(self.args.ipfs_api, cid):
-            try:
-                ipfs_pin(self.args.ipfs_api, cid)
-            except Exception as e:  # noqa: BLE001
-                self.store.incr("repin_errors")
-                log.warning("repin failed cid=%s error=%s", cid, str(e)[:120])
+            if self.engine_pin(cid):
+                pass
+            else:
+                try:
+                    ipfs_pin(self.args.ipfs_api, cid)
+                except Exception as e:  # noqa: BLE001
+                    self.store.incr("repin_errors")
+                    log.warning("repin failed cid=%s error=%s", cid, str(e)[:120])
             nbytes = prior[2] if prior else (ipfs_block_size(self.args.ipfs_api, cid) or 0)
             self.t["image_via"] = "local"
             self.finish(cand, key, "ok", cid=cid, nbytes=nbytes, source_url=ref)
             self.store.incr("images_local_hit")
             return True
-        pin = self.start_pin(cid)
+        use_engine_pin = self.engine_pin(cid)
+        pin = None if use_engine_pin else self.start_pin(cid)
         r = self.fetch_ipfs(cid, ref, cand.upstream_gateway)
         self.t.update(image_ms=int((time.time() - t0) * 1000), image_via="http-path", image_winner=r.winner)
-        ok, perr = self.wait_pin(pin, cid, self.args.pin_wait)
+        ok, perr = self.wait_managed_pin(use_engine_pin, pin, cid, self.args.pin_wait)
         self.t["pin_ms"] = int((time.time() - t0) * 1000) - self.t["image_ms"]
         if ok:
             lr = r if r.status == 200 and looks_like_image(r.body, r.content_type) else self.local_image(cid, ref)

@@ -780,13 +780,14 @@ def test_warm_uses_engine_without_python_transport_race(tmp_path, monkeypatch):
     args.accelerator_socket = "sock"
     proc = fetchd.Processor(args, store)
     monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: False)
-    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: None)
+    monkeypatch.setattr(proc, "start_pin",
+                        lambda cid, force=False: (_ for _ in ()).throw(AssertionError("python pin used")))
     monkeypatch.setattr(fetchd_processor, "direct_warm",
-                        lambda *a, **kw: fetchd.FetchResult(200, b"", 3, via="direct", winner="direct:peer"))
+                        lambda *a, **kw: fetchd.FetchResult(200, b"", 3, via="direct", winner="direct:peer", pin_pending=True))
     monkeypatch.setattr(fetchd_processor, "race_verified",
                         lambda *a, **kw: (_ for _ in ()).throw(AssertionError("python race used")))
     warm = proc.warm_cid(CID, upstream_gateway=fetchd.PUMP_GATEWAY, timeout=1)
-    assert warm.ok and warm.via == "direct"
+    assert warm.ok and warm.via == "direct" and warm.pin_pending
     assert store.snapshot()["counters"]["direct_written"] == 1
 
 
@@ -808,3 +809,68 @@ def test_warm_direct_miss_does_not_duplicate_engine_race(tmp_path, monkeypatch):
     warm = proc.warm_cid(CID, timeout=1)
     assert not warm.ok and warm.error == "direct_miss"
     assert store.snapshot()["counters"]["direct_miss"] == 1
+
+
+def test_direct_pin_posts_timeout(monkeypatch):
+    requests = []
+
+    def capture(path, target, data, headers, timeout, limit):
+        requests.append((target, json.loads(data), timeout))
+        return json.dumps(dict(cid=CID, state="pending", pin_pending=True, error="")).encode()
+
+    monkeypatch.setattr(fetchd_transport, "unix_post", capture)
+    ack = fetchd.direct_pin("socket", CID, timeout=2.5)
+    assert requests == [("/v1/pin", {"cid": CID, "timeout_ms": 2500}, 3.5)]
+    assert ack["state"] == "pending" and ack["pin_pending"]
+
+
+def test_warm_local_pin_falls_back_to_legacy_on_missing_endpoint(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    args.accelerator_socket = "sock"
+    proc = fetchd.Processor(args, store)
+
+    def missing(*args, **kwargs):
+        raise OSError("local RPC 404")
+
+    legacy = []
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: True)
+    monkeypatch.setattr(fetchd_processor, "direct_pin", missing)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: legacy.append(cid) or None)
+    monkeypatch.setattr(proc, "background_pin", lambda pin, cid: True)
+    warm = proc.warm_cid(CID, timeout=1)
+    assert warm.ok and warm.via == "local" and warm.pin_pending
+    assert legacy == [CID]
+    assert store.snapshot()["counters"]["pin_engine_miss"] == 1
+
+
+def test_wait_managed_pin_uses_engine_receipt(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    args.accelerator_socket = "sock"
+    proc = fetchd.Processor(args, store)
+    monkeypatch.setattr(fetchd_processor, "direct_pin",
+                        lambda path, cid, timeout=0: {"cid": cid, "state": "ok", "pin_pending": False})
+    monkeypatch.setattr(proc, "wait_pin", lambda *a: (_ for _ in ()).throw(AssertionError("legacy wait used")))
+    assert proc.wait_managed_pin(True, None, CID, 3) == (True, "")
+
+
+def test_path_image_uses_engine_pin_without_legacy_pin(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    args.accelerator_socket = "sock"
+    proc = fetchd.Processor(args, store)
+    calls = []
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(proc, "engine_pin", lambda cid: calls.append(("engine", cid)) or {"cid": cid, "pin_pending": False})
+    monkeypatch.setattr(proc, "start_pin",
+                        lambda cid, force=False: (_ for _ in ()).throw(AssertionError("legacy pin used")))
+    monkeypatch.setattr(proc, "fetch_ipfs",
+                        lambda *a: fetchd.FetchResult(200, b"\x89PNG\r\n\x1a\nimage", 3, winner="upstream"))
+    monkeypatch.setattr(proc, "wait_managed_pin",
+                        lambda use_engine, pin, cid, timeout: calls.append(("wait", use_engine, pin, cid, timeout)) or (True, ""))
+    cand = fetchd.Candidate("test", "solana", "mint", "mint", "X", image_ref="ipfs://" + CID + "/image.png")
+    assert proc.process_cid_path_image(cand, "img:x", CID, cand.image_ref, None)
+    assert ("engine", CID) in calls
+    wait = next(c for c in calls if c[0] == "wait")
+    assert wait[1] and wait[2] is None and wait[3:] == (CID, args.pin_wait)

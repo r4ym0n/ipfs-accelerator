@@ -273,7 +273,15 @@ def direct_warm(path, api, cid, limit, timeout, source=None, upstream=None):
     if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 65:
         raise ValueError("invalid direct receipt")
     return FetchResult(200, b"", int((time.monotonic()-start)*1000),
-                       winner="direct:" + ack["root_peer"], via="direct")
+                       winner="direct:" + ack["root_peer"], via="direct",
+                       pin_pending=ack.get("pin_pending"))
+
+def direct_pin(path, cid, timeout=0):
+    timeout_ms = max(0, int(timeout * 1000))
+    request = json.dumps({"cid": cid, "timeout_ms": timeout_ms}).encode()
+    rpc_timeout = min(62, max(2, timeout + 1)) if timeout else 2
+    raw = unix_post(path, "/v1/pin", request, {"Content-Type": "application/json"}, rpc_timeout, 4096)
+    return json.loads(raw)
 
 def ipfs_api(api_base, path, data=None, headers=None, timeout=30):
     if api_base.startswith("unix://"):
