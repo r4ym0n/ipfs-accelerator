@@ -813,3 +813,5 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 2026-12-24 UTC。VM 三个 300 秒 mainnet 只读窗口验证 accelerator 可作为普通下游 peer 连接 bsc-gateway 并直接扫描完整 `NewBlock` calldata。生产形双 WS baseline 下，full block calldata 相对最早 confirmed log 的 P50 提前量只有几十毫秒：gateway +27.792 ms、direct +17.835 ms、任一路径 +35.080 ms；mempool calldata P50 +277.302 ms，但主窗口只覆盖 28/52 个 IPFS confirmed events（三个窗口合计约 52.7%）。
 
 最终 decoder 在两个后续实时窗口对 confirmed IPFS events 达到 104/104 exact match；主窗口 53 个 TokenCreated 中 1 个 metadata 是外部 HTTPS URL。三个窗口 1,999 个 paired blocks 中 gateway 相对 direct full block 中位 -1.16 ms，说明 gateway 不是天然加速器，价值在集中 peering、过滤和受控 push。mempool 可见时 metadata 28/28 首次 GET 200，block 可见时 52/52；image 分别为 26/28 与 48/52，少数初始 403 需短重试。结论是本地不需要 EVM execution 即可 speculative preheat，但必须用 selector 白名单控制 false positive/revert waste，并继续用多源 confirmed log 绑定 token。
+
+后续新增独立 `bsc-newblock` 模块并实测连接 gateway：62.6 秒接收 140/140 个 first block、扫描 14,104 笔交易、命中 4 个白名单 CID，metadata/image 均 4/4 HTTP 200；更长窗口 18 个 hit 中 metadata 16/17 200、唯一 image 13/14 200，少数 403 三次重试仍失败。模块具备 selector 白名单、结构化命中/可用性日志、周期 summary、`/status` 与 loopback `/events` NDJSON 流，可作为后续 fetchd speculative preheat 的输入-sidecar。
