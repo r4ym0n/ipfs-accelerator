@@ -41,6 +41,7 @@ type RuntimeConfig struct {
 	ShrineBNBWS       string
 	EnableFourMeme    bool
 	FourMemeAPIBase   string
+	ShadowPythonAPI   string
 }
 
 func DefaultRuntimeConfig() RuntimeConfig {
@@ -66,6 +67,7 @@ type runtimeSource interface {
 
 type Runtime struct {
 	Config    RuntimeConfig
+	Shadow    *ShadowAuditor
 	Store     *Store
 	Transport Transport
 	API       *ControlAPI
@@ -240,8 +242,18 @@ func StartRuntime(parent context.Context, config RuntimeConfig) (*Runtime, error
 		go source.Run(ctx)
 	}
 	started := time.Now()
+	var shadow *ShadowAuditor
+	if config.ShadowPythonAPI != "" {
+		shadow, err = NewShadowAuditor(store, config.ShadowPythonAPI)
+		if err != nil {
+			cancel()
+			_ = store.Close()
+			return nil, err
+		}
+		go shadow.Run(ctx)
+	}
 	api := &ControlAPI{Store: store, Queue: queue, Started: started, PublicGateway: config.PublicGateway,
-		SourceNames: names, SourceStatus: status, Sources: flags, Engine: transport}
+		SourceNames: names, SourceStatus: status, Sources: flags, Engine: transport, Shadow: shadow}
 	listener, err := net.Listen("tcp", net.JoinHostPort(config.Bind, fmt.Sprintf("%d", config.Port)))
 	if err != nil {
 		cancel()
@@ -275,7 +287,7 @@ func StartRuntime(parent context.Context, config RuntimeConfig) (*Runtime, error
 		}
 	}()
 	schemeHost := listener.Addr().String()
-	return &Runtime{Config: config, Store: store, Transport: transport, API: api, APIURL: "http://" + schemeHost,
+	return &Runtime{Config: config, Shadow: shadow, Store: store, Transport: transport, API: api, APIURL: "http://" + schemeHost,
 		cancel: cancel, server: server}, nil
 }
 

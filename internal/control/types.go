@@ -52,6 +52,14 @@ type TokenRow struct {
 	FirstSource string
 }
 
+type RecentToken struct {
+	Chain     string
+	Token     string
+	CID       string
+	Status    string
+	UpdatedAt int64
+}
+
 type RecentImage struct {
 	ImageKey  string
 	Status    string

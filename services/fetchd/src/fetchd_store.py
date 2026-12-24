@@ -256,6 +256,15 @@ class Store:
                 "meta_cid", "meta_status", "ready_ms", "first_source")
         return dict(zip(keys, row))
 
+
+    def recent_tokens(self, limit=100):
+        with self.lock:
+            rows = self.db.execute(
+                "select chain,token,cid,status,updated_at from tokens order by updated_at desc limit ?",
+                (limit,)).fetchall()
+        keys = ("chain", "token", "cid", "status", "updated_at")
+        return [dict(zip(keys, r)) for r in rows]
+
     def recent_images(self, limit=50):
         with self.lock:
             rows = self.db.execute(

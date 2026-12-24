@@ -517,6 +517,27 @@ func (s *Store) TokenGet(chain, token string) (TokenRow, bool, error) {
 	return row, true, nil
 }
 
+func (s *Store) RecentTokens(limit int) ([]RecentToken, error) {
+	s.mu.Lock()
+	rows, err := s.db.Query(`select chain,token,cid,status,updated_at from tokens order by updated_at desc limit ?`, limit)
+	if err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RecentToken
+	for rows.Next() {
+		var row RecentToken
+		if err := rows.Scan(&row.Chain, &row.Token, &row.CID, &row.Status, &row.UpdatedAt); err != nil {
+			s.mu.Unlock()
+			return nil, err
+		}
+		out = append(out, row)
+	}
+	s.mu.Unlock()
+	return out, rows.Err()
+}
+
 func (s *Store) RecentImages(limit int) ([]RecentImage, error) {
 	s.mu.Lock()
 	rows, err := s.db.Query(`select image_key,status,cid,bytes,error,source_url,updated_at

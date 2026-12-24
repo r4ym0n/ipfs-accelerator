@@ -190,6 +190,14 @@ def make_health(args, store, q, started, sources):
                     limit = 50
                 self.send_json({"images": store.recent_images(limit)})
                 return
+            if parsed.path == "/tokens":
+                qs = urllib.parse.parse_qs(parsed.query)
+                try:
+                    limit = min(500, max(1, int((qs.get("limit") or ["100"])[0])))
+                except ValueError:
+                    limit = 100
+                self.send_json({"tokens": store.recent_tokens(limit)})
+                return
             if parsed.path.startswith("/tokens/"):
                 parts = [urllib.parse.unquote(x) for x in parsed.path.split("/") if x]
                 if len(parts) == 3:

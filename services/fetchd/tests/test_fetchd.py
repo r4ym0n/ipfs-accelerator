@@ -88,6 +88,7 @@ def test_store_image_and_token_roundtrip(tmp_path):
     assert row["status"] == "ok"
     assert store.image_row(key)[0] == "ok"
     assert store.recent_images(1)[0]["cid"] == CID
+    assert store.recent_tokens(1)[0]["token"] == "mint"
 
 
 def test_candidate_dedupe(tmp_path):

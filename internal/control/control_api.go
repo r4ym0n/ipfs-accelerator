@@ -25,6 +25,7 @@ type ControlAPI struct {
 	SourceStatus  *SourceStatus
 	Sources       map[string]bool
 	Engine        EngineMetrics
+	Shadow        *ShadowAuditor
 }
 
 func prometheusLabel(value string) string {
@@ -134,6 +135,27 @@ func renderControlPrometheus(snapshot Snapshot) string {
 	return out.String()
 }
 
+func renderShadowPrometheus(report ShadowReport) string {
+	if report.CheckedAt == 0 {
+		return ""
+	}
+	rows := map[string]int{
+		"match": report.Matches, "python_missing": report.PythonMissing, "go_missing": report.GoMissing,
+		"status_mismatch": report.StatusMismatch, "cid_mismatch": report.CIDMismatch,
+		"fetch_error": report.FetchErrors,
+	}
+	var out strings.Builder
+	out.WriteString("# HELP ipfs_fetchd_shadow_comparison_tokens Token outcomes in the active-active Python/Go shadow comparison.\n")
+	out.WriteString("# TYPE ipfs_fetchd_shadow_comparison_tokens gauge\n")
+	for _, result := range []string{"match", "python_missing", "go_missing", "status_mismatch", "cid_mismatch", "fetch_error"} {
+		fmt.Fprintf(&out, `ipfs_fetchd_shadow_comparison_tokens{result="%s"} %d\n`, result, rows[result])
+	}
+	out.WriteString("# HELP ipfs_fetchd_shadow_compared_tokens Tokens old enough to compare in the latest shadow pass.\n")
+	out.WriteString("# TYPE ipfs_fetchd_shadow_compared_tokens gauge\n")
+	fmt.Fprintf(&out, "ipfs_fetchd_shadow_compared_tokens %d\n", report.Compared)
+	return out.String()
+}
+
 func sourceRace(counters map[string]int64) map[string]map[string]int64 {
 	out := map[string]map[string]int64{}
 	for key, value := range counters {
@@ -202,6 +224,7 @@ func (a *ControlAPI) Handler() http.Handler {
 	mux.HandleFunc("/metrics", a.health)
 	mux.HandleFunc("/images", a.images)
 	mux.HandleFunc("/tokens/", a.token)
+	mux.HandleFunc("/shadow", a.shadow)
 	return mux
 }
 
@@ -219,6 +242,9 @@ func (a *ControlAPI) prometheus(w http.ResponseWriter, r *http.Request) {
 	}
 	if snapshot, err := a.Store.Snapshot(); err == nil {
 		extra := renderControlPrometheus(snapshot)
+		if a.Shadow != nil {
+			extra += renderShadowPrometheus(a.Shadow.Report())
+		}
 		if extra != "" {
 			body = append([]byte(strings.TrimRight(string(body), "\n")+"\n"), []byte(extra)...)
 		}
@@ -245,6 +271,7 @@ func (a *ControlAPI) health(w http.ResponseWriter, r *http.Request) {
 		"metadata_cache": snapshot.MetadataCache, "ok": true,
 		"uptime_s": int64(time.Since(a.Started).Seconds()), "queue": len(a.Queue),
 		"latency": ControlLatency.Summary(), "source_race": sourceRace(snapshot.Counters),
+		"shadow": a.shadowSummary(),
 		"sources": map[string]any{
 			"bsc": a.Sources["bsc"], "shrine_bnb_ws": a.Sources["shrine_bnb_ws"],
 			"bsc_ws": a.Sources["bsc_ws"], "solana": a.Sources["solana"],
@@ -253,6 +280,21 @@ func (a *ControlAPI) health(w http.ResponseWriter, r *http.Request) {
 			"last_errors": a.SourceStatus.Errors(),
 		},
 	})
+}
+
+func (a *ControlAPI) shadowSummary() any {
+	if a.Shadow == nil {
+		return nil
+	}
+	return a.Shadow.Report()
+}
+
+func (a *ControlAPI) shadow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || a.Shadow == nil {
+		http.NotFound(w, r)
+		return
+	}
+	writeJSON(w, http.StatusOK, a.Shadow.Report())
 }
 
 func (a *ControlAPI) images(w http.ResponseWriter, r *http.Request) {
