@@ -14,8 +14,8 @@ else:
     from fetchd_transport import bsc_rpc, json_get, post_json
 
 log = logging.getLogger("fetchd")
-def emit_candidate(q, store, source_name, cand):
-    """先按来源事件去重，再按 token 跨来源去重：发射台 WS 与链上事件谁先到用谁，后到的只记领先量。"""
+def emit_signal(q, store, source_name, cand):
+    """Validate one intake signal, then use the single admission boundary."""
     result = store.admission(q, cand, counter_source=source_name)
     token = cand.token or cand.key
     if result.reason == "duplicate_token":
@@ -32,6 +32,9 @@ def emit_candidate(q, store, source_name, cand):
                  cand.source, cand.chain, token[:80], cand.symbol[:40],
                  describe_ref(cand.image_ref), describe_ref(cand.metadata_ref))
     return result.accepted
+
+def emit_candidate(q, store, source_name, cand):
+    return emit_signal(q, store, source_name, cand)
 
 def source_endpoint(src):
     for attr in ("wss_url", "endpoint", "base_url"):
@@ -87,7 +90,7 @@ class PollingSource(threading.Thread):
         self.last_error = ""
 
     def emit(self, cand):
-        return emit_candidate(self.q, self.store, self.name, cand)
+        return emit_signal(self.q, self.store, self.name, cand)
 
     def run(self):
         log.info("source started name=%s interval=%ss", self.name, self.interval)
@@ -122,7 +125,7 @@ class SolanaChordSource(PollingSource):
             mint = t.get("token") or ""
             if not image or not mint or (self.delta and (mint, image) in self.initial):
                 continue
-            self.emit(Candidate("chord-new", "solana", mint, mint,
+            self.emit(Signal("chord-new", "solana", mint, mint,
                                 t.get("symbol") or "", image_ref=image,
                                 event_ts=int(data.get("updatedAt") or time.time())))
 
@@ -145,7 +148,7 @@ class RobinhoodChordSource(PollingSource):
                 continue
             if not image or not addr:
                 continue
-            self.emit(Candidate("chord-rh", "robinhood", addr.lower(), addr,
+            self.emit(Signal("chord-rh", "robinhood", addr.lower(), addr,
                                 t.get("symbol") or "", image_ref=image,
                                 event_ts=int(t.get("lastTradeTs") or time.time())))
 
@@ -165,7 +168,7 @@ def flap_candidate_from_log(ev):
     token_word = word(data, 3)
     token = "0x" + token_word[-40:] if token_word else key
     symbol = abi_str(data, 5) or ""
-    return Candidate("bsc-flap", "bsc", token.lower(), token, symbol,
+    return Signal("bsc-flap", "bsc", token.lower(), token, symbol,
                      metadata_ref=meta, upstream_gateway=FLAP_GATEWAY,
                      event_ts=block_ts, event_key=key)
 
@@ -244,7 +247,7 @@ class BscFlapWSSource(threading.Thread):
                     continue
                 cand = flap_candidate_from_log(result)
                 if cand:
-                    emit_candidate(self.q, self.store, "bsc-flap-ws", cand)
+                    emit_signal(self.q, self.store, "bsc-flap-ws", cand)
 
 class PumpPortalWSSource(threading.Thread):
     """PumpPortal/PumpDev 风格 new-token websocket。事件里通常有 mint/name/symbol/uri。"""
@@ -298,15 +301,15 @@ class PumpPortalWSSource(threading.Thread):
                         (getattr(self.store, "image_hints", None) or self.early).offer(image, meta=False)
                     if uri:
                         self.early.offer(uri)
-                cand = Candidate(self.source_name, "solana", mint, mint,
+                cand = Signal(self.source_name, "solana", mint, mint,
                                  event.get("symbol") or "", image_ref=image,
                                  metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
                                  event_ts=int(time.time()),
                                  event_key=str(event.get("signature") or mint))
-                emit_candidate(self.q, self.store, self.source_name, cand)
+                emit_signal(self.q, self.store, self.source_name, cand)
 
 def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
-    """Shrine launch 事件 → Candidate。只要带 IPFS metadata 的 new_launch（Flap 的 meta 字段）。"""
+    """Shrine launch 事件 → Signal。只要带 IPFS metadata 的 new_launch（Flap 的 meta 字段）。"""
     if not isinstance(ev, dict) or ev.get("type") != "new_launch":
         return None
     token = (ev.get("token") or "").strip().lower()
@@ -317,10 +320,10 @@ def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
     if not cid_from_ref(meta):
         # Only the field feed can consume an unbound, image-only notice.
         if allow_hint and image:
-            return Candidate(source, chain, token, token, "", image_ref=image)
+            return Signal(source, chain, token, token, "", image_ref=image, kind=KIND_IMAGE, trust=TRUST_HINT)
         return None
     protocol = (ev.get("protocol") or ev.get("launchpad") or "").upper()
-    return Candidate(source, chain, token, token, ev.get("symbol") or "",
+    return Signal(source, chain, token, token, ev.get("symbol") or "",
                      image_ref=image, metadata_ref=meta, upstream_gateway=FLAP_GATEWAY if protocol == "FLAP" else "",
                      event_ts=int(ev.get("timestamp") or 0), event_key=str(ev.get("txHash") or token))
 
@@ -388,12 +391,12 @@ class SolanaLogsWSSource(threading.Thread):
                 for mint, uri in events:
                     if self.early and uri:
                         self.early.offer(uri)
-                    cand = Candidate(self.name, "solana", mint, mint, "",
+                    cand = Signal(self.name, "solana", mint, mint, "",
                                      metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
                                      event_ts=int(time.time()),
                                      event_key=signature + ":" + mint,
                                      seen_ms=now_ms(), received_ns=received)
-                    emit_candidate(self.q, self.store, self.name, cand)
+                    emit_signal(self.q, self.store, self.name, cand)
 
 class ShrineLaunchWSSource(threading.Thread):
     """发射台 launch 流（Shrine，免 key）。连上后会先补发最近一条事件，靠去重吸收。
@@ -431,7 +434,7 @@ class ShrineLaunchWSSource(threading.Thread):
                     continue
                 cand = shrine_candidate(ev, self.chain, self.name)
                 if cand:
-                    emit_candidate(self.q, self.store, self.name, cand)
+                    emit_signal(self.q, self.store, self.name, cand)
                 elif isinstance(ev, dict) and ev.get("type") == "new_launch":
                     self.store.incr(self.name + "_skipped_non_ipfs")
 
@@ -451,7 +454,7 @@ class FourMemeSource(PollingSource):
             addr = (t.get("address") or t.get("tokenAddress") or "").lower()
             image = (t.get("imgUrl") or t.get("image") or t.get("logo") or "").strip()
             if addr and image:
-                self.emit(Candidate("fourmeme", "bsc", addr, addr,
+                self.emit(Signal("fourmeme", "bsc", addr, addr,
                                     t.get("symbol") or t.get("shortName") or "",
                                     image_ref=image,
                                     event_ts=int(t.get("createTime") or time.time())))

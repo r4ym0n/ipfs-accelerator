@@ -20,20 +20,22 @@
 - Bitswap want / have 等网络需求或可用性信号；
 - NewBlock、mempool calldata、RPC polling 等后续可插拔 source adapter。
 
-输出是统一 `Signal`，而不是直接下载命令。当前代码里最接近的现存类型是 `Candidate`；`Signal` 是目标契约名，用来明确未来横向扩展边界：
+输出是统一 `Signal`，而不是直接下载命令。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`cid` 和 `upstream_hint` 是后续输入类型需要的目标字段：
 
 ```text
 Signal {
   chain?, token?,
-  metadata_cid?, image_cid?,
-  kind,          # metadata / image / unknown
-  source,        # launchpad / log / ipni / da / want / have / newblock / ...
-  trust,         # confirmed / speculative / hint
+  cid?,                    # IPNI / want / have 等未绑定 CID hint
+  metadata_ref?, image_ref?,
+  kind,                    # metadata / image / token_event / unknown
+  source,                  # launchpad / log / ipni / da / want / have / newblock / ...
+  trust,                   # confirmed / speculative / hint
+  upstream_hint?,
   observed_at
 }
 ```
 
-`trust` 的含义必须保守：`confirmed` 是可信链上/发射台确认；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。
+`trust` 的含义必须保守：`confirmed` 是可接受 token 绑定的可信链上、发射台或显式配置平台信号；`speculative` 是可能提前但不能绑定 token 的内容线索；`hint` 只是需求或可用性信号，不证明内容绑定甚至不证明对方真的持有内容。
 
 硬边界：
 
@@ -82,7 +84,7 @@ Signal {
 
 | 当前代码 | ownership | 说明 |
 |---|---|---|
-| `services/fetchd` | transitional Intake + Acquisition control | Python 控制面：source adapter、统一 candidate admission、token/metadata/image 绑定、重试和查询 API；目前同时承担第一层输入和第二层编排 |
+| `services/fetchd` | transitional Intake + Acquisition control | Python 控制面：source adapter、统一 signal admission、token/metadata/image 绑定、重试和查询 API；目前同时承担第一层输入和第二层编排 |
 | `services/field` | runtime composition | 生产装配、配置、supervisor、健康检查；不是数据面一层 |
 | `internal/engine` | transitional Acquisition + Serving | 当前仍混合 `flight` 编排、raw gateway、fallback、cache；后续整理必须按上表 ownership 收敛，而不是继续增加层数 |
 | `internal/retrieval` | Acquisition implementation | direct Bitswap/provider race、block set 验证等传输实现细节 |

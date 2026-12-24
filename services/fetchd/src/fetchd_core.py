@@ -8,7 +8,7 @@ import threading
 import time
 import urllib.parse
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 
 log = logging.getLogger("fetchd")
 UA = {"User-Agent": "meme-image-fetchd/0.1"}
@@ -33,8 +33,37 @@ CODEC_DAG_PB = 0x70
 MH_IDENTITY = 0x00
 MH_SHA2_256 = 0x12
 
+KIND_TOKEN_EVENT = "token_event"
+KIND_METADATA = "metadata"
+KIND_IMAGE = "image"
+KIND_UNKNOWN = "unknown"
+TRUST_CONFIRMED = "confirmed"
+TRUST_SPECULATIVE = "speculative"
+TRUST_HINT = "hint"
+SIGNAL_KINDS = frozenset((KIND_TOKEN_EVENT, KIND_METADATA, KIND_IMAGE, KIND_UNKNOWN))
+SIGNAL_TRUSTS = frozenset((TRUST_CONFIRMED, TRUST_SPECULATIVE, TRUST_HINT))
+
+@dataclass(frozen=True)
+class Signal:
+    """First-layer input contract: source evidence before admission or retry state."""
+    source: str
+    chain: str
+    key: str
+    token: str
+    symbol: str
+    image_ref: str = ""
+    metadata_ref: str = ""
+    upstream_gateway: str = ""
+    event_ts: int = 0
+    event_key: str = ""
+    seen_ms: int = 0
+    received_ns: int = 0
+    kind: str = KIND_TOKEN_EVENT
+    trust: str = TRUST_CONFIRMED
+
 @dataclass(frozen=True)
 class Candidate:
+    """Internal admitted queue item: Signal evidence plus retry/queue state."""
     source: str
     chain: str
     key: str
@@ -49,6 +78,22 @@ class Candidate:
     attempt: int = 0
     received_ns: int = 0
     queued_ns: int = 0
+    kind: str = KIND_TOKEN_EVENT
+    trust: str = TRUST_CONFIRMED
+
+def validate_signal(signal):
+    if signal.kind not in SIGNAL_KINDS:
+        raise ValueError("invalid signal kind")
+    if signal.trust not in SIGNAL_TRUSTS:
+        raise ValueError("invalid signal trust")
+    return signal
+
+def candidate_from_signal(signal):
+    validate_signal(signal)
+    if isinstance(signal, Candidate):
+        return signal
+    values = {field.name: getattr(signal, field.name) for field in fields(Signal)}
+    return Candidate(**values)
 
 @dataclass(frozen=True)
 class Admission:

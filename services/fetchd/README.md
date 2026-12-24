@@ -14,7 +14,7 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 
 ## 当前架构
 
-产品主干按 **Intake → Acquisition → Serving/Retention** 三层 ownership 理解，见 [架构 ownership](../../docs/ARCHITECTURE.md)。fetchd 当前同时承担 Intake source adapter 和 Acquisition 编排控制：负责信号接入、统一 candidate/admission 和 token/metadata/image 绑定；底层下载传输、验证写回和 gateway serving 不归它所有。
+产品主干按 **Intake → Acquisition → Serving/Retention** 三层 ownership 理解，见 [架构 ownership](../../docs/ARCHITECTURE.md)。fetchd 当前同时承担 Intake source adapter 和 Acquisition 编排控制：负责信号接入、统一 signal/admission 和 token/metadata/image 绑定；底层下载传输、验证写回和 gateway serving 不归它所有。
 
 ![memecoin-image-fetchd architecture](docs/architecture.svg)
 
@@ -22,8 +22,8 @@ IPFS 不是 CDN；它解决的是**冷启动提前**和**本地热缓存**。生
 
 核心链路：
 
-1. BSC / Solana / Robinhood 信号进入各自的 source adapter，统一转成 candidate。发射台原生 WS 优先，链上事件和榜单轮询互补；同一 token 多路到达时只处理先到的那一路，后到的记录落后毫秒数（`/health` 的 `source_race`）。
-2. candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试。
+1. BSC / Solana / Robinhood 信号进入各自的 source adapter，统一转成 Signal。发射台原生 WS 优先，链上事件和榜单轮询互补；同一 token 多路到达时只处理先到的那一路，后到的记录落后毫秒数（`/health` 的 `source_race`）。
+2. Signal 进入统一 admission；admission 后的 Candidate 进入有界内存队列，worker 解析 metadata、校验图片并做失败重试。
 3. IPFS 两跳都预热：metadata CID → JSON 里的 `image` → 图片 CID。每一跳先发起本地 pin 意图，再把 CID/kind/source/priority 提交给 Go engine；engine 统一执行 Bitswap 与可校验 HTTP 竞速并写回 Kubo，见下方「IPFS 预热流程」。
 4. 普通 HTTPS 图片下载校验后 `ipfs add --pin`，生成本地 CID。
 5. SQLite 记录 dedupe、token→CID、counters 和处理结果。
@@ -33,7 +33,7 @@ Python 控制面按职责拆分，`fetchd.py` 只保留兼容入口和导出：
 
 | 模块 | 职责 |
 |---|---|
-| `fetchd_core.py` | candidate/result 类型、CID/multihash/CAR 校验、链上事件编码 |
+| `fetchd_core.py` | Signal/Candidate 类型、CID/multihash/CAR 校验、链上事件编码 |
 | `fetchd_transport.py` | HTTP race、Unix socket、Kubo RPC、verified writeback、legacy pin 原语 |
 | `fetchd_store.py` | SQLite 状态、跨源去重、唯一 admission 入队边界 |
 | `fetchd_ingest.py` | launchpad/链上/polling source adapters 和 source race 描述 |
