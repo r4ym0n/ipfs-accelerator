@@ -134,3 +134,52 @@ def test_reject_wrong_chain(monkeypatch):
     feed=bsc.Feed('bsc-flap-ws',SimpleNamespace(bsc_wss='wss://example.org'),None,None,None,None)
     with pytest.raises(ValueError, match='wrong chain'):
         asyncio.run(feed.listen())
+
+
+def test_solana_logs_source_uses_field_admission(tmp_path, monkeypatch):
+    mint = bytes(range(32))
+    uri = 'https://example.test/metadata.json'
+
+    def field(value):
+        raw = value.encode()
+        return len(raw).to_bytes(4, 'little') + raw
+
+    import base64
+    payload = (service.f.PUMP_CREATE_DISCRIMINATOR + field('Name') + field('SYM') + field(uri) + mint)
+    encoded = base64.b64encode(payload).decode()
+    logs = [
+        'Program ' + service.f.PUMP_PROGRAM + ' invoke [1]',
+        'Program data: ' + encoded,
+        'Program ' + service.f.PUMP_PROGRAM + ' success',
+    ]
+    rows = [
+        json.dumps({'id': 1, 'result': 7}),
+        json.dumps({'params': {'subscription': 7, 'result': {'value': {'signature': 'sig', 'logs': logs, 'err': None}}}}),
+    ]
+
+    class WS:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): pass
+        async def send(self, x): pass
+        async def recv(self):
+            if rows:
+                return rows.pop(0)
+            raise RuntimeError('done')
+        def __aiter__(self): return self
+        async def __anext__(self):
+            try:
+                return await self.recv()
+            except RuntimeError:
+                raise StopAsyncIteration
+
+    monkeypatch.setattr(service.websockets, 'connect', lambda *a, **k: WS())
+    q = queue.Queue(10)
+    store = service.FieldStore(str(tmp_path / 'solana.sqlite'))
+    src = service.f.SolanaLogsWSSource(q, store, 'wss://sol.example')
+    asyncio.run(src.listen())
+    cand = q.get_nowait()
+    assert cand.source == 'solana-logs-ws'
+    assert cand.metadata_ref == uri
+    assert cand.received_ns and cand.queued_ns
+    assert store.snapshot()['counters']['solana_admitted'] == 1
+    store.db.close()

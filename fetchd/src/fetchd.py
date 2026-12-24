@@ -49,6 +49,8 @@ FLAP_PORTAL = "0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0"
 FLAP_TOPIC0 = "0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f699603"
 FLAP_GATEWAY = "https://flap.mypinata.cloud"
 PUMP_GATEWAY = "https://pump.mypinata.cloud"
+PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+PUMP_CREATE_DISCRIMINATOR = hashlib.sha256(b"event:CreateEvent").digest()[:8]
 CHORD = "https://api.getchord.xyz"
 SHRINE_BNB_WS = "wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP"
 DEFAULT_FALLBACK_GATEWAYS = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -287,6 +289,69 @@ def b58decode(s):
         n = n * 58 + B58_ALPHABET.index(ch)
     raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
     return b"\x00" * (len(s) - len(s.lstrip("1"))) + raw
+
+
+def b58encode(raw):
+    n = int.from_bytes(raw, "big")
+    out = ""
+    while n:
+        n, idx = divmod(n, 58)
+        out = B58_ALPHABET[idx] + out
+    return "1" * (len(raw) - len(raw.lstrip(b"\0"))) + (out or "1")
+
+
+def decode_pump_create_event(raw):
+    """Decode the pump.fun Anchor CreateEvent payload emitted in Program data."""
+    if raw[:8] != PUMP_CREATE_DISCRIMINATOR:
+        return None
+    pos = 8
+    field = b""
+    for _ in range(3):
+        if pos + 4 > len(raw):
+            return None
+        size = int.from_bytes(raw[pos:pos + 4], "little")
+        pos += 4
+        if size > 4096 or pos + size > len(raw):
+            return None
+        field = raw[pos:pos + size]
+        pos += size
+    if pos + 32 > len(raw):
+        return None
+    mint = b58encode(raw[pos:pos + 32])
+    try:
+        uri = field.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return mint, uri
+
+
+def pump_create_events_from_logs(logs):
+    """Extract pump.fun create events only when Program data is inside the pump invocation."""
+    stack = []
+    found = []
+    for line in logs or []:
+        if line.startswith("Program ") and " invoke [" in line:
+            stack.append(line.split()[1])
+        elif stack and (line == "Program " + stack[-1] + " success"
+                        or line.startswith("Program " + stack[-1] + " failed:")):
+            stack.pop()
+        elif stack and stack[-1] == PUMP_PROGRAM and line.startswith("Program data: "):
+            try:
+                decoded = decode_pump_create_event(base64.b64decode(line[14:], validate=True))
+            except ValueError:
+                continue
+            if decoded and decoded not in found:
+                found.append(decoded)
+    return found
+
+
+def split_ws_urls(raw):
+    out = []
+    for url in (raw or "").split(","):
+        url = url.strip()
+        if url and url not in out:
+            out.append(url)
+    return out
 
 
 def read_varint(buf, i):
@@ -1847,6 +1912,75 @@ def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
                      event_ts=int(ev.get("timestamp") or 0), event_key=str(ev.get("txHash") or token))
 
 
+class SolanaLogsWSSource(threading.Thread):
+    """标准 Solana JSON-RPC WebSocket，按 pump.fun program 过滤 logsSubscribe。
+
+    这是 confirmed/processed 日志过滤，不是未确认 mempool/pending 流。
+    """
+
+    def __init__(self, q, store, wss_url, early=None, name="solana-logs-ws"):
+        super().__init__(daemon=True, name=name)
+        self.q = q
+        self.store = store
+        self.wss_url = wss_url
+        self.early = early
+        self.last_error = ""
+
+    def run(self):
+        while True:
+            try:
+                import asyncio
+                asyncio.run(self.listen())
+            except Exception as e:  # noqa: BLE001
+                self.last_error = type(e).__name__ + ":" + str(e)[:160]
+                self.store.incr(self.name + "_errors")
+                log.warning("%s reconnect error=%s", self.name, str(e)[:120])
+                time.sleep(3)
+
+    async def listen(self):
+        import asyncio
+        import websockets
+        async with websockets.connect(self.wss_url, ping_interval=20, ping_timeout=20,
+                                      max_size=2 * 1024 * 1024) as ws:
+            await ws.send(json.dumps({
+                "jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
+                "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}],
+            }))
+            subscription = None
+            while subscription is None:
+                ack = json.loads(await asyncio.wait_for(ws.recv(), 10))
+                if ack.get("id") == 1:
+                    if "result" not in ack:
+                        raise ValueError("subscription rejected")
+                    subscription = ack["result"]
+            log.info("%s subscribed", self.name)
+            async for raw in ws:
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    self.store.incr(self.name + "_bad_json")
+                    continue
+                params = msg.get("params") or {}
+                if params.get("subscription") != subscription:
+                    continue
+                result = params.get("result") or {}
+                value = result.get("value") or {}
+                if value.get("err") is not None:
+                    continue
+                events = pump_create_events_from_logs(value.get("logs"))
+                signature = str(value.get("signature") or "")
+                received = time.monotonic_ns()
+                for mint, uri in events:
+                    if self.early and uri:
+                        self.early.offer(uri)
+                    cand = Candidate(self.name, "solana", mint, mint, "",
+                                     metadata_ref=uri, upstream_gateway=PUMP_GATEWAY,
+                                     event_ts=int(time.time()),
+                                     event_key=signature + ":" + mint,
+                                     seen_ms=now_ms(), received_ns=received)
+                    emit_candidate(self.q, self.store, self.name, cand)
+
+
 class ShrineLaunchWSSource(threading.Thread):
     """发射台 launch 流（Shrine，免 key）。连上后会先补发最近一条事件，靠去重吸收。
     与 BSC 链上 TokenCreated 订阅并存：两路按 token 去重，谁先到用谁。"""
@@ -2137,6 +2271,7 @@ def parse_args(argv=None):
     ap.add_argument("--bsc-wss", default=os.environ.get("BSC_WSS", ""))
     ap.add_argument("--bsc-lookback", type=int, default=int(os.environ.get("BSC_LOOKBACK", "1200")))
     ap.add_argument("--pumpportal-ws", default=os.environ.get("PUMPPORTAL_WS", ""))
+    ap.add_argument("--solana-wss", default=os.environ.get("SOLANA_WSS", ""))
     ap.add_argument("--chord-base", default=os.environ.get("CHORD_BASE_URL", CHORD))
     ap.add_argument("--solana-interval", type=float, default=float(os.environ.get("SOLANA_INTERVAL", "10")))
     ap.add_argument("--robinhood-interval", type=float, default=float(os.environ.get("ROBINHOOD_INTERVAL", "60")))
@@ -2156,9 +2291,10 @@ def parse_args(argv=None):
 
 
 def solana_ws_sources(args, q, store, source_cls=None):
-    """Build one source per comma-separated compatible Solana websocket endpoint."""
-    urls = [x.strip() for x in args.pumpportal_ws.split(",") if x.strip()]
-    if not urls:
+    """Build PumpPortal-compatible and standard Solana websocket sources."""
+    urls = split_ws_urls(args.pumpportal_ws)
+    chain_urls = split_ws_urls(getattr(args, "solana_wss", ""))
+    if not (urls or chain_urls):
         return []
     early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
     source_cls = source_cls or PumpPortalWSSource
@@ -2167,6 +2303,9 @@ def solana_ws_sources(args, q, store, source_cls=None):
     for i, url in enumerate(urls):
         name = base_name if i == 0 else f"{base_name}-{i + 1}"
         out.append(source_cls(q, store, url, early, name=name))
+    for i, url in enumerate(chain_urls):
+        name = "solana-logs-ws" if i == 0 else f"solana-logs-ws-{i + 1}"
+        out.append(SolanaLogsWSSource(q, store, url, early, name=name))
     return out
 
 

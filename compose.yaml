@@ -4,7 +4,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: ipfs-accelerator:0.4.0-rc.3
+    image: ipfs-accelerator:0.4.0-rc.4
     pull_policy: never
     network_mode: host
     init: true
@@ -32,12 +32,13 @@ services:
       IPFS_ACCELERATION_MODE: "${GATEWAY_MODE-${IPFS_ACCELERATION_MODE:-standard}}"
       ENABLE_FEED: "${ENABLE_FEED-}"
       ENABLE_SOLANA: "${PREHEAT_SOLANA-${ENABLE_SOLANA:-1}}"
+      PUMPPORTAL_WS: "${PREHEAT_PUMPDEV_WSS-${PUMPPORTAL_WS-wss://pumpdev.io/ws}}"
+      SOLANA_WSS: "${PREHEAT_SOLANA_WSS-${SOLANA_WSS-}}"
       ENABLE_BSC: "${PREHEAT_BSC-${ENABLE_BSC:-1}}"
       ENABLE_FLAP: "${PREHEAT_FLAP-${ENABLE_FLAP:-1}}"
       ENABLE_SHRINE: "${PREHEAT_SHRINE-${ENABLE_SHRINE:-0}}"
       ENABLE_FOURMEME: "${PREHEAT_FOURMEME-${ENABLE_FOURMEME:-0}}"
       BSC_WSS: "${PREHEAT_BSC_WSS-${BSC_WSS-wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org}}"
-      PUMPPORTAL_WS: "${PREHEAT_SOLANA_WSS-${PUMPPORTAL_WS:-wss://pumpdev.io/ws}}"
       BSC_RPC: "${PREHEAT_BSC_RPC-${BSC_RPC:-https://bsc-rpc.publicnode.com}}"
       BSC_FLAP_STALL_SECONDS: "${BSC_FLAP_STALL_SECONDS:-120}"
       LOGO_PREHEAT: "${PREHEAT_LOGO-${LOGO_PREHEAT:-0}}"
@@ -93,7 +94,7 @@ services:
         max-file: "${LOG_MAX_FILES:-3}"
   ab:
     profiles: ["ab"]
-    image: ipfs-accelerator:0.4.0-rc.3
+    image: ipfs-accelerator:0.4.0-rc.4
     pull_policy: never
     network_mode: host
     entrypoint: ["python", "ab.py"]
@@ -137,7 +138,7 @@ services:
       GOMAXPROCS: "2"
       GOMEMLIMIT: 320MiB
   logo:
-    image: ipfs-accelerator-logo:0.4.0-rc.3
+    image: ipfs-accelerator-logo:0.4.0-rc.4
     pull_policy: never
     profiles: ["logo"]
     build:

@@ -107,7 +107,7 @@ def test_compose_template_coverage():
         return re.findall(r'^([A-Z_0-9]+)=', (root / path).read_text(), re.M)
     common = keys('.env.example')
     advanced = keys('.env.advanced.example')
-    assert len(common) == len(set(common)) == 15
+    assert len(common) == len(set(common)) == 18
     assert not set(common).intersection(advanced)
     referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', (root / 'compose.yaml').read_text()))
     assert set(common + advanced) - referenced == {'COMPOSE_PROJECT_NAME'}
@@ -141,3 +141,15 @@ def test_documented_defaults():
                 value = line.split('=', 1)[1]
                 assert '默认 ' + value in ''.join(comments) if value else '默认留空' in ''.join(comments)
                 comments = []
+
+
+def test_solana_ws_sources_and_validation(configured):
+    x = configured(PUMPPORTAL_WS='wss://one.example,wss://two.example',
+                   SOLANA_WSS='wss://sol-one.example,wss://sol-two.example')
+    assert x['preheat']['sources'] == ['pumpdev', 'pumpdev_2', 'solana_logs', 'solana_logs_2']
+    with pytest.raises(settings.ConfigError) as err:
+        configured(SOLANA_WSS='wss://sol-one.example,,wss://sol-two.example')
+    assert err.value.issues[0]['field'] == 'SOLANA_WSS'
+    with pytest.raises(settings.ConfigError) as err:
+        configured(PUMPPORTAL_WS='wss://user@sol.example', SOLANA_WSS='wss://sol-one.example')
+    assert err.value.issues[0]['field'] == 'PUMPPORTAL_WS'
