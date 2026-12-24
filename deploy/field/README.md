@@ -175,7 +175,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 仅绑定本机的查询服务不提供鉴权。健康检查包含 RPC id、网关 TCP、引擎 socket 和查询 API，不能证明源已连通、网关内容可读或两端点属于同一节点。不可达时等待并重试；运行中断开由健康检查和请求错误反映。请确认 heartbeat 中 mints 和 images 持续变化。仅在无新币时不增长不能判故障。
 
-默认 stdout 输出 JSON，按 mint 跟踪 ingress、preheat，feed_reconnect 记录断流，heartbeat 每 30 秒报告累计计数、队列和 fetchd 进程占用的 CPU 核数。LOG_LEVEL 支持 DEBUG、INFO、WARNING、ERROR。Docker 日志轮转默认 3 × 10 MB，通过 LOG_MAX_FILES 和 LOG_MAX_SIZE 设置。不要把原始日志发送到外部。
+默认 stdout 输出 JSON，按 mint 跟踪 ingress、preheat，feed_reconnect 记录断流，heartbeat 每 30 秒报告累计计数、队列和 fetchd 进程占用的 CPU 核数。启动时 feed_sources 列出实际启用的 source、类型、chain、starting 状态和脱敏 endpoint（只保留 scheme://host[:port]，不含凭据、路径或查询）；随后 feed_connected/feed_reconnect 按 source 报告 connected 或 reconnecting。LOG_LEVEL 支持 DEBUG、INFO、WARNING、ERROR。Docker 日志轮转默认 3 × 10 MB，通过 LOG_MAX_FILES 和 LOG_MAX_SIZE 设置。不要把原始日志发送到外部。
 
 |字段|说明|
 |---|---|

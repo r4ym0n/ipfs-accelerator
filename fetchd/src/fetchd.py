@@ -341,6 +341,74 @@ def split_ws_urls(raw):
     return out
 
 
+def endpoint_authority(url):
+    """Return scheme://host[:port], never credentials, path, query or fragment."""
+    try:
+        parsed = urllib.parse.urlsplit(url or "")
+        host = parsed.hostname
+        if not parsed.scheme or not host:
+            return ""
+        if ":" in host and not host.startswith("["):
+            host = "[" + host + "]"
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
+        return parsed.scheme + "://" + host + ((":" + str(port)) if port else "")
+    except ValueError:
+        return ""
+
+
+def source_endpoint(src):
+    for attr in ("wss_url", "endpoint", "base_url"):
+        value = getattr(src, attr, "")
+        if value:
+            return value
+    args = getattr(src, "args", None)
+    if args:
+        if getattr(src, "name", "") == "bsc-flap-rpc":
+            return getattr(args, "bsc_rpc", "")
+        if getattr(src, "name", "") == "shrine-bnb":
+            return getattr(args, "shrine_bnb_ws", "")
+        if getattr(src, "name", "") == "fourmeme":
+            return getattr(args, "fourmeme_base", "https://four.meme/meme-api/v1")
+    return ""
+
+
+def source_chain(name):
+    if name.startswith(("pumpdev", "pumpportal", "solana")):
+        return "solana"
+    if name.startswith(("bsc", "shrine", "fourmeme")):
+        return "bsc"
+    if name.startswith("robinhood"):
+        return "robinhood"
+    return "unknown"
+
+
+def source_kind(src):
+    endpoint = source_endpoint(src)
+    if endpoint.startswith(("ws://", "wss://")) or getattr(src, "wss_url", ""):
+        return "websocket"
+    if getattr(src, "name", "").endswith("-rpc"):
+        return "rpc_poll"
+    if isinstance(src, PollingSource):
+        return "poll"
+    return "unknown"
+
+
+def describe_source(src):
+    row = dict(source=getattr(src, "name", type(src).__name__), chain=source_chain(getattr(src, "name", "")),
+               kind=source_kind(src), status="starting")
+    endpoint = endpoint_authority(source_endpoint(src))
+    if endpoint:
+        row["endpoint"] = endpoint
+    return row
+
+
+def source_startup(sources):
+    log.info("feed sources=%s", json.dumps([describe_source(src) for src in sources], separators=(",", ":")))
+
+
 def read_varint(buf, i):
     n = shift = 0
     while True:
@@ -1846,6 +1914,9 @@ class SolanaLogsWSSource(threading.Thread):
         self.early = early
         self.last_error = ""
 
+    def connected(self):
+        log.info("%s subscribed", self.name)
+
     def run(self):
         while True:
             try:
@@ -1873,7 +1944,7 @@ class SolanaLogsWSSource(threading.Thread):
                     if "result" not in ack:
                         raise ValueError("subscription rejected")
                     subscription = ack["result"]
-            log.info("%s subscribed", self.name)
+            self.connected()
             async for raw in ws:
                 try:
                     msg = json.loads(raw)
@@ -2271,6 +2342,7 @@ def main(bsc_factory=None):
         rh_tags = [x.strip() for x in args.robinhood_tags.split(",") if x.strip()]
         sources.append(RobinhoodChordSource(q, store, interval=args.robinhood_interval,
                                             base_url=args.chord_base, tags=rh_tags))
+    source_startup(sources)
     for src in sources:
         src.start()
     threading.Thread(target=heartbeat, args=(args, store, q), daemon=True, name="heartbeat").start()
