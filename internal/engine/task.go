@@ -74,12 +74,14 @@ type downloadTask struct {
 	Kind     string `json:"kind"`
 	Source   string `json:"source"`
 	Priority string `json:"priority"`
+	Upstream string `json:"upstream,omitempty"`
 }
 
-type downloadFactory func(cid.Cid, int, bool, bool) func(*flight)
+type downloadFactory func(cid.Cid, int, bool, bool, string) func(*flight)
 
-// Local producers can submit content identifiers only. No caller-selected
-// upstream, arbitrary Peer address, Kubo endpoint or public demand priority.
+// Local producers can submit content identifiers and bounded scheduling intent.
+// Upstream is symbolic only; no caller-selected URL, arbitrary Peer address,
+// Kubo endpoint or public demand priority.
 func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req downloadTask
@@ -114,12 +116,19 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 			http.Error(w, "invalid source or priority", 400)
 			return
 		}
+		if req.Upstream != "" {
+			validSource := req.Source == "solana" || req.Source == "bsc" || req.Source == "retry"
+			if !validSource || (req.Upstream != "pump" && req.Upstream != "flap") {
+				http.Error(w, "invalid upstream", 400)
+				return
+			}
+		}
 		limit := imageLimit
 		if req.Kind == "metadata" {
 			limit = 1 << 20
 		}
 		readGateway := req.Kind == "image" && limit > maxBytes
-		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", readGateway))
+		f, state := p.launch(c, origin, false, download(c, limit, req.Kind == "metadata", readGateway, req.Upstream))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)

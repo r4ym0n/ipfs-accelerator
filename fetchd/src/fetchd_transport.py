@@ -195,14 +195,79 @@ def unix_post(path, target, data, headers, timeout, limit, method="POST"):
         finally:
             conn.close()
 
-def direct_warm(path, api, cid, limit, timeout, source=None):
+
+def trustless_candidates(api, cid, parsed, upstream_gateway, fallback_gateways, max_bytes):
+    """按 CID 类型生成可校验的上游请求：
+    raw → 任意 gateway 原文件按 hash 校验后 block/put；
+    dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR，逐块校验且确认 DAG 完整后 dag/import。"""
+    gateways = []
+    if upstream_gateway:
+        gateways.append(("upstream", upstream_gateway))
+    for i, g in enumerate(fallback_gateways):
+        gateways.append((f"fallback-{i}", g))
+    seen = set()
+    gateways = [(n, g.rstrip("/")) for n, g in gateways
+                if g.rstrip("/") not in seen and not seen.add(g.rstrip("/"))]
+    path = "/ipfs/" + cid
+    codec = parsed[0] if parsed else None
+    out = []
+
+    def check_raw(r):
+        if not verify_block(parsed, r.body):
+            return ""
+        ipfs_block_put(api, r.body, "raw")
+        return "raw"
+
+    def check_car(r):
+        err = verify_car(r.body, parsed)
+        if err:
+            r.error = err
+            return ""
+        ipfs_dag_import(api, r.body)
+        return "car"
+
+    def check_readd(r):
+        combos = [(0, False)] if cid.startswith("Qm") else [(1, True), (1, False)]
+        for version, raw_leaves in combos:
+            h = ipfs_add(api, r.body, pin=False, only_hash=True, cid_version=version, raw_leaves=raw_leaves)
+            if same_cid(h, cid):
+                ipfs_add(api, r.body, pin=False, cid_version=version, raw_leaves=raw_leaves)
+                return "readd"
+        r.error = "readd_mismatch"
+        return ""
+
+    car_max = max_bytes + 256 * 1024
+    for name, g in gateways:
+        if codec == CODEC_RAW:
+            out.append((name, g + path, None, max_bytes, check_raw))
+        elif codec == CODEC_DAG_PB and name == "upstream":
+            out.append((name, g + path, None, max_bytes, check_readd))
+        else:
+            out.append((name + "-car", g + path + "?format=car&dag-scope=all", CAR_ACCEPT, car_max, check_car))
+    return out
+
+
+def upstream_key(upstream_gateway):
+    normalized = (upstream_gateway or "").rstrip("/")
+    if normalized == PUMP_GATEWAY:
+        return "pump"
+    if normalized == FLAP_GATEWAY:
+        return "flap"
+    return ""
+
+
+def direct_warm(path, api, cid, limit, timeout, source=None, upstream=None):
     start = time.monotonic()
     request = json.dumps({"cid": cid, "limit": limit, "api": api, "metadata": limit == MAX_META_BYTES}).encode()
     target = "/v1/warm"
     if source in ("ipni","platform","solana","bsc","retry"):
         priority = "background" if source == "retry" else ("confirmed" if source in ("solana","bsc") else "speculative")
         target = "/v1/tasks"
-        request = json.dumps({"cid": cid, "source": source, "kind": "metadata" if limit == MAX_META_BYTES else "image", "priority": priority}).encode()
+        payload = {"cid": cid, "source": source, "kind": "metadata" if limit == MAX_META_BYTES else "image", "priority": priority}
+        key = upstream_key(upstream)
+        if key:
+            payload["upstream"] = key
+        request = json.dumps(payload).encode()
     ack = json.loads(unix_post(path, target, request, {"Content-Type": "application/json"},
                                min(6.5, timeout), 4096))
     if ack.get("cid") != cid or not 1 <= ack.get("blocks", 0) <= 65:

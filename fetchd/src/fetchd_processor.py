@@ -17,6 +17,8 @@ else:
     from fetchd_transport import *  # noqa: F401,F403
 
 log = logging.getLogger("fetchd")
+
+
 class Processor:
     def __init__(self, args, store):
         self.args = args
@@ -106,59 +108,12 @@ class Processor:
         return race_get(uniq, timeout=self.args.race_timeout)
 
     def trustless_candidates(self, cid, parsed, upstream_gateway, max_bytes):
-        """按 CID 类型生成可校验的上游请求：
-        raw → 任意 gateway 原文件按 hash 校验后 block/put；
-        dag-pb → 上游专用 gateway 取原文件按 CID 参数重算后 add；fallback gateway 取 CAR，逐块校验且确认 DAG 完整后 dag/import。"""
-        api = self.args.ipfs_api
-        gateways = []
-        if upstream_gateway:
-            gateways.append(("upstream", upstream_gateway))
-        for i, g in enumerate(self.args.ipfs_fallback_gateways):
-            gateways.append((f"fallback-{i}", g))
-        seen = set()
-        gateways = [(n, g.rstrip("/")) for n, g in gateways
-                    if g.rstrip("/") not in seen and not seen.add(g.rstrip("/"))]
-        path = "/ipfs/" + cid
-        codec = parsed[0] if parsed else None
-        out = []
-
-        def check_raw(r):
-            if not verify_block(parsed, r.body):
-                return ""
-            ipfs_block_put(api, r.body, "raw")
-            return "raw"
-
-        def check_car(r):
-            err = verify_car(r.body, parsed)
-            if err:
-                r.error = err
-                return ""
-            ipfs_dag_import(api, r.body)
-            return "car"
-
-        def check_readd(r):
-            combos = [(0, False)] if cid.startswith("Qm") else [(1, True), (1, False)]
-            for version, raw_leaves in combos:
-                h = ipfs_add(api, r.body, pin=False, only_hash=True, cid_version=version, raw_leaves=raw_leaves)
-                if same_cid(h, cid):
-                    ipfs_add(api, r.body, pin=False, cid_version=version, raw_leaves=raw_leaves)
-                    return "readd"
-            r.error = "readd_mismatch"
-            return ""
-
-        car_max = max_bytes + 256 * 1024
-        for name, g in gateways:
-            if codec == CODEC_RAW:
-                out.append((name, g + path, None, max_bytes, check_raw))
-            elif codec == CODEC_DAG_PB and name == "upstream":
-                out.append((name, g + path, None, max_bytes, check_readd))
-            else:
-                out.append((name + "-car", g + path + "?format=car&dag-scope=all", CAR_ACCEPT, car_max, check_car))
-        return out
+        return trustless_candidates(self.args.ipfs_api, cid, parsed, upstream_gateway,
+                                self.args.ipfs_fallback_gateways, max_bytes)
 
     def warm_cid(self, cid, upstream_gateway="", timeout=25, max_bytes=MAX_IMAGE_BYTES):
         """把一个无 path 的 CID 预热进本地 kubo，并让 pin 在后台收尾。
-        pin 通道（bitswap）与可校验 HTTP race 同时开始；race 胜出后字节已写入 kubo，可直接读取。"""
+        pin 表达持久化意图；新 engine 统一执行 Bitswap/HTTP 传输竞速并写回。"""
         t0 = time.time()
         if ipfs_present(self.args.ipfs_api, cid):
             pending = self.background_pin(self.start_pin(cid), cid)
@@ -168,18 +123,21 @@ class Processor:
         parsed = decode_cid(cid)
         accelerator = getattr(self.args, "accelerator_socket", "")
         source = self.t.get("task_source")
-        def direct():
+        r = None
+        if accelerator:
             try:
-                result = direct_warm(accelerator, self.args.ipfs_api, cid, max_bytes, timeout,
-                                     **({"source": source} if source else {}))
-            except Exception:
+                r = direct_warm(accelerator, self.args.ipfs_api, cid, max_bytes, timeout,
+                                upstream=upstream_gateway, **({"source": source} if source else {}))
+                self.store.incr("direct_written")
+            except Exception as exc:
                 self.store.incr("direct_miss")
-                raise
-            self.store.incr("direct_written")
-            return result
-
-        r = race_verified(self.trustless_candidates(cid, parsed, upstream_gateway, max_bytes),
-                          timeout=timeout, pin=pin, direct=direct if accelerator else None)
+                if "local RPC 502" in str(exc):
+                    r = FetchResult(0, b"", int((time.time() - t0) * 1000), "direct_miss", winner="direct")
+        if r is None:
+            # Compatibility for a missing/older engine. New engines own this same
+            # trustless race internally; a direct-miss response is not duplicated here.
+            r = race_verified(self.trustless_candidates(cid, parsed, upstream_gateway, max_bytes),
+                              timeout=timeout, pin=pin)
         fetch_ms = int((time.time() - t0) * 1000)
         if r.via:
             self.store.incr("ipfs_import_" + r.via)
