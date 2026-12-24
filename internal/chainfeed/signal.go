@@ -1,4 +1,3 @@
-// Package chainfeed turns raw chain block input into normalized Intake signals.
 package chainfeed
 
 import (
