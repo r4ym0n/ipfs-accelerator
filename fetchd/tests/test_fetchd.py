@@ -757,3 +757,54 @@ def test_layered_module_ownership():
     assert fetchd.PumpPortalWSSource.__module__.endswith("fetchd_ingest")
     assert fetchd.Processor.__module__.endswith("fetchd_processor")
     assert fetchd.main.__module__.endswith("fetchd_control")
+
+
+def test_direct_task_sends_symbolic_upstream(monkeypatch):
+    requests = []
+
+    def capture(path, target, data, headers, timeout, limit):
+        requests.append((target, json.loads(data)))
+        return json.dumps(dict(cid=CID, blocks=1, root_peer="peer")).encode()
+
+    monkeypatch.setattr(fetchd_transport, "unix_post", capture)
+    fetchd.direct_warm("socket", "api", CID, fetchd.MAX_IMAGE_BYTES, 6, "solana", upstream=fetchd.PUMP_GATEWAY)
+    assert requests[0][0] == "/v1/tasks"
+    assert requests[0][1]["upstream"] == "pump"
+    fetchd.direct_warm("socket", "api", CID, fetchd.MAX_IMAGE_BYTES, 6, "solana", upstream="https://unknown.example")
+    assert "upstream" not in requests[1][1]
+
+
+def test_warm_uses_engine_without_python_transport_race(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    args.accelerator_socket = "sock"
+    proc = fetchd.Processor(args, store)
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: None)
+    monkeypatch.setattr(fetchd_processor, "direct_warm",
+                        lambda *a, **kw: fetchd.FetchResult(200, b"", 3, via="direct", winner="direct:peer"))
+    monkeypatch.setattr(fetchd_processor, "race_verified",
+                        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("python race used")))
+    warm = proc.warm_cid(CID, upstream_gateway=fetchd.PUMP_GATEWAY, timeout=1)
+    assert warm.ok and warm.via == "direct"
+    assert store.snapshot()["counters"]["direct_written"] == 1
+
+
+def test_warm_direct_miss_does_not_duplicate_engine_race(tmp_path, monkeypatch):
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    args = make_args("")
+    args.accelerator_socket = "sock"
+    proc = fetchd.Processor(args, store)
+    monkeypatch.setattr(fetchd_processor, "ipfs_present", lambda *_: False)
+    monkeypatch.setattr(proc, "start_pin", lambda cid, force=False: None)
+    monkeypatch.setattr(proc, "wait_pin", lambda *a: (False, "pin_timeout"))
+
+    def miss(*args, **kwargs):
+        raise OSError("local RPC 502")
+
+    monkeypatch.setattr(fetchd_processor, "direct_warm", miss)
+    monkeypatch.setattr(fetchd_processor, "race_verified",
+                        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("duplicate python race")))
+    warm = proc.warm_cid(CID, timeout=1)
+    assert not warm.ok and warm.error == "direct_miss"
+    assert store.snapshot()["counters"]["direct_miss"] == 1

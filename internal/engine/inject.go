@@ -26,14 +26,22 @@ type job struct {
 
 // Validate the entire CAR before the first RPC. Reject unrelated or missing blocks.
 func ordered(j job) ([]blocks.Block, error) {
+	return orderedBudget(j, maxBytes, 65536, 0, 128)
+}
+
+func orderedLimit(j job, limit int) ([]blocks.Block, error) {
+	return orderedBudget(j, limit, 262144, 65536, 4096)
+}
+
+func orderedBudget(j job, limit, carSlack, encodedSlack, sectionSlack int) ([]blocks.Block, error) {
 	root, e := cid.Decode(j.CID)
 	if e != nil {
 		return nil, e
 	}
-	if len(j.Car) > maxBytes+65536 {
+	if len(j.Car) > limit+carSlack {
 		return nil, errors.New("CAR size")
 	}
-	br, e := car.NewBlockReader(bytes.NewReader(j.Car), car.MaxAllowedSectionSize(maxBytes+128))
+	br, e := car.NewBlockReader(bytes.NewReader(j.Car), car.MaxAllowedSectionSize(uint64(limit+sectionSlack)))
 	if e != nil {
 		return nil, e
 	}
@@ -53,12 +61,12 @@ func ordered(j job) ([]blocks.Block, error) {
 		c := b.Cid()
 		p := c.Prefix()
 		total += len(b.RawData())
-		if found[c] != nil || len(found) >= 64 || total > maxBytes || p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
+		if found[c] != nil || len(found) >= 64 || total > limit+encodedSlack || p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
 			return nil, errors.New("invalid block set")
 		}
 		found[c] = b
 	}
-	return validate(root, found)
+	return validateLimit(root, found, limit)
 }
 func validate(root cid.Cid, found map[cid.Cid]blocks.Block) ([]blocks.Block, error) {
 	return validateLimit(root, found, maxBytes)

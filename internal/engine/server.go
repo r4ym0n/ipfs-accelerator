@@ -83,11 +83,15 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		return nil, nil, err
 	}
 	cacheCfg.fileLimit = limit
+	warmRace, err := warmHTTPRaceFromEnv(cl, base)
+	if err != nil {
+		return nil, nil, err
+	}
 	pool := &flights{obs: newObservations(), active: make(map[cid.Cid]*flight), copycat: cacheCfg}
 	var warmPaths *pathWarmer
 	var fallback *rawFallback
-	warmHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
-	if warmHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
+	warmDAGHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
+	if warmDAGHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
 		fallback = newFallback()
 		delay, err := fallbackDelayFromEnv()
 		if err != nil {
@@ -95,14 +99,14 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 		fallback.delay = delay
 	}
-	var download func(cid.Cid, int, bool, bool) func(*flight)
-	download = func(c cid.Cid, limit int, metadata, readGateway bool) func(*flight) {
+	var download func(cid.Cid, int, bool, bool, string) func(*flight)
+	download = func(c cid.Cid, limit int, metadata, readGateway bool, upstream string) func(*flight) {
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
-				bs, who, fetchErr := n.fetch(ctx, c, limit, readGateway, func(b blocks.Block) error {
-					if (gateway != "" || warmHTTP) && c.Type() == cid.DagProtobuf {
+				observe := func(b blocks.Block) error {
+					if (gateway != "" || warmDAGHTTP) && c.Type() == cid.DagProtobuf {
 						f.noteBlock(b)
 					}
 					if metadata && c.Equals(b.Cid()) {
@@ -111,14 +115,22 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 							if level := pool.current(f); level < confirmed {
 								origin = level.String()
 							}
-							pool.launch(image, origin, false, download(image, earlyLimit, false, earlyLimit > maxBytes))
+							pool.launch(image, origin, false, download(image, earlyLimit, false, earlyLimit > maxBytes, upstream))
 						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
 					}
 					return publish(b)
-				})
-				if fetchErr != nil && warmHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
+				}
+				transportRace := warmRace
+				if f.origin == "demand" {
+					transportRace = nil
+				}
+				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, c, limit,
+					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
+						return n.fetch(raceCtx, c, limit, readGateway, racePublish)
+					}, observe)
+				if fetchErr != nil && warmDAGHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
 					if restored, e := f.recoverFlat(ctx, fallback, c, limit, publish); e == nil {
 						return restored, "filebase_http", nil
 					}
@@ -133,7 +145,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 	if paths != nil {
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
 			store:  func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
-			launch: func(child cid.Cid) { pool.launch(child, "early", false, download(child, earlyLimit, false, true)) }}
+			launch: func(child cid.Cid) { pool.launch(child, "early", false, download(child, earlyLimit, false, true, "")) }}
 		mux.Handle("POST /v1/resolve-path", warmPaths)
 	}
 	mux.HandleFunc("GET /v1/peers", func(w http.ResponseWriter, r *http.Request) {
@@ -157,7 +169,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata, false))
+		f, state := pool.start(c, demand, req.Hot, download(c, limit, !demand && req.Metadata, false, ""))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
@@ -189,7 +201,7 @@ func Handlers(n *Network, api, gateway string) (http.Handler, http.Handler, erro
 		return mux, nil, nil
 	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
-		return pool.start(c, true, joinOnly, download(c, limit, true, true))
+		return pool.start(c, true, joinOnly, download(c, limit, true, true, ""))
 	})
 	if err != nil {
 		return nil, nil, err

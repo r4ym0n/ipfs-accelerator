@@ -39,7 +39,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 |METADATA_CACHE_ENTRIES|不影响按需网关|fetchd exact metadata 解析缓存，命中后直接复用 image 绑定|
 |ENGINE_UNIXFS_PATHS|/ipfs/ 精确子路径，始终原字节|按原路径解析、写块并固定，网关关闭也可用|
 |GATEWAY_MAX_FILE_MB|Go 按需加速阈值，超限回退 Kubo|不调整普通预热上限|
-|GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图 fetchd 独立配置了 Filebase 候选|
+|GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图预热默认由同一 Go 引擎执行可校验 HTTP 竞速|
 |PREHEAT_SOLANA、PREHEAT_BSC 和子源|不影响用户按需读取|决定订阅来源和原图预热|
 |PREHEAT_ADS|不参与前台竞速|独立 IPNI 采样和候选预热|
 |PREHEAT_LOGO|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
@@ -341,6 +341,8 @@ GATEWAY_PINATA_RPM=60
 
 默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖。保持默认两源。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
 
+ENGINE_WARM_HTTP_RACE=1 是普通预热的默认传输路径。Go 引擎在同一个下载任务内并发执行定向 Bitswap 与可校验 HTTP 候选：raw CID 直接按 hash 校验后写块；dag-pb 对发射台上游走 Kubo add --only-hash 参数重算匹配后写回，对 fallback gateway 使用 ?format=car&dag-scope=all 逐块校验。/v1/tasks 只接受符号化 upstream（pump/flap），实际 URL 只来自 ENGINE_PUMP_GATEWAY、ENGINE_FLAP_GATEWAY 和 IPFS_FALLBACK_GATEWAYS，调用方不能传任意网关。fetchd 只提交 CID/kind/source/priority/upstream key 并维持 pin 意图；连接旧引擎或引擎不可用时才走 legacy Python race。直接返回 direct miss 时不重复同一路径。field 默认只使用 Filebase 公共兜底；需要其他公共 gateway 时显式配置 IPFS_FALLBACK_GATEWAYS，同一值也传给 legacy Python race。
+
 ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍有时间时尝试 Filebase，按已验证的平面 UnixFS 根校验整文件，只写缺失的 raw 叶块。仅用于允许披露 CID 的内容，不要求开启业务网关。与 GATEWAY_DAG_HTTP 共享两个并发名额及限流熔断状态，两个开关均默认关闭。直连耗尽 6 秒预算时不追加等待。查看 warm_dag_http 和 bitswap_writeback。开启目录支持会增加按路径固定的磁盘用量。不猜文件名，增强子路径由客户端请求触发。
 
 ## 引擎指标
@@ -350,12 +352,13 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 ## 0.4 RC.2 高级开关
 
 - ENGINE_PROVIDER_RACE 默认 1。预热和网关共享 Peer 排序。普通块先发两路，45 ms 未返回则补发其余，明确失败立即补位。默认两 Peer 时仍全发。设 0 恢复旧调度。
+- ENGINE_WARM_HTTP_RACE 默认 1。预热任务由 Go 引擎同时竞速 Bitswap 与 trustless HTTP。仅用于公开 CID；IPFS_FALLBACK_GATEWAYS 最多 4 个，显式留空可关闭公共兜底，ENGINE_PUMP_GATEWAY/ENGINE_FLAP_GATEWAY 只按符号化 upstream 使用。设 0 仅保留 Bitswap。
 - GATEWAY_PINATA_RAW 默认 0。设 1 并配置专属 Pinata 后，原始文件读取可在约 250 ms 启动 raw 单块竞速，与增强路径共用 RPM，可能产生费用。默认仅接受通过 CID 校验的单块内容，写回原始块。若出现额度耗尽或授权失败，其他路径保持可用。
 - 预热任务从低到高依次为重试、候选、链上确认、用户请求。同一 CID 可以在途升级。原始 Gateway 的 winner=pinata 指专属原始块校验成功，增强路径可能是经过转换的图片。
 - 给 ab 容器传入 -e AB_DECODE=1 可附加完整图片首帧解码检查，默认关闭。仅支持 JPEG/PNG/WebP/GIF，最多 1600 万像素。
 
 - GATEWAY_DAG_HTTP 默认 0。与 GATEWAY_FILEBASE_FALLBACK=1 同开允许验证平面 UnixFS 文件。若也开启 GATEWAY_PINATA_RAW 且专属网关可用，Pinata 同样可用该策略。已有根时按原始链接逐块验证文件。没有根时先取 raw 根，再取原文件，后者占用第二次 RPM。两次共用一个并发槽。整文件响应不会以根 CID 保存，后台共享下载可继续写回。嵌套目录与无法按标准编码还原的子块不适用。
-- recent 表示复用之前的成功任务。copycat 热缓存默认 300 秒、512 条、64 MiB；speculative 低优先缓存默认 30 秒、128 条、16 MiB，均可分别配置。缓存按已写回块的字节数计量，单任务最多 4 MiB。不缓存失败或未写回任务；网关模式下也不缓存超出 GATEWAY_MAX_FILE_MB 解码文件预算的任务，preheat-only 模式按引擎 4 MiB 上限。热缓存被 confirmed/demand/链上重试命中后续期并移到最近使用位置，speculative 低优先缓存仍固定 TTL；低优先结果被非 speculative 命中会晋升热缓存。命中只复用 immutable 已验证内容，不改变原始 receipt，也不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin、fetchd HTTP 或已在进行的竞速。
+- recent 表示复用之前的成功任务。copycat 热缓存默认 300 秒、512 条、64 MiB；speculative 低优先缓存默认 30 秒、128 条、16 MiB，均可分别配置。缓存按已写回块的字节数计量，单任务最多 4 MiB。不缓存失败或未写回任务；网关模式下也不缓存超出 GATEWAY_MAX_FILE_MB 解码文件预算的任务，preheat-only 模式按引擎 4 MiB 上限。热缓存被 confirmed/demand/链上重试命中后续期并移到最近使用位置，speculative 低优先缓存仍固定 TTL；低优先结果被非 speculative 命中会晋升热缓存。命中只复用 immutable 已验证内容，不改变原始 receipt，也不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin 或已在进行的竞速；无引擎/旧引擎兼容路径仍可能使用 fetchd 的 legacy HTTP 竞速。
 - recent_http 表示复用经过验证的 Pinata 或 Filebase 原图，默认 300 秒、256 个文件、48 MiB。三层引擎/HTTP 内容预算合计默认不超过 128 MiB，不含服务开销。该命中只表示网关可读，不代表 Kubo 已写回或完成 pin。
 
 ### 可选的公告原图预热
