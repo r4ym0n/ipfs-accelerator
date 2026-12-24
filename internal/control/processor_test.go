@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	cidlib "github.com/ipfs/go-cid"
+	mh "github.com/multiformats/go-multihash"
 )
 
 const (
@@ -24,6 +27,10 @@ type fakeTransport struct {
 	pinStates     map[string]PinReceipt
 	fetchIPFS     map[string]ReadResult
 	fetchURLs     map[string]ReadResult
+	resolveChild  map[string]string
+	resolveDirs   map[string][]string
+	catBodies     map[string][]byte
+	pinLocalCalls []string
 	warmErr       map[string]error
 	fetchIPFSCall []string
 	added         [][]byte
@@ -37,13 +44,16 @@ type pinCall struct {
 
 func newFakeTransport() *fakeTransport {
 	return &fakeTransport{
-		present:   map[string]bool{},
-		reads:     map[string]ReadResult{},
-		pinStates: map[string]PinReceipt{},
-		fetchIPFS: map[string]ReadResult{},
-		fetchURLs: map[string]ReadResult{},
-		warmErr:   map[string]error{},
-		addCID:    testImageCID,
+		present:      map[string]bool{},
+		reads:        map[string]ReadResult{},
+		pinStates:    map[string]PinReceipt{},
+		fetchIPFS:    map[string]ReadResult{},
+		fetchURLs:    map[string]ReadResult{},
+		resolveChild: map[string]string{},
+		resolveDirs:  map[string][]string{},
+		catBodies:    map[string][]byte{},
+		warmErr:      map[string]error{},
+		addCID:       testImageCID,
 	}
 }
 
@@ -90,6 +100,26 @@ func (f *fakeTransport) FetchIPFS(_ context.Context, ref, _ string, _ int) (Read
 		return row, nil
 	}
 	return ReadResult{Status: 404}, nil
+}
+
+func (f *fakeTransport) ResolvePath(_ context.Context, ref string) ([]string, string, error) {
+	child, ok := f.resolveChild[ref]
+	if !ok {
+		return nil, "", errors.New("resolve missing")
+	}
+	return f.resolveDirs[ref], child, nil
+}
+
+func (f *fakeTransport) Cat(_ context.Context, arg string, _ int) ([]byte, error) {
+	if body, ok := f.catBodies[arg]; ok {
+		return body, nil
+	}
+	return nil, errors.New("cat missing")
+}
+
+func (f *fakeTransport) PinLocal(_ context.Context, c string, recursive bool, _ time.Duration) error {
+	f.pinLocalCalls = append(f.pinLocalCalls, fmt.Sprintf("%s:%v", c, recursive))
+	return nil
 }
 
 func (f *fakeTransport) FetchURL(_ context.Context, url string, _ int) (ReadResult, error) {
@@ -244,10 +274,18 @@ func TestCIDImageRejectsNonImage(t *testing.T) {
 	}
 }
 
-func TestPathImageWaitsForManagedPin(t *testing.T) {
+func TestPathImageUsesUnixFSResolution(t *testing.T) {
 	store, transport, proc := newProcessorTest(t)
-	ref := "ipfs://" + testImageCID + "/dir/icon.png"
-	transport.fetchIPFS[ref] = ReadResult{Status: 200, Body: pngBody, ContentType: "image/png", Winner: "upstream"}
+	rootCID := "QmPyiCR3tqeWxco6Ks6yHVWwgFtVXtBePnvqt2hiSpbVWB"
+	ref := "ipfs://" + rootCID + "/dir/icon.png"
+	childMH, err := mh.Sum(pngBody, mh.SHA2_256, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child := cidlib.NewCidV1(cidlib.Raw, childMH).String()
+	transport.resolveChild[ref] = child
+	transport.resolveDirs[ref] = []string{rootCID}
+	transport.catBodies["/ipfs/"+rootCID+"/dir/icon.png"] = pngBody
 	cand := bscCandidate()
 	cand.MetadataRef = ""
 	cand.ImageRef = ref
@@ -255,18 +293,22 @@ func TestPathImageWaitsForManagedPin(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("process ok=%v err=%v trace=%v", ok, err, proc.Trace)
 	}
-	if len(transport.fetchIPFSCall) != 1 || transport.fetchIPFSCall[0] != ref {
-		t.Fatalf("fetch calls=%v", transport.fetchIPFSCall)
-	}
-	if len(transport.pinCalls) < 2 || transport.pinCalls[len(transport.pinCalls)-1].timeout == 0 {
-		t.Fatalf("missing managed pin wait: %+v", transport.pinCalls)
-	}
-	if proc.Trace["image_via"] != "http-path" {
+	if proc.Trace["image_via"] != "unixfs_path" {
 		t.Fatalf("bad trace: %+v", proc.Trace)
 	}
+	if len(transport.warmCalls) != 1 || transport.warmCalls[0].CID != child {
+		t.Fatalf("child was not warmed: %+v", transport.warmCalls)
+	}
+	if len(transport.pinLocalCalls) == 0 {
+		t.Fatal("missing local pin calls")
+	}
 	row, found, _ := store.TokenGet("bsc", "0xabc")
-	if !found || row.Status != "ok" || row.CID != testImageCID {
+	if !found || row.Status != "ok" || row.CID != rootCID {
 		t.Fatalf("row=%+v found=%v", row, found)
+	}
+	snap, _ := store.Snapshot()
+	if snap.Counters["unixfs_path_ready"] != 1 {
+		t.Fatalf("missing unixfs counter: %+v", snap.Counters)
 	}
 }
 

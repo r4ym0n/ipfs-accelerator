@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -56,6 +57,9 @@ type Transport interface {
 	BlockSize(context.Context, string) (int64, error)
 	Read(context.Context, string, string, int) (ReadResult, error)
 	FetchIPFS(context.Context, string, string, int) (ReadResult, error)
+	ResolvePath(context.Context, string) ([]string, string, error)
+	Cat(context.Context, string, int) ([]byte, error)
+	PinLocal(context.Context, string, bool, time.Duration) error
 	FetchURL(context.Context, string, int) (ReadResult, error)
 	Add(context.Context, []byte, string) (string, error)
 }
@@ -65,6 +69,7 @@ type ProcessorConfig struct {
 	RaceTimeout  time.Duration
 	MetaTimeout  time.Duration
 	PinWait      time.Duration
+	PathLimit    int
 }
 
 type Processor struct {
@@ -86,6 +91,9 @@ func NewProcessor(store *Store, transport Transport, config ProcessorConfig) *Pr
 	}
 	if config.PinWait == 0 {
 		config.PinWait = 45 * time.Second
+	}
+	if config.PathLimit == 0 {
+		config.PathLimit = 4 << 20
 	}
 	return &Processor{store: store, transport: transport, config: config, Trace: map[string]any{}}
 }
@@ -206,98 +214,105 @@ func (p *Processor) fetchMetadata(ctx context.Context, cand Candidate) (string, 
 	if cidText != "" && path == "" {
 		cacheKey = CIDIdentityKey(cidText)
 	}
+	image := ""
 	if cacheKey != "" {
 		cached, err := p.store.MetadataImage(cacheKey)
 		if err != nil {
 			return "", err
 		}
 		if cached != "" {
+			image = cached
 			p.Trace["meta_cid"] = cidText
 			p.Trace["meta_ms"] = durationMS(start)
 			p.Trace["meta_via"] = "parse_cache"
 			p.Trace["meta_winner"] = "cache"
 			p.Trace["meta_status"] = "ok"
 			_ = p.store.Incr("metadata_parse_cache_hit", 1)
-			return cached, nil
 		}
 	}
-	var body []byte
-	if cidText != "" && path == "" {
-		p.Trace["meta_cid"] = cidText
-		w := p.warmCID(ctx, cand, cidText, "metadata", p.config.MetaTimeout, maxMetaBytes)
-		p.Trace["meta_ms"] = w.totalMS
-		p.Trace["meta_via"] = w.via
-		p.Trace["meta_winner"] = w.winner
-		p.Trace["meta_pin_pending"] = w.pinPending
-		if w.ok {
-			p.Trace["meta_status"] = "ok"
-		} else {
-			p.Trace["meta_status"] = "failed"
-		}
-		if w.ok {
-			_ = p.store.Incr("meta_pin_ok", 1)
-		} else {
-			_ = p.store.Incr("meta_pin_failed", 1)
-		}
-		if !w.ok {
-			p.Trace["retryable"] = true
-			return "", errors.New("metadata " + w.errorText)
-		}
-		body = w.body
-		if len(body) == 0 {
-			lr := p.readLocal(ctx, cidText, "", maxMetaBytes)
-			if lr.Status != 200 || len(lr.Body) == 0 {
-				return "", fmt.Errorf("metadata local_read %d %s", lr.Status, truncate(lr.Error, 100))
-			}
-			body = lr.Body
-		}
-	} else {
-		var r ReadResult
-		if cidText != "" {
-			p.Trace["meta_cid"] = cidText
-			_, _ = p.pinHint(ctx, cidText)
-			var err error
-			r, err = p.transport.FetchIPFS(ctx, ref, cand.UpstreamGateway, maxMetaBytes)
-			if err != nil {
-				r.Status = 0
-				r.Error = err.Error()
-			}
-		} else {
-			var err error
-			r, err = p.transport.FetchURL(ctx, ref, maxMetaBytes)
-			if err != nil {
-				r.Status = 0
-				r.Error = err.Error()
-			}
-		}
-		p.Trace["meta_ms"] = durationMS(start)
-		p.Trace["meta_via"] = "http"
-		p.Trace["meta_winner"] = r.Winner
-		if r.Status != 200 || len(r.Body) == 0 {
-			p.Trace["retryable"] = cidText != ""
-			return "", fmt.Errorf("metadata %d %s", r.Status, truncate(r.Error, 100))
-		}
-		body = r.Body
-	}
-	var meta map[string]any
-	if err := json.Unmarshal(body, &meta); err != nil {
-		return "", err
-	}
-	image, _ := meta["image"].(string)
-	image = strings.TrimSpace(image)
 	if image == "" {
-		return "", errors.New("metadata has no image")
-	}
-	if cacheKey != "" {
-		cached, err := p.store.MetadataCached(cacheKey, cidText, image)
-		if err != nil {
+		var body []byte
+		if cidText != "" && path == "" {
+			p.Trace["meta_cid"] = cidText
+			w := p.warmCID(ctx, cand, cidText, "metadata", p.config.MetaTimeout, maxMetaBytes)
+			p.Trace["meta_ms"] = w.totalMS
+			p.Trace["meta_via"] = w.via
+			p.Trace["meta_winner"] = w.winner
+			p.Trace["meta_pin_pending"] = w.pinPending
+			if w.ok {
+				p.Trace["meta_status"] = "ok"
+			} else {
+				p.Trace["meta_status"] = "failed"
+			}
+			if w.ok {
+				_ = p.store.Incr("meta_pin_ok", 1)
+			} else {
+				_ = p.store.Incr("meta_pin_failed", 1)
+			}
+			if !w.ok {
+				p.Trace["retryable"] = true
+				return "", errors.New("metadata " + w.errorText)
+			}
+			body = w.body
+			if len(body) == 0 {
+				lr := p.readLocal(ctx, cidText, "", maxMetaBytes)
+				if lr.Status != 200 || len(lr.Body) == 0 {
+					return "", fmt.Errorf("metadata local_read %d %s", lr.Status, truncate(lr.Error, 100))
+				}
+				body = lr.Body
+			}
+		} else {
+			var r ReadResult
+			if cidText != "" {
+				p.Trace["meta_cid"] = cidText
+				_, _ = p.pinHint(ctx, cidText)
+				var err error
+				r, err = p.transport.FetchIPFS(ctx, ref, cand.UpstreamGateway, maxMetaBytes)
+				if err != nil {
+					r.Status = 0
+					r.Error = err.Error()
+				}
+			} else {
+				var err error
+				r, err = p.transport.FetchURL(ctx, ref, maxMetaBytes)
+				if err != nil {
+					r.Status = 0
+					r.Error = err.Error()
+				}
+			}
+			p.Trace["meta_ms"] = durationMS(start)
+			p.Trace["meta_via"] = "http"
+			p.Trace["meta_winner"] = r.Winner
+			if r.Status != 200 || len(r.Body) == 0 {
+				p.Trace["retryable"] = cidText != ""
+				return "", fmt.Errorf("metadata %d %s", r.Status, truncate(r.Error, 100))
+			}
+			body = r.Body
+		}
+		var meta map[string]any
+		if err := json.Unmarshal(body, &meta); err != nil {
 			return "", err
 		}
-		if cached {
-			_ = p.store.Incr("metadata_parse_cache_store", 1)
+		image, _ = meta["image"].(string)
+		image = strings.TrimSpace(image)
+		if image == "" {
+			return "", errors.New("metadata has no image")
+		}
+		if cacheKey != "" {
+			cached, err := p.store.MetadataCached(cacheKey, cidText, image)
+			if err != nil {
+				return "", err
+			}
+			if cached {
+				_ = p.store.Incr("metadata_parse_cache_store", 1)
+			}
 		}
 	}
-	return image, nil
+	verified := SupportedImageRef(image)
+	if verified == "" {
+		return "", errors.New("unsupported image root")
+	}
+	return verified, nil
 }
 
 func (p *Processor) finish(cand Candidate, key, status, cidText string, nbytes int64, errorText, sourceURL string) error {
@@ -413,71 +428,79 @@ func (p *Processor) processCIDImage(ctx context.Context, cand Candidate, key, ci
 }
 
 func (p *Processor) processCIDPathImage(ctx context.Context, cand Candidate, key, cidText, ref string, prior ImageRow, priorOK bool) (bool, error) {
-	start := time.Now()
-	present, _ := p.transport.Present(ctx, cidText)
-	if present {
-		ack, engineOK := p.pinHint(ctx, cidText)
-		p.Trace["pin_pending"] = engineOK && ack.PinPending
-		nbytes := int64(0)
-		if priorOK {
-			nbytes = prior.Bytes
-		} else if size, err := p.transport.BlockSize(ctx, cidText); err == nil {
-			nbytes = size
-		}
-		p.Trace["image_via"] = "local"
-		if err := p.finish(cand, key, "ok", cidText, nbytes, "", ref); err != nil {
+	_ = prior
+	_ = priorOK
+	normalized := ImagePathRef(ref)
+	if normalized == "" {
+		if err := p.finish(cand, key, "failed", cidText, 0, "unsupported_path", ref); err != nil {
 			return false, err
 		}
-		_ = p.store.Incr("images_local_hit", 1)
-		return true, nil
+		return false, nil
 	}
-	_, _ = p.pinHint(ctx, cidText)
-	r, fetchErr := p.transport.FetchIPFS(ctx, ref, cand.UpstreamGateway, maxImageBytes)
-	if fetchErr != nil {
-		r.Status = 0
-		r.Error = fetchErr.Error()
+	p.Trace["image_via"] = "unixfs_path"
+	fail := func(errorText string, retryable bool) (bool, error) {
+		if retryable {
+			p.Trace["retryable"] = true
+		}
+		if err := p.finish(cand, key, "failed", cidText, 0, truncate(errorText, 180), normalized); err != nil {
+			return false, err
+		}
+		return false, nil
 	}
-	p.Trace["image_ms"] = durationMS(start)
-	p.Trace["image_via"] = "http-path"
-	p.Trace["image_winner"] = r.Winner
-	pinOK := false
-	pinErr := ""
-	ack, err := p.transport.Pin(ctx, cidText, p.config.PinWait)
-	if err == nil && ack.State == "ok" {
-		pinOK = true
-	} else if err == nil && ack.State == "pending" {
-		pinErr = "pin_timeout"
-	} else if err == nil {
-		pinErr = "pin:" + truncate(ack.Error, 100)
+	dirs, child, err := p.transport.ResolvePath(ctx, normalized)
+	if err != nil {
+		return fail("path_resolve:"+truncate(err.Error(), 120), true)
+	}
+	limit := p.config.PathLimit
+	pinned := false
+	if _, err := p.transport.BlockSize(ctx, child); err == nil {
+		if err := p.transport.PinLocal(ctx, child, true, 4*time.Second); err == nil {
+			pinned = true
+		}
+	}
+	started := time.Now()
+	if !pinned {
+		childCand := cand
+		childCand.UpstreamGateway = ""
+		w := p.warmCID(ctx, childCand, child, "image", p.config.RaceTimeout, limit)
+		p.Trace["image_ms"] = w.fetchMS
+		p.Trace["pin_ms"] = int64(0)
+		p.Trace["image_winner"] = w.winner
+		pinned = w.ok
 	} else {
-		pinErr = "pin:" + truncate(err.Error(), 100)
+		p.Trace["image_ms"] = durationMS(started)
+		p.Trace["pin_ms"] = int64(0)
 	}
-	p.Trace["pin_ms"] = durationMS(start) - p.Trace["image_ms"].(int64)
-	if pinOK {
-		lr := r
-		if r.Status != 200 || !LooksLikeImage(r.Body, r.ContentType) {
-			_, path := SplitIPFSRef(ref)
-			lr = p.readLocal(ctx, cidText, path, maxImageBytes)
-		}
-		if lr.Status == 200 && LooksLikeImage(lr.Body, lr.ContentType) {
-			if err := p.finish(cand, key, "ok", cidText, int64(len(lr.Body)), "", ref); err != nil {
-				return false, err
-			}
-			return true, nil
+	cidText, path := SplitIPFSRef(normalized)
+	decodedPath, err := url.PathUnescape(path)
+	if err != nil {
+		return fail("invalid_path_image", false)
+	}
+	body, err := p.transport.Cat(ctx, "/ipfs/"+cidText+decodedPath, limit+1)
+	if err != nil {
+		return fail("path_cat:"+truncate(err.Error(), 120), true)
+	}
+	childCID, _, childOK := decodeCID(child)
+	rawChild := childOK && childCID.Type() == codecRaw
+	if len(body) > limit || !LooksLikeImage(body[:min(len(body), maxImageBytes)], "") ||
+		(rawChild && !verifyBlock(child, body)) {
+		return fail("invalid_path_image", false)
+	}
+	if !pinned {
+		if err := p.transport.PinLocal(ctx, child, true, 4*time.Second); err != nil {
+			return fail("path_pin:"+truncate(err.Error(), 120), true)
 		}
 	}
-	p.Trace["retryable"] = true
-	errText := pinErr
-	if pinOK {
-		errText = r.Error
-		if errText == "" {
-			errText = "bad_image"
+	for _, directory := range dirs {
+		if err := p.transport.PinLocal(ctx, directory, false, 4*time.Second); err != nil {
+			return fail("path_pin_directory:"+truncate(err.Error(), 120), true)
 		}
 	}
-	if err := p.finish(cand, key, "failed", cidText, int64(len(r.Body)), truncate(errText, 180), ref); err != nil {
+	_ = p.store.Incr("unixfs_path_ready", 1)
+	if err := p.finish(cand, key, "ok", cidText, int64(len(body)), "", normalized); err != nil {
 		return false, err
 	}
-	return false, nil
+	return true, nil
 }
 
 func (p *Processor) processURLImage(ctx context.Context, cand Candidate, key, ref string) (bool, error) {

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/ipfs/go-cid"
@@ -78,6 +79,86 @@ func SupportedRoot(text string) bool {
 		return false
 	}
 	return (c.Type() == codecRaw || c.Type() == codecDagPB) && decoded.Code == mhSHA2256 && len(decoded.Digest) == 32
+}
+
+func verifyBlock(text string, data []byte) bool {
+	_, decoded, ok := decodeCID(text)
+	if !ok {
+		return false
+	}
+	if decoded.Code == mhSHA2256 {
+		sum := sha256.Sum256(data)
+		return string(sum[:]) == string(decoded.Digest)
+	}
+	if decoded.Code == 0 {
+		return string(data) == string(decoded.Digest)
+	}
+	return false
+}
+
+func validPathName(name string) bool {
+	if name == "" || name == "." || name == ".." || len([]byte(name)) > 255 {
+		return false
+	}
+	for _, r := range name {
+		if r == '/' || r == '\\' || r == '%' || r < 32 || (r >= 127 && r <= 159) {
+			return false
+		}
+	}
+	return true
+}
+
+// ImagePathRef normalizes a bounded UnixFS file reference without using the
+// host embedded in metadata as a fetch authority. It accepts ipfs://, gateway
+// /ipfs/ URLs and bare CID/path forms, and returns ipfs://CID/escaped/path.
+func ImagePathRef(ref string) string {
+	if len(ref) == 0 || len(ref) > 4096 {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(ref))
+	if err != nil || u.User != nil {
+		return ""
+	}
+	escapedPath := u.EscapedPath()
+	key := ""
+	switch {
+	case u.Scheme == "ipfs":
+		key = u.Host + escapedPath
+	case (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && strings.HasPrefix(escapedPath, "/ipfs/"):
+		key = strings.TrimPrefix(escapedPath, "/ipfs/")
+	case u.Scheme == "" && u.Host == "":
+		key = strings.TrimPrefix(escapedPath, "/ipfs/")
+	default:
+		return ""
+	}
+	parts := strings.Split(key, "/")
+	if len(parts) < 2 || len(parts) > 5 || len(parts[0]) > 100 {
+		return ""
+	}
+	c, decoded, ok := decodeCID(parts[0])
+	if !ok || c.Type() != codecDagPB || decoded.Code != mhSHA2256 || len(decoded.Digest) != 32 {
+		return ""
+	}
+	clean := make([]string, 0, len(parts)-1)
+	for _, encoded := range parts[1:] {
+		name, err := url.PathUnescape(encoded)
+		if err != nil || !validPathName(name) {
+			return ""
+		}
+		clean = append(clean, url.PathEscape(name))
+	}
+	return "ipfs://" + parts[0] + "/" + strings.Join(clean, "/")
+}
+
+func SupportedImageRef(ref string) string {
+	if normalized := ImagePathRef(ref); normalized != "" {
+		return normalized
+	}
+	c, path := SplitIPFSRef(strings.SplitN(strings.SplitN(ref, "#", 2)[0], "?", 2)[0])
+	if c == "" || path != "" || !SupportedRoot(c) {
+		return ""
+	}
+	return "ipfs://" + c
 }
 
 func ImageKey(ref string) string {
