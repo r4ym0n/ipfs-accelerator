@@ -27,6 +27,6 @@ for i in $(seq 1 100); do
   sleep .05
 done
 test -S "$ACCELERATOR_SOCKET"
-.venv/bin/python fetchd/src/fetchd.py "$@" &
+.venv/bin/python services/fetchd/src/fetchd.py "$@" &
 worker=$!
 wait "$worker"
