@@ -284,7 +284,7 @@ def summarize(pairs, names=None):
 class Benchmark(bsc.Feed):
     def __init__(self, endpoints, seconds, timeout):
         args = SimpleNamespace(bsc_wss=(bsc.ws_urls(os.environ['BSC_WSS']) or [''])[0])
-        super().__init__('ab-flap', args, None, None, None, service.root)
+        super().__init__('ab-flap', args, None, None, service.root)
         self.endpoints, self.seconds, self.timeout = list(endpoints), seconds, timeout
         self.names = tuple(ep.name for ep in self.endpoints)
         self.ready = asyncio.Event()
