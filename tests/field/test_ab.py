@@ -112,7 +112,7 @@ def test_multi_endpoint_summary():
         {'base':ok(200), 'fast':fail, 'slow':ok(100)},
     ]
     result = ab.summarize(samples, ('base','fast','slow'))
-    assert 'A' not in result and 'paths' in result
+    assert 'A' not in result and result['paths'] == {}
     assert result['endpoints']['fast']['success_pct'] == 50
     assert result['pairwise']['fast']['baseline_only'] == 1
     assert result['pairwise']['fast']['saved_p50_ms'] == 200
@@ -128,3 +128,17 @@ def test_multi_endpoint_mismatch_without_baseline_success():
     result = ab.summarize([sample], ('base','one','two'))
     assert result['mismatch'] == 1
     assert result['pairwise']['one']['mismatch'] == 0
+
+
+def test_summary_counts_only_endpoints_with_attribution_headers():
+    def ok(ms, **extra):
+        return dict(meta_sha='meta', image_sha='image', meta_ms=10, ms=ms, **extra)
+    samples = [
+        {'blackbox':ok(300), 'acc':ok(100, meta_winner='cache', image_winner='bitswap', image_flight='join_warm')},
+    ]
+    result = ab.summarize(samples, ('blackbox','acc'))
+    assert 'blackbox' not in result['paths']
+    assert result['paths']['acc']['meta']['winner'] == {'cache':1}
+    assert result['paths']['acc']['image']['winner'] == {'bitswap':1}
+    assert result['paths']['acc']['image']['flight'] == {'join_warm':1}
+    assert 'b_paths' in result
