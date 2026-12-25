@@ -25,6 +25,14 @@ def read_jsonl(path):
     return [json.loads(line) for line in path.open() if line.strip()]
 
 
+
+
+def content_key(result):
+    if not isinstance(result, dict):
+        return None
+    keys = tuple((key, result.get(key)) for key in ("meta_sha", "image_sha", "sha") if result.get(key))
+    return keys or None
+
 def paired(rows, scenario):
     result = {"scenario": scenario, "tested": len(rows)}
     for arm in ("A", "B"):
@@ -44,8 +52,14 @@ def paired(rows, scenario):
         }
     deltas = []
     wins = {"a_wins": 0, "b_wins": 0, "ties": 0}
+    sha_mismatch = 0
     for row in rows:
         if "error" in row.get("A", {}) or "error" in row.get("B", {}):
+            continue
+        key_a = content_key(row["A"])
+        key_b = content_key(row["B"])
+        if key_a is None or key_b is None or key_a != key_b:
+            sha_mismatch += 1
             continue
         delta = float(row["A"]["ms"]) - float(row["B"]["ms"])
         deltas.append(delta)
@@ -58,6 +72,7 @@ def paired(rows, scenario):
     result["paired"] = {
         **wins,
         "both_ok": len(deltas),
+        "sha_mismatch": sha_mismatch,
         "b_saved_p50_ms": round(median(deltas), 2) if deltas else None,
         "b_saved_mean_ms": round(mean(deltas), 2) if deltas else None,
     }
