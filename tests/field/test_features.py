@@ -62,6 +62,20 @@ def test_invalid_engine_config(configured, name, value):
     assert [i['field'] for i in err.value.issues] == [name]
 
 
+def test_legacy_intake_env_fails_fast(configured):
+    with pytest.raises(settings.ConfigError) as err:
+        configured(PREHEAT_SOLANA='0', BSC_WSS='wss://legacy.example')
+    assert [i['field'] for i in err.value.issues] == ['PREHEAT_SOLANA', 'BSC_WSS']
+    assert err.value.issues[0]['hint'] == 'rename to INTAKE_SOLANA_ENABLED and remove PREHEAT_SOLANA'
+    assert err.value.issues[1]['hint'] == 'rename to INTAKE_BSC_FLAP_WSS_ENDPOINT and remove BSC_WSS'
+
+
+def test_legacy_intake_compose_markers_fail_fast(configured):
+    with pytest.raises(settings.ConfigError) as err:
+        configured(LEGACY_INTAKE_KEYS='PREHEAT_ADS,ENABLE_WANT_FEED,')
+    assert [i['field'] for i in err.value.issues] == ['PREHEAT_ADS', 'ENABLE_WANT_FEED']
+
+
 def test_runtime_argv_is_explicit():
     argv = service.runtime_argv({'ENABLE_FEED': '1', 'INTAKE_BSC_ENABLED': '1', 'INTAKE_SOLANA_ENABLED': '0',
                                  'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT': 'wss://one.example,wss://two.example'})
@@ -117,7 +131,11 @@ def test_compose_template_coverage():
     compose_text = (root / 'compose.yaml').read_text()
     referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', compose_text))
     assert set(common + advanced) - referenced == {'COMPOSE_PROJECT_NAME'}
-    assert not re.search(r'PREHEAT_[A-Z0-9]', compose_text)
+    marker_keys = re.findall(r'\$\{([A-Z_0-9]+):\+', compose_text)
+    assert marker_keys == list(settings.LEGACY_INTAKE_ENV)
+    non_marker_lines = [line for line in compose_text.splitlines()
+                        if not re.fullmatch(r'\s*(LEGACY_INTAKE_KEYS: >-|\$\{[A-Z_0-9]+:\+[A-Z_0-9]+,\})', line)]
+    assert not re.search(r'PREHEAT_[A-Z0-9]', '\n'.join(non_marker_lines))
     assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.example').read_text())
     assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.advanced.example').read_text())
 

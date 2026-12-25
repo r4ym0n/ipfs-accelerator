@@ -14,9 +14,9 @@
 
 三种模式都保留本机查询与健康检查服务。gateway 仍会按需取块、写回 Kubo，并在增强请求解析到图片后尝试提前取图。full 默认订阅 Solana 和 BSC Flap，并开启实验性 IPNI 采样。开启 ACQ_LOGO_PREWARM_ENABLED=1 将事件同时投递到统一增强缓存。GATEWAY_PINATA_ENABLED 默认为 1。GATEWAY_PINATA_HOST 留空时跳过专属 HTTP 竞速并记录 missing_pinata_host。GATEWAY_MODE 仅选择原图或增强展示策略，不能启动服务。
 
-升级时保留已有 .env 和 COMPOSE_PROJECT_NAME，但 Intake/Acquisition 变量已按层重命名为 `INTAKE_*` / `ACQ_*`；旧 `PREHEAT_*` 不再读取，升级前必须按下文“旧变量速查”手工改名，否则源开关和 endpoint 会回到默认值。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告、Filebase 和已有专属域名的用量。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 INTAKE_IPNI_ENABLED=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
+升级时保留已有 .env 和 COMPOSE_PROJECT_NAME，但 Intake/Acquisition 变量已按层重命名为 `INTAKE_*` / `ACQ_*`；旧 `PREHEAT_*` 不再读取。若旧变量仍非空，配置检查或启动会直接报 `invalid_configuration`，field 是旧名、reason 是 `renamed`，hint 给出新名；升级前必须按下文“旧变量速查”手工改名并删除旧名。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告、Filebase 和已有专属域名的用量。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 INTAKE_IPNI_ENABLED=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
 
-Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空值也优先。Kubo、Gateway 等少数非 Intake 字段仍保留既有别名优先级；Intake/Acquisition 只读取 `INTAKE_*` / `ACQ_*` 新名。容器内部也使用这些字段，日志和校验错误会显示新名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full INTAKE_BSC_ENABLED=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的部署别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
+Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空值也优先。Kubo、Gateway 等少数非 Intake 字段仍保留既有别名优先级；Intake/Acquisition 只读取 `INTAKE_*` / `ACQ_*` 新名。Compose 只把非空旧 Intake/Acquisition 变量的“名字”传入容器用于报错，不传旧值，旧值不会生效。容器内部也使用新字段，日志和校验错误会显示新名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full INTAKE_BSC_ENABLED=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的部署别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
 
 ## 配置按作用域速查
 
@@ -186,7 +186,7 @@ v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1�
 
     docker compose run --rm --no-deps -T --entrypoint python accelerator settings.py
 
-成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。KUBO_API 和 KUBO_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。INTAKE_IPNI_ENABLED 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
+成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量；reason 为 `renamed` 时按 hint 改成新名并删除旧名，端点重复时查看 conflicts_with。KUBO_API 和 KUBO_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。INTAKE_IPNI_ENABLED 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
 
 ## 加速器自己的 Bitswap 连接
 

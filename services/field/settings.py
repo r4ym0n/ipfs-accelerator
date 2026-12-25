@@ -41,6 +41,52 @@ class ConfigError(ValueError):
         super().__init__('invalid ' + ', '.join(i['field'] for i in issues))
 
 
+LEGACY_INTAKE_ENV = {
+    'PREHEAT_SOLANA': 'INTAKE_SOLANA_ENABLED',
+    'ENABLE_SOLANA': 'INTAKE_SOLANA_ENABLED',
+    'PREHEAT_PUMPDEV_WSS': 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT',
+    'PUMPPORTAL_WS': 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT',
+    'PREHEAT_SOLANA_WSS': 'INTAKE_SOLANA_LOGS_WSS_ENDPOINT',
+    'SOLANA_WSS': 'INTAKE_SOLANA_LOGS_WSS_ENDPOINT',
+    'PREHEAT_SOLANA_GRPC_ENDPOINT': 'INTAKE_SOLANA_GRPC_ENDPOINT',
+    'SOLANA_GRPC_ENDPOINT': 'INTAKE_SOLANA_GRPC_ENDPOINT',
+    'PREHEAT_SOLANA_GRPC_TOKEN': 'INTAKE_SOLANA_GRPC_TOKEN',
+    'SOLANA_GRPC_TOKEN': 'INTAKE_SOLANA_GRPC_TOKEN',
+    'PREHEAT_BSC': 'INTAKE_BSC_ENABLED',
+    'ENABLE_BSC': 'INTAKE_BSC_ENABLED',
+    'PREHEAT_FLAP': 'INTAKE_BSC_FLAP_ENABLED',
+    'ENABLE_FLAP': 'INTAKE_BSC_FLAP_ENABLED',
+    'PREHEAT_SHRINE': 'INTAKE_BSC_SHRINE_ENABLED',
+    'ENABLE_SHRINE': 'INTAKE_BSC_SHRINE_ENABLED',
+    'PREHEAT_FOURMEME': 'INTAKE_BSC_FOURMEME_ENABLED',
+    'ENABLE_FOURMEME': 'INTAKE_BSC_FOURMEME_ENABLED',
+    'PREHEAT_BSC_NEWBLOCK': 'INTAKE_BSC_NEWBLOCK_ENABLED',
+    'ENABLE_BSC_NEWBLOCK': 'INTAKE_BSC_NEWBLOCK_ENABLED',
+    'PREHEAT_BSC_NEWBLOCK_TARGET': 'INTAKE_BSC_NEWBLOCK_TARGET',
+    'BSC_NEWBLOCK_TARGET': 'INTAKE_BSC_NEWBLOCK_TARGET',
+    'PREHEAT_BSC_RPC': 'INTAKE_BSC_FLAP_RPC_ENDPOINT',
+    'BSC_RPC': 'INTAKE_BSC_FLAP_RPC_ENDPOINT',
+    'PREHEAT_BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
+    'BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
+    'BSC_FLAP_STALL_SECONDS': 'INTAKE_BSC_FLAP_STALL_SECONDS',
+    'PREHEAT_LOGO': 'ACQ_LOGO_PREWARM_ENABLED',
+    'LOGO_PREHEAT': 'ACQ_LOGO_PREWARM_ENABLED',
+    'PREHEAT_ADS': 'INTAKE_IPNI_ENABLED',
+    'ENABLE_ADS': 'INTAKE_IPNI_ENABLED',
+    'PREHEAT_AD_IMAGES': 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED',
+    'PREHEAT_WANT_FEED': 'INTAKE_WANTFEED_ENABLED',
+    'ENABLE_WANT_FEED': 'INTAKE_WANTFEED_ENABLED',
+}
+
+
+def legacy_intake_issues():
+    marked = {x.strip() for x in os.getenv('LEGACY_INTAKE_KEYS', '').split(',') if x.strip()}
+    present = marked | {name for name in LEGACY_INTAKE_ENV if os.getenv(name)}
+    return [dict(field=name, reason='renamed',
+                 hint=f'rename to {LEGACY_INTAKE_ENV[name]} and remove {name}')
+            for name in LEGACY_INTAKE_ENV if name in present]
+
+
 # Compose still translates a few Kubo/Gateway aliases; Intake/Acquisition names
 # are canonical end-to-end. Apply the same mode in start.py, the configuration
 # check and the health probe.
@@ -67,7 +113,7 @@ def apply_mode():
 
 def config():
     apply_mode()
-    issues = []
+    issues = legacy_intake_issues()
     endpoints = {}
     for field in ('IPFS_API', 'IPFS_GATEWAY'):
         try:
