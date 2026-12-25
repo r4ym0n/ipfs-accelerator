@@ -136,7 +136,11 @@ def test_compose_template_coverage():
     non_marker_lines = [line for line in compose_text.splitlines()
                         if not re.fullmatch(r'\s*(LEGACY_INTAKE_KEYS: >-|\$\{[A-Z_0-9]+:\+[A-Z_0-9]+,\})', line)]
     assert not re.search(r'PREHEAT_[A-Z0-9]', '\n'.join(non_marker_lines))
-    assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.example').read_text())
+    example_text = (root / '.env.example').read_text()
+    for key in ('INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_BSC_NEWBLOCK_TARGET', 'INTAKE_WANTFEED_ENABLED',
+                'INTAKE_IPNI_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED'):
+        assert key in example_text
+    assert not re.search(r'PREHEAT_[A-Z0-9]', example_text)
     assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.advanced.example').read_text())
 
 

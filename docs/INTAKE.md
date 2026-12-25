@@ -25,7 +25,7 @@
 
 ## 当前 source 矩阵
 
-“默认”按 production `services/field` / Compose 装配判断，不按 fetchd standalone argparse 默认值判断。
+“默认”按 production `services/field` / Compose 装配判断，不按 fetchd standalone argparse 默认值判断。日常 `.env.example` 只放常用项，并附有高级 Intake source 索引；NewBlock、wantfeed、IPNI、Shrine、Four.meme 和 admission 高级开关的完整示例在 `.env.advanced.example`。
 
 ### Solana
 
@@ -34,7 +34,6 @@
 | PumpDev/PumpPortal 兼容 WSS | 开 | `INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT`，默认 `wss://pumpdev.io/ws` | `token_event/confirmed` | 是 | 当前默认主路径；可英文逗号配置多个兼容端点，按 token 竞速去重 |
 | 标准 Solana `logsSubscribe` WSS | 关 | `INTAKE_SOLANA_LOGS_WSS_ENDPOINT` | `token_event/confirmed` | 是 | 按 pump.fun mint-authority PDA 过滤 create/create_v2 processed logs；可填 Helius LaserStream WSS |
 | Yellowstone/LaserStream gRPC | 关 | `INTAKE_SOLANA_GRPC_ENDPOINT` + `INTAKE_SOLANA_GRPC_TOKEN` | `token_event/confirmed` | 是 | 服务端按 pump program + mint-authority PDA 过滤，和 WSS 双订阅竞速；endpoint 由 env 显式配置，不做地域自动选择 |
-| Chord Solana 轮询 | 生产关 | 无 .env 开关；field 显式关闭，fetchd standalone 可作兜底 | `token_event/confirmed` | 是 | 补偿轮询，主要携带 image 引用而非完整创建 calldata，不作为低延迟主路径 |
 
 ### BSC
 
@@ -42,24 +41,22 @@
 |---|---|---|---|---:|---|
 | Flap `TokenCreated` WSS logs | 开 | `INTAKE_BSC_FLAP_WSS_ENDPOINT`，默认 publicnode + drpc | `token_event/confirmed` | 是 | 当前 BSC 权威主路径；多 WSS 并行，按 token 竞速去重 |
 | Flap RPC polling | 兜底 | 显式留空 `INTAKE_BSC_FLAP_WSS_ENDPOINT` 时使用 `INTAKE_BSC_FLAP_RPC_ENDPOINT` | `token_event/confirmed` | 是 | 慢于 WSS，只作无 WSS 场景的兼容路径 |
-| Shrine BNB launch WSS | 关，实验 | `INTAKE_BSC_SHRINE_ENABLED=1` | IPFS metadata 时 `token_event/confirmed`；仅图片时 `image/hint` | 仅 IPFS metadata | 发射台冗余源；image-only 不绑定 token |
-| Four.meme 公共轮询 | 关，实验 | `INTAKE_BSC_FOURMEME_ENABLED=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响 |
+| Shrine BNB launch WSS | 关，实验 | `INTAKE_BSC_SHRINE_ENABLED=1` | IPFS metadata 时 `token_event/confirmed`；仅图片时 `image/hint` | 仅 IPFS metadata | 发射台冗余源；image-only 不绑定 token；当前使用内置固定 WSS 地址，尚无 canonical endpoint 变量 |
+| Four.meme 公共轮询 | 关，实验 | `INTAKE_BSC_FOURMEME_ENABLED=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响；当前公开 API 地址和 15 秒间隔固定 |
 | BSC NewBlock calldata | 关 | `INTAKE_BSC_NEWBLOCK_ENABLED=1` + `INTAKE_BSC_NEWBLOCK_TARGET` | `metadata` 或 `unknown` / `speculative` | 否 | 标准 eth/68 NewBlock consumer + Flap/FourMeme/GraFun decoder；需要可信 fast peer/bsc-gateway，不下载、不 pin、不绑定 |
-
-### 其他链
-
-| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
-|---|---|---|---|---:|---|
-| Robinhood Chord 轮询 | 生产关 | 无 .env 开关；field 显式关闭，fetchd standalone 默认 `meme` tag | `token_event/confirmed` | 是 | 暂无带 metadata 的实时流；logo 引用经常不是 IPFS CID，非 IPFS 内容不进入核心收集 |
 
 ### IPFS/DA 与网络需求信号
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| IPNI/DA advertisement 采样 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1` | `metadata` 或 `image` / `speculative` | 否 | probe 只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
+| 固定公共 Pinata advertisement 采样 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata ad chain 并探测 `gateway-v3.pinata.cloud`，只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
 | Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
 
 `ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
+
+### 旧版 standalone adapters（不计入 production source 矩阵）
+
+fetchd standalone 仍保留 Solana Chord 轮询和 Robinhood Chord 轮询 adapter，但 production field 显式传入 `--no-solana-chord-poll` 与 `--no-enable-robinhood`，也没有 canonical `.env` opt-in。它们主要用于旧兜底/研究，不应视为当前生产 Intake 能力；如未来重新启用，应先补明确的 `INTAKE_*` 配置、证据和测试。
 
 ## admission、竞速和安全阀
 
@@ -78,7 +75,7 @@ admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私�
 - Solana 不应依赖单一源。[R256](https://github.com/r4ym0n/ipfs-accelerator/pull/59) 实测中，过滤后的 Helius `logsSubscribe` 覆盖 422/422 个 IPFS 创建事件，PumpDev 421/422；Helius logs 比 PumpDev 早 P50 约 61 ms，比公共 Solana logs 早 P50 约 294 ms。
 - gRPC 是 region-sensitive fast path，不是天然更快。[R257](https://github.com/r4ym0n/ipfs-accelerator/pull/60) 中 nearest-region LAX 对照 127/127 全部先于 PumpDev，P50 约快 48 ms；跨区 TYO 反而 P50 约慢 27 ms。因此生产用 env 配最近 endpoint，并与 WSS 竞速。
 - BSC 的权威路径仍是 confirmed WSS logs。[R255](https://github.com/r4ym0n/ipfs-accelerator/pull/41) 中 fast NewBlock/calldata 只有几十毫秒级 P50 提前量，适合作为 speculative 增强；mempool calldata 虽有更大提前量但覆盖不完整、成本高，未接入生产默认路径。
-- IPNI/DA 能发现部分 pre-chain CID，但覆盖不完整，适合低优先级 speculative prefill，不是主触发源。
+- 固定公共 Pinata advertisement 采样能发现部分 pre-chain CID，但覆盖不完整，适合低优先级 speculative prefill，不是主触发源，也不是通用 IPNI 接入。
 - wantfeed 是高精度需求信号，但只代表有人想要 CID；覆盖取决于连接 peer，不应用作权威创建发现。
 
 这些数字是特定 VM、时间段和 endpoint 的测量，不是覆盖率 SLA。生产判断应看 `ipfs_fetchd_intake_admissions_total` 的 source 覆盖、重复、限速、拒绝原因，以及 `ipfs_fetchd_intake_lag_ms_sum/count` 的相对提前量。
@@ -113,4 +110,5 @@ ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 - Solana gRPC/WSS 的 `confirmed` 是产品绑定信任级别；当前为速度使用 processed 证据，不是 finalized 语义。
 - 第一层可横向扩展，但不是零代码动态插件系统；新增 source 仍需 adapter、`SourceSpec`、测试和统一 admission。
 - 不主动给 peer 推送 block/content；want/have 当前只作为需求观测。
+- 尚未接入通用 P2P 内容/CID 广播源；当前固定 Pinata advertisement 采样不是 P2P 广播，wantfeed 也只是需求信号。
 - 非 IPFS HTTP(S) 内容不在核心收集目标内。
