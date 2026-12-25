@@ -15,6 +15,7 @@ if __package__:
                                 RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
                                 SolanaLogsWSSource, register_sources)
     from .fetchd_processor import EarlyRoots, worker
+    from .fetchd_solana_grpc import SolanaGrpcSource
     from .fetchd_store import Store
     from .fetchd_transport import wait_ipfs
 else:
@@ -23,6 +24,7 @@ else:
                                RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
                                SolanaLogsWSSource, register_sources)
     from fetchd_processor import EarlyRoots, worker
+    from fetchd_solana_grpc import SolanaGrpcSource
     from fetchd_store import Store
     from fetchd_transport import wait_ipfs
 
@@ -264,6 +266,8 @@ def parse_args(argv=None):
     ap.add_argument("--bsc-lookback", type=int, default=int(os.environ.get("BSC_LOOKBACK", "1200")))
     ap.add_argument("--pumpportal-ws", default=os.environ.get("PUMPPORTAL_WS", ""))
     ap.add_argument("--solana-wss", default=os.environ.get("SOLANA_WSS", ""))
+    ap.add_argument("--solana-grpc", default=os.environ.get("SOLANA_GRPC_ENDPOINT", ""))
+    ap.add_argument("--solana-grpc-token", default=os.environ.get("SOLANA_GRPC_TOKEN", ""))
     ap.add_argument("--chord-base", default=os.environ.get("CHORD_BASE_URL", CHORD))
     ap.add_argument("--solana-interval", type=float, default=float(os.environ.get("SOLANA_INTERVAL", "10")))
     ap.add_argument("--robinhood-interval", type=float, default=float(os.environ.get("ROBINHOOD_INTERVAL", "60")))
@@ -308,8 +312,24 @@ def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
         out.append(logs_source_cls(q, store, url, name=name))
     return out
 
+def solana_grpc_sources(args, q, store, grpc_source_cls=None):
+    """Build optional Yellowstone gRPC sources; empty endpoint disables them."""
+    endpoints = split_ws_urls(getattr(args, "solana_grpc", ""))
+    if not endpoints:
+        return []
+    token = (getattr(args, "solana_grpc_token", "") or "").strip()
+    if not token:
+        raise ValueError("SOLANA_GRPC_TOKEN is required when SOLANA_GRPC_ENDPOINT is set")
+    source_cls = grpc_source_cls or SolanaGrpcSource
+    out = []
+    for i, endpoint in enumerate(endpoints):
+        name = "solana-grpc" if i == 0 else f"solana-grpc-{i + 1}"
+        out.append(source_cls(q, store, endpoint, token, name=name))
+    return out
+
 def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None,
-         solana_logs_source_cls=None, heartbeat_func=None, startup_func=None, extra_source_factories=None):
+         solana_logs_source_cls=None, solana_grpc_source_cls=None, heartbeat_func=None, startup_func=None,
+         extra_source_factories=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parse_args(argv)
@@ -343,6 +363,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
     if args.enable_solana:
         solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls,
                                            logs_source_cls=solana_logs_source_cls)
+        solana_sources.extend(solana_grpc_sources(args, q, store, grpc_source_cls=solana_grpc_source_cls))
         sources.extend(solana_sources)
         if args.solana_chord_poll or not solana_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,

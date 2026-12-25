@@ -50,4 +50,4 @@ jobs:
       - name: Build release image
         run: docker build --target release -t ipfs-accelerator:ci .
       - name: Smoke runtime imports
-        run: docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe"
+        run: docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe, geyser_pb2"

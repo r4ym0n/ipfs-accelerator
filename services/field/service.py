@@ -274,6 +274,32 @@ class SolanaLogsSource(f.SolanaLogsWSSource):
             time.sleep(3)
 
 
+class SolanaGrpcSource(f.SolanaGrpcSource):
+    def feed_fields(self):
+        fields = dict(chain='solana', source=self.name)
+        endpoint = f.endpoint_authority(self.endpoint)
+        if endpoint:
+            fields['endpoint'] = endpoint
+        return fields
+
+    def connected(self):
+        self.store.incr('feed_connected')
+        self.store.incr('feed_connections_solana_' + self.name)
+        emit('feed_connected', status='connected', **self.feed_fields())
+
+    def run(self):
+        while True:
+            try:
+                asyncio.run(self.listen())
+                self.last_error = 'disconnected'
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+            self.store.incr(self.name + '_errors')
+            emit('feed_reconnect', 'WARNING', reason=self.last_error, retry_s=3,
+                 status='reconnecting', **self.feed_fields())
+            time.sleep(3)
+
+
 def startup_sources(sources):
     rows = [f.describe_source(src) for src in sources]
     emit('feed_sources', count=len(rows), sources=rows)
@@ -348,7 +374,8 @@ def main():
     logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
     f.main(bsc_factory=bsc_sources, argv=runtime_argv(os.environ), store_cls=FieldStore,
            processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
-           heartbeat_func=heartbeat, startup_func=startup_sources, extra_source_factories=(ipni_sources, want_sources))
+           solana_grpc_source_cls=SolanaGrpcSource, heartbeat_func=heartbeat, startup_func=startup_sources,
+           extra_source_factories=(ipni_sources, want_sources))
 
 
 if __name__ == '__main__':

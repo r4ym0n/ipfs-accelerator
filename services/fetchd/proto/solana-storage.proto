@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+// Wire-compatible subset of Solana confirmed-transaction storage types.
+// Only account keys, instructions, inner instructions, and loaded addresses
+// needed by pump.fun create decoding are modeled.
+
+package solana.storage.ConfirmedBlock;
+
+message Transaction {
+  repeated bytes signatures = 1;
+  Message message = 2;
+}
+
+message Message {
+  repeated bytes account_keys = 2;
+  repeated CompiledInstruction instructions = 4;
+}
+
+message CompiledInstruction {
+  uint32 program_id_index = 1;
+  bytes accounts = 2;
+  bytes data = 3;
+}
+
+message TransactionStatusMeta {
+  repeated InnerInstructions inner_instructions = 5;
+  repeated bytes loaded_writable_addresses = 12;
+  repeated bytes loaded_readonly_addresses = 13;
+}
+
+message InnerInstructions {
+  uint32 index = 1;
+  repeated InnerInstruction instructions = 2;
+}
+
+message InnerInstruction {
+  uint32 program_id_index = 1;
+  bytes accounts = 2;
+  bytes data = 3;
+}

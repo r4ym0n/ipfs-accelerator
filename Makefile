@@ -20,10 +20,10 @@ package-smoke:
 	test -x dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/bsc-blockfeed
 	test -f dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/service.py
 	test -f dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64/logo.lock
-	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe, ads"
+	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe, ads, geyser_pb2"
 
 check: test compose-config package-smoke
 
 docker-smoke:
 	docker build --target release -t ipfs-accelerator:ci .
-	docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe, ads"
+	docker run --rm --entrypoint python ipfs-accelerator:ci -c "import service, fetchd, watch, probe, ads, geyser_pb2"

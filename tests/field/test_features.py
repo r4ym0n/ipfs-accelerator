@@ -112,7 +112,7 @@ def test_compose_template_coverage():
         return re.findall(r'^([A-Z_0-9]+)=', (root / path).read_text(), re.M)
     common = keys('.env.example')
     advanced = keys('.env.advanced.example')
-    assert len(common) == len(set(common)) == 18
+    assert len(common) == len(set(common)) == 20
     assert not set(common).intersection(advanced)
     referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', (root / 'compose.yaml').read_text()))
     assert set(common + advanced) - referenced == {'COMPOSE_PROJECT_NAME'}
@@ -158,3 +158,16 @@ def test_solana_ws_sources_and_validation(configured):
     with pytest.raises(settings.ConfigError) as err:
         configured(PUMPPORTAL_WS='wss://user@sol.example', SOLANA_WSS='wss://sol-one.example')
     assert err.value.issues[0]['field'] == 'PUMPPORTAL_WS'
+
+
+def test_solana_grpc_sources_and_validation(configured):
+    x = configured(SOLANA_GRPC_ENDPOINT='https://grpc-one.example,https://grpc-two.example:443',
+                   SOLANA_GRPC_TOKEN='token')
+    assert x['preheat']['sources'][-2:] == ['solana_grpc', 'solana_grpc_2']
+    assert 'token' not in str(x)
+    with pytest.raises(settings.ConfigError) as err:
+        configured(SOLANA_GRPC_ENDPOINT='https://grpc-one.example', SOLANA_GRPC_TOKEN='')
+    assert err.value.issues[0]['field'] == 'SOLANA_GRPC_TOKEN'
+    with pytest.raises(settings.ConfigError) as err:
+        configured(SOLANA_GRPC_ENDPOINT='https://user@grpc-one.example', SOLANA_GRPC_TOKEN='token')
+    assert err.value.issues[0]['field'] == 'SOLANA_GRPC_ENDPOINT'

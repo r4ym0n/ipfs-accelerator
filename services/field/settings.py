@@ -155,6 +155,25 @@ def config():
             except ValueError:
                 issues.append(dict(field=name, reason='invalid_endpoint',
                                    hint='expected comma-separated wss URLs without credentials'))
+        grpc_value = os.getenv('SOLANA_GRPC_ENDPOINT', '')
+        if grpc_value:
+            values = [x.strip() for x in grpc_value.split(',')]
+            try:
+                if not all(values):
+                    raise ValueError
+                for item in values:
+                    u = urlsplit(item if '://' in item else 'https://' + item)
+                    if (u.scheme != 'https' or not u.hostname or u.username is not None
+                            or u.password is not None or u.path not in ('', '/') or u.query
+                            or u.fragment or u.port == 0 or any(ch.isspace() for ch in item)):
+                        raise ValueError
+            except ValueError:
+                issues.append(dict(field='SOLANA_GRPC_ENDPOINT', reason='invalid_endpoint',
+                                   hint='expected comma-separated https gRPC endpoints without credentials, path or query'))
+            token = os.getenv('SOLANA_GRPC_TOKEN', '')
+            if not token.strip() or any(ch.isspace() for ch in token):
+                issues.append(dict(field='SOLANA_GRPC_TOKEN', reason='missing_or_invalid_token',
+                                   hint='set the provider x-token/API key without whitespace'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_BSC') == '1':
         if os.getenv('ENABLE_FLAP','1') == '1':
             from urllib.parse import urlsplit
@@ -233,6 +252,10 @@ def effective_features():
         if solana_urls:
             sources.append('solana_logs')
             sources.extend('solana_logs_' + str(i) for i in range(2, len(solana_urls) + 1))
+        grpc_urls = [x.strip() for x in os.getenv('SOLANA_GRPC_ENDPOINT', '').split(',') if x.strip()]
+        if grpc_urls:
+            sources.append('solana_grpc')
+            sources.extend('solana_grpc_' + str(i) for i in range(2, len(grpc_urls) + 1))
     if bsc:
         if on('ENABLE_FLAP', '1'):
             raw_ws = os.getenv('BSC_WSS', 'default')
