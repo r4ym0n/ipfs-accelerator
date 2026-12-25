@@ -802,6 +802,12 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 
 只读 inbound watcher 对齐后，metadata exact want 覆盖 197/238（82.77%）、image 覆盖 173/238（72.69%）；metadata 最早 want 相对链上事件 P50 +10.87 ms，image P50 +142.05 ms。WPt 在 race 前 want 过 exact CID 时成为 winner 为 19/72（26.4%），无该信号时 27/376（7.2%）；WAA 为 0/136，仍只是高精度需求信号不是 source。保守 oracle 显示，只按 exact want 动态激活 WPt/WMW/WPW，可捕获 30/45（66.7%）的 metadata 额外 winner，平均每个 metadata 只激活 0.676 个新增 peer，而静态为 3 个；image winner 捕获仅 4/20。结论是优势在 per-CID 动态激活，下一步应做 watcher hint 接入 metadata race 的实时原型，仍不支持 unsolicited push。
 
+## [R254 · BSC calldata 提前量、wrapper XOR 解码与可用性测量](rounds/R254.md)
+
+2026-12-24 UTC。VM 用同一公共 BSC endpoint 只读订阅 `newHeads`、Flap `TokenCreated` logs 与 pending hash，并对每个 head 拉 full block 扫描 calldata。240 秒 53 个 TokenCreated 中 50 个是支持的 IPFS metadata；加入新发现的 wrapper 交替 XOR 解码后，50/50 都能从 calldata 提取并与 confirmed log exact match。其中 `0xf752ef6c` wrapper 28/28 可解码，推翻 R249“多数创建无 CID、覆盖最多三分之一”的覆盖率判断，但不推翻其成本判断。
+
+时间上，公共 RPC 远程 full-block scan 相对 confirmed log P50 反而晚 44.418 ms（P90 早 219.363 ms），只有 17/50 早于 log；`newHeads` 理论上限 P50 早 123.504 ms，pending hash upper-bound P50 早 395.010 ms。scan 完成时 48/49 个唯一 metadata 在发射台 Pinata gateway 首次 attempt 即 HTTP 200，image probe 47/48 成功，但这是可用性而非 hash 校验后的 ready。单端点 full block decoded response 约 3.51 Mbps，加 WS 合计约 3.84 Mbps；公共 RPC 全块扫描不应进生产。可行方向是私有/近端 fullnode 或 txpool 的源端过滤 speculative preheat，token 绑定仍必须等 confirmed 事件。
+
 ## [R256 · Solana 低延迟 intake：Helius WSS/preconf 与 PumpDev 对照](rounds/R256.md)
 
 2026-12-24 UTC。VM 10 分钟只读实测把 Solana create 过滤收窄到 mint-authority PDA 后，IPFS metadata 参考集合为 422 个唯一 key：Helius `logsSubscribe` 覆盖 422/422，PumpDev 421/422，公共 `logsSubscribe` 421/422；Helius logs 与 PumpDev 的 metadata URI 在 421/421 个配对样本中完全一致。Helius logs 比 PumpDev 早 P50 61.014 ms、P90 121.703 ms，比公共 logs 早 P50 294.002 ms；`transactionSubscribe` 反而比 logs 晚 P50 8.960 ms且流量约 2 倍。10 分钟 Helius logs 估算 92.68 credits（约 0.40M/月），preconf 5 个 slot 即耗 1500 credits、可解析样本只比 logs 早约 12 ms，不支持生产接入。结论是生产应收窄现有 Solana logs filter 并可选配置 Helius WSS，保留 PumpDev 冗余；不接 preconf/transactionSubscribe。R257 另行测量 filtered Yellowstone gRPC。

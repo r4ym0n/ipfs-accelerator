@@ -98,7 +98,7 @@ class Feed(threading.Thread):
         self.last_error = ''
         self.cursor = None
         self.backoff = 2
-        self.stall_timeout = float(os.getenv('BSC_FLAP_STALL_SECONDS', '120'))
+        self.stall_timeout = float(os.getenv('INTAKE_BSC_FLAP_STALL_SECONDS', '120'))
 
     def endpoint_url(self):
         if self.endpoint:
@@ -251,7 +251,7 @@ def sources(args,q,store,early,root):
     if early and store is not None:
         store.register_metadata_prewarmer('bsc', early)
     feeds = []
-    if os.getenv('ENABLE_FLAP','1') == '1':
+    if os.getenv('INTAKE_BSC_FLAP_ENABLED','1') == '1':
         urls = ws_urls(args.bsc_wss)
         if urls:
             for i, url in enumerate(urls):
@@ -263,7 +263,7 @@ def sources(args,q,store,early,root):
         feeds.append(Feed('shrine-bnb',args,q,store,root))
     if args.enable_fourmeme:
         feeds.append(Feed('fourmeme',args,q,store,root))
-    if os.getenv('ENABLE_BSC_NEWBLOCK') == '1':
+    if os.getenv('INTAKE_BSC_NEWBLOCK_ENABLED') == '1':
         feeds.append(f.SignalStreamSource(q, store, os.getenv('BSC_NEWBLOCK_EVENTS', NEWBLOCK_EVENTS),
                                           name='bsc-newblock', chain='bsc'))
     return feeds

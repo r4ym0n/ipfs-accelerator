@@ -435,7 +435,7 @@ def flap_candidate_from_log(ev):
 class BscFlapSource(PollingSource):
     source_spec = SourceSpec("bsc", "rpc_poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
-    def __init__(self, q, store, rpc_url=BSC_RPC, interval=0.35, lookback=1200):
+    def __init__(self, q, store, rpc_url=DEFAULT_BSC_RPC, interval=0.35, lookback=1200):
         self.rpc_url = rpc_url
         self.lookback = lookback
         self.next_from = None
@@ -587,7 +587,7 @@ def shrine_candidate(ev, chain="bsc", source="shrine-bnb", *, allow_hint=False):
                      event_ts=int(ev.get("timestamp") or 0), event_key=str(ev.get("txHash") or token))
 
 class SolanaLogsWSSource(threading.Thread):
-    """标准 Solana JSON-RPC WebSocket，按 pump.fun program 过滤 logsSubscribe。
+    """标准 Solana JSON-RPC WebSocket，按 pump.fun mint-authority PDA 过滤创建日志。
 
     这是 confirmed/processed 日志过滤，不是未确认 mempool/pending 流。
     """
@@ -599,6 +599,10 @@ class SolanaLogsWSSource(threading.Thread):
         self.store = store
         self.wss_url = wss_url
         self.last_error = ""
+
+    @staticmethod
+    def subscription_params():
+        return [{"mentions": [PUMP_MINT_AUTHORITY]}, {"commitment": "processed"}]
 
     def connected(self):
         log.info("%s subscribed", self.name)
@@ -621,7 +625,7 @@ class SolanaLogsWSSource(threading.Thread):
                                       max_size=2 * 1024 * 1024) as ws:
             await ws.send(json.dumps({
                 "jsonrpc": "2.0", "id": 1, "method": "logsSubscribe",
-                "params": [{"mentions": [PUMP_PROGRAM]}, {"commitment": "processed"}],
+                "params": self.subscription_params(),
             }))
             subscription = None
             while subscription is None:

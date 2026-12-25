@@ -41,8 +41,55 @@ class ConfigError(ValueError):
         super().__init__('invalid ' + ', '.join(i['field'] for i in issues))
 
 
-# Compose translates module-prefixed names to the existing child-process API.
-# Apply the same mode in start.py, the configuration check and the health probe.
+LEGACY_INTAKE_ENV = {
+    'PREHEAT_SOLANA': 'INTAKE_SOLANA_ENABLED',
+    'ENABLE_SOLANA': 'INTAKE_SOLANA_ENABLED',
+    'PREHEAT_PUMPDEV_WSS': 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT',
+    'PUMPPORTAL_WS': 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT',
+    'PREHEAT_SOLANA_WSS': 'INTAKE_SOLANA_LOGS_WSS_ENDPOINT',
+    'SOLANA_WSS': 'INTAKE_SOLANA_LOGS_WSS_ENDPOINT',
+    'PREHEAT_SOLANA_GRPC_ENDPOINT': 'INTAKE_SOLANA_GRPC_ENDPOINT',
+    'SOLANA_GRPC_ENDPOINT': 'INTAKE_SOLANA_GRPC_ENDPOINT',
+    'PREHEAT_SOLANA_GRPC_TOKEN': 'INTAKE_SOLANA_GRPC_TOKEN',
+    'SOLANA_GRPC_TOKEN': 'INTAKE_SOLANA_GRPC_TOKEN',
+    'PREHEAT_BSC': 'INTAKE_BSC_ENABLED',
+    'ENABLE_BSC': 'INTAKE_BSC_ENABLED',
+    'PREHEAT_FLAP': 'INTAKE_BSC_FLAP_ENABLED',
+    'ENABLE_FLAP': 'INTAKE_BSC_FLAP_ENABLED',
+    'PREHEAT_SHRINE': 'INTAKE_BSC_SHRINE_ENABLED',
+    'ENABLE_SHRINE': 'INTAKE_BSC_SHRINE_ENABLED',
+    'PREHEAT_FOURMEME': 'INTAKE_BSC_FOURMEME_ENABLED',
+    'ENABLE_FOURMEME': 'INTAKE_BSC_FOURMEME_ENABLED',
+    'PREHEAT_BSC_NEWBLOCK': 'INTAKE_BSC_NEWBLOCK_ENABLED',
+    'ENABLE_BSC_NEWBLOCK': 'INTAKE_BSC_NEWBLOCK_ENABLED',
+    'PREHEAT_BSC_NEWBLOCK_TARGET': 'INTAKE_BSC_NEWBLOCK_TARGET',
+    'BSC_NEWBLOCK_TARGET': 'INTAKE_BSC_NEWBLOCK_TARGET',
+    'PREHEAT_BSC_RPC': 'INTAKE_BSC_FLAP_RPC_ENDPOINT',
+    'BSC_RPC': 'INTAKE_BSC_FLAP_RPC_ENDPOINT',
+    'PREHEAT_BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
+    'BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
+    'BSC_FLAP_STALL_SECONDS': 'INTAKE_BSC_FLAP_STALL_SECONDS',
+    'PREHEAT_LOGO': 'ACQ_LOGO_PREWARM_ENABLED',
+    'LOGO_PREHEAT': 'ACQ_LOGO_PREWARM_ENABLED',
+    'PREHEAT_ADS': 'INTAKE_IPNI_ENABLED',
+    'ENABLE_ADS': 'INTAKE_IPNI_ENABLED',
+    'PREHEAT_AD_IMAGES': 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED',
+    'PREHEAT_WANT_FEED': 'INTAKE_WANTFEED_ENABLED',
+    'ENABLE_WANT_FEED': 'INTAKE_WANTFEED_ENABLED',
+}
+
+
+def legacy_intake_issues():
+    marked = {x.strip() for x in os.getenv('LEGACY_INTAKE_KEYS', '').split(',') if x.strip()}
+    present = marked | {name for name in LEGACY_INTAKE_ENV if os.getenv(name)}
+    return [dict(field=name, reason='renamed',
+                 hint=f'rename to {LEGACY_INTAKE_ENV[name]} and remove {name}')
+            for name in LEGACY_INTAKE_ENV if name in present]
+
+
+# Compose still translates a few Kubo/Gateway aliases; Intake/Acquisition names
+# are canonical end-to-end. Apply the same mode in start.py, the configuration
+# check and the health probe.
 def apply_mode():
     mode = os.getenv('APP_MODE', 'auto')
     if mode == 'auto':
@@ -61,12 +108,12 @@ def apply_mode():
     os.environ['ENABLE_GATEWAY'] = '0' if mode == 'preheat' else '1'
     os.environ['ENABLE_FEED'] = '0' if mode == 'gateway' else '1'
     if mode == 'gateway':
-        os.environ['ENABLE_ADS'] = '0'
+        os.environ['INTAKE_IPNI_ENABLED'] = '0'
 
 
 def config():
     apply_mode()
-    issues = []
+    issues = legacy_intake_issues()
     endpoints = {}
     for field in ('IPFS_API', 'IPFS_GATEWAY'):
         try:
@@ -115,7 +162,7 @@ def config():
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
             ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
             ('GATEWAY_READ_DEADLINE_MS', 500, 10000, 5000),
-            ('BSC_FLAP_STALL_SECONDS', 10, 600, 120),
+            ('INTAKE_BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000),
             ('INTAKE_UNBOUND_DEDUPE_SECONDS', 0, 3600, 60),
             ('INTAKE_UNBOUND_DEDUPE_ENTRIES', 1, 100000, 10000),
@@ -129,17 +176,17 @@ def config():
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
-    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'ENABLE_ADS', 'PREHEAT_AD_IMAGES', 'IPFS_ALLOW_DOCKER0', 'ENABLE_SOLANA', 'ENABLE_BSC',
-                 'ENABLE_FLAP', 'ENABLE_SHRINE', 'ENABLE_FOURMEME', 'ENABLE_BSC_NEWBLOCK', 'ENABLE_WANT_FEED'):
+    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
+                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
         issues.append(dict(field='ENABLE_DAG_BATCH', reason='invalid_flag', hint='use 0, 1 or auto'))
     if os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')!='1':
         issues.append(dict(field='ENABLE_LEAF_FALLBACK',reason='missing_filebase',hint='enable Filebase or disable leaf fallback'))
-    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_SOLANA','1') == '1':
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_SOLANA_ENABLED','1') == '1':
         from urllib.parse import urlsplit
-        for name in ('PUMPPORTAL_WS','SOLANA_WSS'):
+        for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT'):
             value = os.getenv(name, '')
             if not value:
                 continue
@@ -155,14 +202,33 @@ def config():
             except ValueError:
                 issues.append(dict(field=name, reason='invalid_endpoint',
                                    hint='expected comma-separated wss URLs without credentials'))
-    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('ENABLE_BSC') == '1':
-        if os.getenv('ENABLE_FLAP','1') == '1':
+        grpc_value = os.getenv('INTAKE_SOLANA_GRPC_ENDPOINT', '')
+        if grpc_value:
+            values = [x.strip() for x in grpc_value.split(',')]
+            try:
+                if not all(values):
+                    raise ValueError
+                for item in values:
+                    u = urlsplit(item if '://' in item else 'https://' + item)
+                    if (u.scheme != 'https' or not u.hostname or u.username is not None
+                            or u.password is not None or u.path not in ('', '/') or u.query
+                            or u.fragment or u.port == 0 or any(ch.isspace() for ch in item)):
+                        raise ValueError
+            except ValueError:
+                issues.append(dict(field='INTAKE_SOLANA_GRPC_ENDPOINT', reason='invalid_endpoint',
+                                   hint='expected comma-separated https gRPC endpoints without credentials, path or query'))
+            token = os.getenv('INTAKE_SOLANA_GRPC_TOKEN', '')
+            if not token.strip() or any(ch.isspace() for ch in token):
+                issues.append(dict(field='INTAKE_SOLANA_GRPC_TOKEN', reason='missing_or_invalid_token',
+                                   hint='set the provider x-token/API key without whitespace'))
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_BSC_ENABLED') == '1':
+        if os.getenv('INTAKE_BSC_FLAP_ENABLED','1') == '1':
             from urllib.parse import urlsplit
-            for name,scheme in [('BSC_RPC','https'),('BSC_WSS','wss')]:
+            for name,scheme in [('INTAKE_BSC_FLAP_RPC_ENDPOINT','https'),('INTAKE_BSC_FLAP_WSS_ENDPOINT','wss')]:
                 value = os.getenv(name, '')
-                if not value and (name=='BSC_WSS' or name not in os.environ):
+                if not value and (name=='INTAKE_BSC_FLAP_WSS_ENDPOINT' or name not in os.environ):
                     continue
-                values = [x.strip() for x in value.split(',')] if name == 'BSC_WSS' else [value]
+                values = [x.strip() for x in value.split(',')] if name == 'INTAKE_BSC_FLAP_WSS_ENDPOINT' else [value]
                 try:
                     if not all(values):
                         raise ValueError
@@ -172,13 +238,13 @@ def config():
                                 or u.fragment or u.port==0 or any(ch.isspace() for ch in item)):
                             raise ValueError
                 except ValueError:
-                    hint = 'expected comma-separated wss URLs' if name == 'BSC_WSS' else 'expected '+scheme+' URL'
+                    hint = 'expected comma-separated wss URLs' if name == 'INTAKE_BSC_FLAP_WSS_ENDPOINT' else 'expected '+scheme+' URL'
                     issues.append(dict(field=name,reason='invalid_endpoint',hint=hint))
-        elif not any(os.getenv(k)=='1' for k in ('ENABLE_SHRINE','ENABLE_FOURMEME','ENABLE_BSC_NEWBLOCK')):
-            issues.append(dict(field='ENABLE_BSC',reason='no_source',hint='enable at least one BSC source'))
-        if os.getenv('ENABLE_BSC_NEWBLOCK') == '1':
+        elif not any(os.getenv(k)=='1' for k in ('INTAKE_BSC_SHRINE_ENABLED','INTAKE_BSC_FOURMEME_ENABLED','INTAKE_BSC_NEWBLOCK_ENABLED')):
+            issues.append(dict(field='INTAKE_BSC_ENABLED',reason='no_source',hint='enable at least one BSC source'))
+        if os.getenv('INTAKE_BSC_NEWBLOCK_ENABLED') == '1':
             from urllib.parse import urlsplit
-            target = os.getenv('BSC_NEWBLOCK_TARGET', '')
+            target = os.getenv('INTAKE_BSC_NEWBLOCK_TARGET', '')
             items = [x.strip() for x in target.split(',')]
             try:
                 if not target or not all(items):
@@ -191,12 +257,12 @@ def config():
                             or any(ch.isspace() for ch in item)):
                         raise ValueError
             except ValueError:
-                issues.append(dict(field='BSC_NEWBLOCK_TARGET', reason='invalid_endpoint',
+                issues.append(dict(field='INTAKE_BSC_NEWBLOCK_TARGET', reason='invalid_endpoint',
                                    hint='expected comma-separated enode://128hex@host:port URLs without spaces'))
     if os.getenv('ENABLE_GATEWAY')=='1':
         if os.getenv('IPFS_ACCELERATION_MODE','standard') not in ('standard','aggressive'):
             issues.append(dict(field='IPFS_ACCELERATION_MODE',reason='use_standard_or_aggressive'))
-        for field in ('ENABLE_PINATA','LOGO_PREHEAT'):
+        for field in ('ENABLE_PINATA','ACQ_LOGO_PREWARM_ENABLED'):
             if os.getenv(field,'0') not in ('0','1'):
                 issues.append(dict(field=field,reason='invalid_flag'))
         if os.getenv('ENABLE_PINATA')=='1' and os.getenv('PINATA_HOST') and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
@@ -220,39 +286,43 @@ def effective_features():
 
     gateway = on('ENABLE_GATEWAY')
     feed = on('ENABLE_FEED', '1')
-    bsc = feed and on('ENABLE_BSC')
+    bsc = feed and on('INTAKE_BSC_ENABLED')
     sources = []
-    if feed and on('ENABLE_SOLANA', '1'):
-        raw_pump = os.getenv('PUMPPORTAL_WS', 'default')
+    if feed and on('INTAKE_SOLANA_ENABLED', '1'):
+        raw_pump = os.getenv('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT', 'default')
         pump_urls = [x.strip() for x in raw_pump.split(',') if x.strip()]
         if raw_pump == 'default' or pump_urls:
             count = max(1, len(pump_urls))
             sources.append('pumpdev')
             sources.extend('pumpdev_' + str(i) for i in range(2, count + 1))
-        solana_urls = [x.strip() for x in os.getenv('SOLANA_WSS', '').split(',') if x.strip()]
+        solana_urls = [x.strip() for x in os.getenv('INTAKE_SOLANA_LOGS_WSS_ENDPOINT', '').split(',') if x.strip()]
         if solana_urls:
             sources.append('solana_logs')
             sources.extend('solana_logs_' + str(i) for i in range(2, len(solana_urls) + 1))
+        grpc_urls = [x.strip() for x in os.getenv('INTAKE_SOLANA_GRPC_ENDPOINT', '').split(',') if x.strip()]
+        if grpc_urls:
+            sources.append('solana_grpc')
+            sources.extend('solana_grpc_' + str(i) for i in range(2, len(grpc_urls) + 1))
     if bsc:
-        if on('ENABLE_FLAP', '1'):
-            raw_ws = os.getenv('BSC_WSS', 'default')
+        if on('INTAKE_BSC_FLAP_ENABLED', '1'):
+            raw_ws = os.getenv('INTAKE_BSC_FLAP_WSS_ENDPOINT', 'default')
             urls = [x.strip() for x in raw_ws.split(',') if x.strip()]
             if urls:
                 sources.append('flap_ws')
                 sources.extend('flap_ws_' + str(i) for i in range(2, len(urls)+1))
             else:
                 sources.append('flap_rpc')
-        if on('ENABLE_SHRINE'):
+        if on('INTAKE_BSC_SHRINE_ENABLED'):
             sources.append('shrine')
-        if on('ENABLE_FOURMEME'):
+        if on('INTAKE_BSC_FOURMEME_ENABLED'):
             sources.append('fourmeme')
-        if on('ENABLE_BSC_NEWBLOCK'):
+        if on('INTAKE_BSC_NEWBLOCK_ENABLED'):
             sources.append('newblock')
-    want_have = feed and on('ENABLE_WANT_FEED')
+    want_have = feed and on('INTAKE_WANTFEED_ENABLED')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
     pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
     logo = 'off'
-    if on('LOGO_PREHEAT') and sources:
+    if on('ACQ_LOGO_PREWARM_ENABLED') and sources:
         if gateway:
             logo = 'unified'
         elif on('LOGO_METADATA'):
@@ -269,14 +339,14 @@ def effective_features():
     for key in ('ENABLE_DAG_HTTP', 'ENABLE_LEAF_FALLBACK'):
         if on(key) and not filebase:
             inactive[key] = 'requires_gateway_and_filebase'
-    if on('LOGO_PREHEAT') and logo == 'off':
-        inactive['LOGO_PREHEAT'] = 'no_event_source' if not sources else 'no_logo_target'
-    if not feed and on('ENABLE_BSC'):
-        inactive['ENABLE_BSC'] = 'feed_disabled'
-    if on('ENABLE_WANT_FEED') and not feed:
-        inactive['ENABLE_WANT_FEED'] = 'feed_disabled'
-    if on('ENABLE_BSC_NEWBLOCK') and not bsc:
-        inactive['ENABLE_BSC_NEWBLOCK'] = 'feed_disabled' if not feed else 'bsc_disabled'
+    if on('ACQ_LOGO_PREWARM_ENABLED') and logo == 'off':
+        inactive['ACQ_LOGO_PREWARM_ENABLED'] = 'no_event_source' if not sources else 'no_logo_target'
+    if not feed and on('INTAKE_BSC_ENABLED'):
+        inactive['INTAKE_BSC_ENABLED'] = 'feed_disabled'
+    if on('INTAKE_WANTFEED_ENABLED') and not feed:
+        inactive['INTAKE_WANTFEED_ENABLED'] = 'feed_disabled'
+    if on('INTAKE_BSC_NEWBLOCK_ENABLED') and not bsc:
+        inactive['INTAKE_BSC_NEWBLOCK_ENABLED'] = 'feed_disabled' if not feed else 'bsc_disabled'
     preheat_sources = list(sources)
     if want_have:
         preheat_sources.append('want-have')
@@ -288,7 +358,7 @@ def effective_features():
                      read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None,
                      leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
-        preheat=dict(sources=preheat_sources, ads=on('ENABLE_ADS'), logo_target=logo),
+        preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED'), logo_target=logo),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
         inactive=inactive)

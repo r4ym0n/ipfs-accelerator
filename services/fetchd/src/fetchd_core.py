@@ -15,12 +15,15 @@ UA = {"User-Agent": "meme-image-fetchd/0.1"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 CID_RE = re.compile(r"^(Qm[1-9A-HJ-NP-Za-km-z]{44}|baf[a-z2-7]{20,}|bafk[a-z2-7]{20,})")
 
-BSC_RPC = "https://bsc-rpc.publicnode.com"
+DEFAULT_BSC_RPC = "https://bsc-rpc.publicnode.com"
 FLAP_PORTAL = "0xe2cE6ab80874Fa9Fa2aAE65D277Dd6B8e65C9De0"
 FLAP_TOPIC0 = "0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f699603"
 FLAP_GATEWAY = "https://flap.mypinata.cloud"
 PUMP_GATEWAY = "https://pump.mypinata.cloud"
 PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+# Fixed pump.fun mint-authority PDA. create/create_v2 transactions include it,
+# while buys/sells do not; use it to narrow create intake filters.
+PUMP_MINT_AUTHORITY = "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"
 PUMP_CREATE_DISCRIMINATOR = hashlib.sha256(b"event:CreateEvent").digest()[:8]
 CHORD = "https://api.getchord.xyz"
 SHRINE_BNB_WS = "wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP"

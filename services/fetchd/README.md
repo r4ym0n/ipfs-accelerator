@@ -162,8 +162,8 @@ Kubo 不在加速器 Compose 里。加速器容器需要能访问 Kubo 的 RPC�
 
 | 链 | 优先路径 | 兜底路径 |
 |---|---|---|
-| BSC | `SHRINE_BNB_WS` 发射台 launch 流（Flap，免 key，事件自带 metadata CID）+ `BSC_WSS` 订阅 Flap Portal `TokenCreated`，两路按 token 去重 | `BSC_RPC` HTTP 轮询；Four.meme API 可开关 |
-| Solana | `PUMPPORTAL_WS` 订阅 new token（PumpPortal/PumpDev 兼容格式）；`SOLANA_WSS` 用标准 Solana `logsSubscribe` 按 pump.fun program 过滤 processed 创建日志 | Chord `/v1/chains/solana/tokens?sort=new` 轮询 |
+| BSC | `SHRINE_BNB_WS` 发射台 launch 流（Flap，免 key，事件自带 metadata CID）+ `INTAKE_BSC_FLAP_WSS_ENDPOINT` 订阅 Flap Portal `TokenCreated`，两路按 token 去重 | `INTAKE_BSC_FLAP_RPC_ENDPOINT` HTTP 轮询；Four.meme API 可开关 |
+| Solana | `INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT` 订阅 new token（PumpPortal/PumpDev 兼容格式）；`INTAKE_SOLANA_LOGS_WSS_ENDPOINT` 用标准 Solana `logsSubscribe` 按 pump.fun mint-authority PDA 过滤 processed 创建日志；可选 `INTAKE_SOLANA_GRPC_ENDPOINT` 用 Yellowstone/LaserStream gRPC 双订阅竞速 | Chord `/v1/chains/solana/tokens?sort=new` 轮询 |
 | Robinhood Chain | 暂无带 metadata 的实时流 | Chord `/v1/rh/tokens` 轮询，默认只取 `meme` tag |
 
 调研过但没接入的发射台流：pump.fun 前端 NATS（`prod-v2.nats.realtime.pump.fun`）能鉴权但 `newCoinCreated.prod` 已无消息；pump.fun Socket.IO 返回 404/530；Shrine 的 Four.meme 事件和 Robinhood 事件不带 IPFS metadata（Four.meme 图片是 HTTPS）。
@@ -181,15 +181,16 @@ Kubo 不在加速器 Compose 里。加速器容器需要能访问 Kubo 的 RPC�
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `BSC_RPC` | `https://bsc-rpc.publicnode.com` | BSC HTTP RPC；未配置 WSS 时使用 |
-| `BSC_WSS` | 空 | BSC WebSocket RPC；配置后优先于 HTTP polling |
-| `PUMPPORTAL_WS` | 空 | Solana PumpPortal/PumpDev 兼容 WS，逗号分隔多源；配置后启用实时订阅 |
-| `SOLANA_WSS` | 空 | 标准 Solana JSON-RPC WS，逗号分隔多源；按 pump.fun program 过滤 processed `logsSubscribe`，不是 pending/mempool 订阅 |
+| `INTAKE_BSC_FLAP_RPC_ENDPOINT` | `https://bsc-rpc.publicnode.com` | BSC HTTP RPC；未配置 WSS 时使用 |
+| `INTAKE_BSC_FLAP_WSS_ENDPOINT` | 空 | BSC WebSocket RPC；配置后优先于 HTTP polling |
+| `INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT` | 空 | Solana PumpPortal/PumpDev 兼容 WS，逗号分隔多源；配置后启用实时订阅 |
+| `INTAKE_SOLANA_LOGS_WSS_ENDPOINT` | 空 | 标准 Solana JSON-RPC WS，逗号分隔多源；按 pump.fun mint-authority PDA 过滤 processed `logsSubscribe`，不是 pending/mempool 订阅 |
+| `INTAKE_SOLANA_GRPC_ENDPOINT` / `INTAKE_SOLANA_GRPC_TOKEN` | 空 / 空 | 可选 Yellowstone/LaserStream gRPC，逗号分隔多 endpoint；服务端按 pump program + mint-authority PDA 过滤 create/create_v2，token 通过 `x-token` 发送，不写进 endpoint |
 | `CHORD_BASE_URL` | `https://api.getchord.xyz` | Solana/Robinhood 轮询兜底源 |
 | `ROBINHOOD_TAGS` | `meme` | Robinhood token tag 过滤，逗号分隔；设空表示不过滤 |
-| `ENABLE_BSC` / `ENABLE_SOLANA` / `ENABLE_ROBINHOOD` | `1` | 数据源总开关 |
-| `ENABLE_FOURMEME` | `0` | Four.meme API 默认关闭：直连可能遇到 Cloudflare/地域 403 |
-| `ENABLE_BSC_NEWBLOCK` / `BSC_NEWBLOCK_TARGET` | `0` / 空 | 可选 BSC NewBlock sidecar；target 为纯同步 gateway 的 enode，calldata 只产生 speculative signal |
+| `INTAKE_BSC_ENABLED` / `INTAKE_SOLANA_ENABLED` / `ENABLE_ROBINHOOD` | `1` | 数据源总开关 |
+| `INTAKE_BSC_FOURMEME_ENABLED` | `0` | Four.meme API 默认关闭：直连可能遇到 Cloudflare/地域 403 |
+| `INTAKE_BSC_NEWBLOCK_ENABLED` / `INTAKE_BSC_NEWBLOCK_TARGET` | `0` / 空 | 可选 BSC NewBlock sidecar；target 为纯同步 gateway 的 enode，calldata 只产生 speculative signal |
 | `SOLANA_CHORD_POLL` | `1` | 即使配置了 Solana WS，也保留 Chord 补偿轮询 |
 | `WORKERS` | `4` | 并发取图 worker 数 |
 | `QUEUE_SIZE` | `500` | 内存队列长度，满了丢弃并计数 |

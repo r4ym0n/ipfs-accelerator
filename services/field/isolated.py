@@ -57,7 +57,7 @@ def main():
             sock.bind(("127.0.0.1",port))
     os.environ.update(IPFS_GATEWAY="http://127.0.0.1:30880", AB_BASELINE="http://127.0.0.1:30881",
                       GATEWAY_PORT="28080", ENABLE_FILEBASE_FALLBACK="0", ENABLE_LEAF_FALLBACK="0")
-    os.environ.setdefault("BSC_WSS","wss://bsc-rpc.publicnode.com")
+    os.environ.setdefault("INTAKE_BSC_FLAP_WSS_ENDPOINT","wss://bsc-rpc.publicnode.com")
     procs = []
     with tempfile.TemporaryDirectory(prefix="isolated-") as tmp:
         try:

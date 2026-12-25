@@ -699,8 +699,96 @@ def test_solana_ws_sources_accepts_comma_separated_endpoints():
     sources = fetchd.solana_ws_sources(args, None, None)
     assert [x.name for x in sources] == ["pumpportal-ws", "pumpportal-ws-2", "solana-logs-ws"]
     assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example", "wss://sol-one.example"]
+
+    args.solana_wss = "wss://mainnet.helius-rpc.com/?api-key=test,wss://sol-one.example"
+    sources = fetchd.solana_ws_sources(args, None, None)
+    assert [x.name for x in sources[-2:]] == ["solana-helius-logs-ws", "solana-logs-ws"]
     assert fetchd.solana_ws_sources(SimpleNamespace(pumpportal_ws="", accelerator_socket="",
                                                     ipfs_api="", early_ws_roots=False), None, None) == []
+
+
+def test_solana_logs_subscription_uses_create_mint_authority():
+    params = fetchd.SolanaLogsWSSource.subscription_params()
+    assert params[0]["mentions"] == [fetchd.PUMP_MINT_AUTHORITY]
+    assert fetchd.PUMP_PROGRAM not in params[0]["mentions"]
+    assert params[1]["commitment"] == "processed"
+
+
+def test_solana_grpc_subscription_request_uses_create_account_filters():
+    import geyser_pb2
+    import fetchd_solana_grpc as grpc_source
+
+    request = grpc_source.subscribe_request(geyser_pb2)
+    filter_tx = request.transactions["pump_create_candidates"]
+    assert filter_tx.vote is False
+    assert filter_tx.failed is False
+    assert list(filter_tx.account_include) == [fetchd.PUMP_PROGRAM]
+    assert list(filter_tx.account_required) == [fetchd.PUMP_PROGRAM, fetchd.PUMP_MINT_AUTHORITY]
+    assert request.commitment == geyser_pb2.CommitmentLevel.PROCESSED
+
+
+def test_solana_grpc_extracts_create_v2_instruction():
+    import geyser_pb2
+    import solana_storage_pb2 as storage
+    import fetchd_solana_grpc as grpc_source
+
+    def anchor_string(value):
+        raw = value.encode()
+        return len(raw).to_bytes(4, "little") + raw
+
+    keys = [bytes([i + 1]) * 32 for i in range(7)]
+    pump_key = fetchd.b58decode(fetchd.PUMP_PROGRAM)
+    data = (grpc_source.CREATE_V2_INSTRUCTION_DISCRIMINATOR + anchor_string("Name")
+            + anchor_string("SYM") + anchor_string("ipfs://bafytest") + bytes([9]) * 32)
+    ix = storage.CompiledInstruction(program_id_index=7, accounts=bytes([0, 1, 2, 3, 4, 5]), data=data)
+    tx = storage.Transaction(signatures=[bytes([8]) * 64],
+                             message=storage.Message(account_keys=keys, instructions=[ix]))
+    info = geyser_pb2.SubscribeUpdateTransactionInfo(
+        signature=bytes([7]) * 64, transaction=tx, meta=storage.TransactionStatusMeta(loaded_writable_addresses=[pump_key]), index=3)
+    update = geyser_pb2.SubscribeUpdate(
+        transaction=geyser_pb2.SubscribeUpdateTransaction(transaction=info, slot=11))
+
+    rows = grpc_source.extract_creates(update)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["instruction_variant"] == "create_v2"
+    assert row["mint"] == fetchd.b58encode(keys[0])
+    assert row["symbol"] == "SYM"
+    assert row["uri"] == "ipfs://bafytest"
+    assert "decode_error" not in row
+
+
+def test_solana_grpc_sources_require_token_and_name_endpoints():
+    from types import SimpleNamespace
+    args = SimpleNamespace(solana_grpc="https://grpc-one.example,https://grpc-two.example",
+                           solana_grpc_token="token")
+    sources = fetchd.solana_grpc_sources(args, None, None)
+    assert [x.name for x in sources] == ["solana-grpc", "solana-grpc-2"]
+    assert [x.target for x in sources] == ["grpc-one.example:443", "grpc-two.example:443"]
+    assert sources[0].source_spec.transport == "grpc"
+
+    args.solana_grpc_token = ""
+    try:
+        fetchd.solana_grpc_sources(args, None, None)
+    except ValueError as exc:
+        assert "INTAKE_SOLANA_GRPC_TOKEN" in str(exc)
+    else:
+        raise AssertionError("missing token must fail fast")
+    assert fetchd.solana_grpc_sources(SimpleNamespace(solana_grpc="", solana_grpc_token=""), None, None) == []
+
+
+def test_solana_grpc_endpoint_validation():
+    import fetchd_solana_grpc as grpc_source
+    assert grpc_source.grpc_endpoint_target("laserstream-mainnet-tyo.helius-rpc.com") == \
+        "laserstream-mainnet-tyo.helius-rpc.com:443"
+    for bad in ("http://grpc.example", "https://user@grpc.example", "https://grpc.example/path",
+                "https://grpc.example/?api-key=x"):
+        try:
+            grpc_source.grpc_endpoint_target(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(bad)
 
 
 def test_solana_ws_sources_registers_metadata_prewarmers(tmp_path):

@@ -58,7 +58,7 @@ class LogoFeed:
 
 def configured():
     if os.getenv('UNIFIED_SOCKET'):
-        return LogoFeed(30900) if os.getenv('LOGO_PREHEAT')=='1' else None
-    if os.getenv('LOGO_PREHEAT','0')=='1' and os.getenv('LOGO_METADATA','0')=='1':
+        return LogoFeed(30900) if os.getenv('ACQ_LOGO_PREWARM_ENABLED')=='1' else None
+    if os.getenv('ACQ_LOGO_PREWARM_ENABLED','0')=='1' and os.getenv('LOGO_METADATA','0')=='1':
         return LogoFeed(os.getenv('LOGO_PORT','30900'))
     return None
