@@ -170,9 +170,9 @@ def test_ipni_source_spec_is_registered_shape():
 
 
 def test_ipni_source_factory_follows_enable_ads(monkeypatch):
-    monkeypatch.setenv('ENABLE_ADS', '0')
+    monkeypatch.setenv('INTAKE_IPNI_ENABLED', '0')
     assert service.ipni_sources(None, None, None) == []
-    monkeypatch.setenv('ENABLE_ADS', '1')
+    monkeypatch.setenv('INTAKE_IPNI_ENABLED', '1')
     rows = service.ipni_sources(None, None, None)
     assert len(rows) == 1 and rows[0].name == 'ipni-ads'
 
@@ -181,9 +181,9 @@ def test_want_source_factory_follows_enable_flag(monkeypatch):
     class Args:
         accelerator_socket = 'engine.sock'
     monkeypatch.setenv('ENABLE_FEED', '1')
-    monkeypatch.setenv('ENABLE_WANT_FEED', '0')
+    monkeypatch.setenv('INTAKE_WANTFEED_ENABLED', '0')
     assert service.want_sources(Args(), None, None) == []
-    monkeypatch.setenv('ENABLE_WANT_FEED', '1')
+    monkeypatch.setenv('INTAKE_WANTFEED_ENABLED', '1')
     rows = service.want_sources(Args(), None, None)
     assert len(rows) == 1 and rows[0].name == 'want-have'
     monkeypatch.setenv('ENABLE_FEED', '0')

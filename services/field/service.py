@@ -336,33 +336,33 @@ def bsc_sources(args, q, store):
 
 
 def ipni_sources(args, q, store):
-    if os.getenv('ENABLE_ADS') != '1':
+    if os.getenv('INTAKE_IPNI_ENABLED') != '1':
         return []
     import ads
     return [ads.Source(q, store)]
 
 
 def want_sources(args, q, store):
-    if (os.getenv('ENABLE_FEED', '1') != '1' or os.getenv('ENABLE_WANT_FEED') != '1'
+    if (os.getenv('ENABLE_FEED', '1') != '1' or os.getenv('INTAKE_WANTFEED_ENABLED') != '1'
             or not args.accelerator_socket):
         return []
     return [f.WantSignalSource(q, store, args.accelerator_socket)]
 
 
 def runtime_argv(env):
-    pump_ws = env.get('PUMPPORTAL_WS', 'wss://pumpdev.io/ws')
+    pump_ws = env.get('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT', 'wss://pumpdev.io/ws')
     argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
             '--no-solana-chord-poll','--pumpportal-ws',pump_ws,
             '--queue-size','96','--workers','4','--pin-wait','8',
             '--pin-rescue-wait','2','--race-timeout','7','--retry-fast','1,4',
             '--retry-max','1','--ipfs-fallback-gateways',env.get('IPFS_FALLBACK_GATEWAYS', 'https://ipfs.filebase.io')]
     active = env.get('ENABLE_FEED','1') == '1'
-    if not active or env.get('ENABLE_SOLANA','1') != '1':
+    if not active or env.get('INTAKE_SOLANA_ENABLED','1') != '1':
         argv.extend(['--no-enable-solana','--pumpportal-ws',''])
-    enabled = active and env.get('ENABLE_BSC') == '1'
-    flap = enabled and env.get('ENABLE_FLAP','1') == '1'
+    enabled = active and env.get('INTAKE_BSC_ENABLED') == '1'
+    flap = enabled and env.get('INTAKE_BSC_FLAP_ENABLED','1') == '1'
     argv.extend(['--enable-bsc' if enabled else '--no-enable-bsc',
-                 '--shrine-bnb-ws', f.SHRINE_BNB_WS if enabled and env.get('ENABLE_SHRINE')=='1' else ''])
+                 '--shrine-bnb-ws', f.SHRINE_BNB_WS if enabled and env.get('INTAKE_BSC_SHRINE_ENABLED')=='1' else ''])
     if not flap:
         argv.extend(['--bsc-wss',''])
     if not enabled:

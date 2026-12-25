@@ -1,6 +1,8 @@
 # 第一阶段 Intake 能力手册
 
-状态：2026-12-25 的 `main`。本文描述当前主干；`v0.4.0-rc.5` tag 不包含后面的 Solana mint-authority 过滤修正和 gRPC intake。第一阶段的目标是把尽可能多的 CID/创建信号尽早收口到统一 `Signal`、admission 和观测面；下载、组装、gateway 与 pin 生命周期仍归第二、第三层。
+状态：2026-12-25 的 `main`。本文描述当前主干；`v0.4.0-rc.5` tag 不包含后面的 Solana mint-authority 过滤修正、gRPC intake 和环境变量重命名。第一阶段的目标是把尽可能多的 CID/创建信号尽早收口到统一 `Signal`、admission 和观测面；下载、组装、gateway 与 pin 生命周期仍归第二、第三层。
+
+配置命名按层拆分：第一层 source 和 admission 使用 `INTAKE_*`，第二层产品级预热/写回开关使用 `ACQ_*`；旧 `PREHEAT_*` 不再读取。`ENGINE_*` 仍保留给底层 transport、peer、cache 和高级调优实现细节。
 
 ## 支持的 CID 和信号形态
 
@@ -29,20 +31,20 @@
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| PumpDev/PumpPortal 兼容 WSS | 开 | `PREHEAT_PUMPDEV_WSS`，默认 `wss://pumpdev.io/ws` | `token_event/confirmed` | 是 | 当前默认主路径；可英文逗号配置多个兼容端点，按 token 竞速去重 |
-| 标准 Solana `logsSubscribe` WSS | 关 | `PREHEAT_SOLANA_WSS` | `token_event/confirmed` | 是 | 按 pump.fun mint-authority PDA 过滤 create/create_v2 processed logs；可填 Helius LaserStream WSS |
-| Yellowstone/LaserStream gRPC | 关 | `PREHEAT_SOLANA_GRPC_ENDPOINT` + `PREHEAT_SOLANA_GRPC_TOKEN` | `token_event/confirmed` | 是 | 服务端按 pump program + mint-authority PDA 过滤，和 WSS 双订阅竞速；endpoint 由 env 显式配置，不做地域自动选择 |
+| PumpDev/PumpPortal 兼容 WSS | 开 | `INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT`，默认 `wss://pumpdev.io/ws` | `token_event/confirmed` | 是 | 当前默认主路径；可英文逗号配置多个兼容端点，按 token 竞速去重 |
+| 标准 Solana `logsSubscribe` WSS | 关 | `INTAKE_SOLANA_LOGS_WSS_ENDPOINT` | `token_event/confirmed` | 是 | 按 pump.fun mint-authority PDA 过滤 create/create_v2 processed logs；可填 Helius LaserStream WSS |
+| Yellowstone/LaserStream gRPC | 关 | `INTAKE_SOLANA_GRPC_ENDPOINT` + `INTAKE_SOLANA_GRPC_TOKEN` | `token_event/confirmed` | 是 | 服务端按 pump program + mint-authority PDA 过滤，和 WSS 双订阅竞速；endpoint 由 env 显式配置，不做地域自动选择 |
 | Chord Solana 轮询 | 生产关 | 无 .env 开关；field 显式关闭，fetchd standalone 可作兜底 | `token_event/confirmed` | 是 | 补偿轮询，主要携带 image 引用而非完整创建 calldata，不作为低延迟主路径 |
 
 ### BSC
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| Flap `TokenCreated` WSS logs | 开 | `PREHEAT_BSC_WSS`，默认 publicnode + drpc | `token_event/confirmed` | 是 | 当前 BSC 权威主路径；多 WSS 并行，按 token 竞速去重 |
-| Flap RPC polling | 兜底 | 显式留空 `PREHEAT_BSC_WSS` 时使用 `PREHEAT_BSC_RPC` | `token_event/confirmed` | 是 | 慢于 WSS，只作无 WSS 场景的兼容路径 |
-| Shrine BNB launch WSS | 关，实验 | `PREHEAT_SHRINE=1` | IPFS metadata 时 `token_event/confirmed`；仅图片时 `image/hint` | 仅 IPFS metadata | 发射台冗余源；image-only 不绑定 token |
-| Four.meme 公共轮询 | 关，实验 | `PREHEAT_FOURMEME=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响 |
-| BSC NewBlock calldata | 关 | `PREHEAT_BSC_NEWBLOCK=1` + `PREHEAT_BSC_NEWBLOCK_TARGET` | `metadata` 或 `unknown` / `speculative` | 否 | 标准 eth/68 NewBlock consumer + Flap/FourMeme/GraFun decoder；需要可信 fast peer/bsc-gateway，不下载、不 pin、不绑定 |
+| Flap `TokenCreated` WSS logs | 开 | `INTAKE_BSC_FLAP_WSS_ENDPOINT`，默认 publicnode + drpc | `token_event/confirmed` | 是 | 当前 BSC 权威主路径；多 WSS 并行，按 token 竞速去重 |
+| Flap RPC polling | 兜底 | 显式留空 `INTAKE_BSC_FLAP_WSS_ENDPOINT` 时使用 `INTAKE_BSC_FLAP_RPC_ENDPOINT` | `token_event/confirmed` | 是 | 慢于 WSS，只作无 WSS 场景的兼容路径 |
+| Shrine BNB launch WSS | 关，实验 | `INTAKE_BSC_SHRINE_ENABLED=1` | IPFS metadata 时 `token_event/confirmed`；仅图片时 `image/hint` | 仅 IPFS metadata | 发射台冗余源；image-only 不绑定 token |
+| Four.meme 公共轮询 | 关，实验 | `INTAKE_BSC_FOURMEME_ENABLED=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响 |
+| BSC NewBlock calldata | 关 | `INTAKE_BSC_NEWBLOCK_ENABLED=1` + `INTAKE_BSC_NEWBLOCK_TARGET` | `metadata` 或 `unknown` / `speculative` | 否 | 标准 eth/68 NewBlock consumer + Flap/FourMeme/GraFun decoder；需要可信 fast peer/bsc-gateway，不下载、不 pin、不绑定 |
 
 ### 其他链
 
@@ -54,8 +56,8 @@
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| IPNI/DA advertisement 采样 | full/preheat 默认开 | `PREHEAT_ADS=1` | `metadata` 或 `image` / `speculative` | 否 | probe 只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
-| Bitswap wantfeed | 关，小范围实验 | `PREHEAT_WANT_FEED=1`；可选 `ENGINE_OBSERVE_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
+| IPNI/DA advertisement 采样 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1` | `metadata` 或 `image` / `speculative` | 否 | probe 只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
+| Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
 
 `ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
 
@@ -86,22 +88,22 @@ admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私�
 低延迟 Solana 双订阅：
 
 ```dotenv
-PREHEAT_SOLANA_WSS=wss://mainnet.helius-rpc.com/?api-key=<API_KEY>
-PREHEAT_SOLANA_GRPC_ENDPOINT=https://laserstream-mainnet-tyo.helius-rpc.com
-PREHEAT_SOLANA_GRPC_TOKEN=<provider-x-token>
+INTAKE_SOLANA_LOGS_WSS_ENDPOINT=wss://mainnet.helius-rpc.com/?api-key=<API_KEY>
+INTAKE_SOLANA_GRPC_ENDPOINT=https://laserstream-mainnet-tyo.helius-rpc.com
+INTAKE_SOLANA_GRPC_TOKEN=<provider-x-token>
 ```
 
 BSC NewBlock speculative intake：
 
 ```dotenv
-PREHEAT_BSC_NEWBLOCK=1
-PREHEAT_BSC_NEWBLOCK_TARGET=enode://<gateway-pubkey>@<host>:<port>
+INTAKE_BSC_NEWBLOCK_ENABLED=1
+INTAKE_BSC_NEWBLOCK_TARGET=enode://<gateway-pubkey>@<host>:<port>
 ```
 
 wantfeed 小范围实验：
 
 ```dotenv
-PREHEAT_WANT_FEED=1
+INTAKE_WANTFEED_ENABLED=1
 ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 ```
 

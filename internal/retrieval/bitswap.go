@@ -94,7 +94,7 @@ func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
 			observeOnly[id] = true
 		}
 	}
-	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("ENABLE_WANT_FEED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}}
+	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("INTAKE_WANTFEED_ENABLED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}}
 	for _, a := range infos {
 		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}

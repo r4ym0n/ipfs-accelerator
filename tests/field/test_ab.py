@@ -23,7 +23,7 @@ def test_stats():
 
 
 def test_dual_read(monkeypatch):
-    monkeypatch.setenv('BSC_WSS','wss://localhost')
+    monkeypatch.setenv('INTAKE_BSC_FLAP_WSS_ENDPOINT','wss://localhost')
     def raw(data):
         return 'b'+base64.b32encode(bytes.fromhex('01551220')+hashlib.sha256(data).digest()).decode().lower().rstrip('=')
     image = b'\x89PNG\r\n\x1a\n'+bytes(300000)
@@ -57,7 +57,7 @@ def test_dual_read(monkeypatch):
 
 
 def test_benchmark_uses_first_websocket(monkeypatch):
-    monkeypatch.setenv('BSC_WSS', 'wss://one.example,wss://two.example')
+    monkeypatch.setenv('INTAKE_BSC_FLAP_WSS_ENDPOINT', 'wss://one.example,wss://two.example')
     endpoints = [ab.make_endpoint('a','http://127.0.0.1:1'), ab.make_endpoint('b','http://127.0.0.1:2')]
     bench = ab.Benchmark(endpoints, 1, 2)
     assert bench.args.bsc_wss == 'wss://one.example'

@@ -159,7 +159,7 @@ def one(h, key, intake, images=None):
 
 def run(source):
     images = None
-    if os.getenv('PREHEAT_AD_IMAGES') == '1':
+    if os.getenv('ACQ_IPNI_IMAGE_WRITEBACK_ENABLED') == '1':
         from ad_images import ImageWorker
         images = ImageWorker(os.environ['IPFS_API'], image_result)
     watch.log = event
