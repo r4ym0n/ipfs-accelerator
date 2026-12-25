@@ -641,6 +641,7 @@ def run_scenarios(lab, objects, outdir, batch, timeout, idle_seconds):
 
 def run_live(lab, outdir, seconds, timeout):
     env = os.environ.copy()
+    env.pop("AB_ENDPOINTS", None)
     pythonpath = str(ROOT / "services/fetchd/src") + os.pathsep + str(ROOT / "services/field")
     env["PYTHONPATH"] = pythonpath + os.pathsep + env.get("PYTHONPATH", "")
     env.update({
