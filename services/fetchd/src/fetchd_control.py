@@ -297,8 +297,14 @@ def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
     for i, url in enumerate(urls):
         name = base_name if i == 0 else f"{base_name}-{i + 1}"
         out.append(source_cls(q, store, url, name=name))
-    for i, url in enumerate(chain_urls):
-        name = "solana-logs-ws" if i == 0 else f"solana-logs-ws-{i + 1}"
+    logs_name_counts = {}
+    for url in chain_urls:
+        host = urllib.parse.urlsplit(url).hostname or ""
+        is_helius = host == "helius-rpc.com" or host.endswith(".helius-rpc.com")
+        base = "solana-helius-logs-ws" if is_helius else "solana-logs-ws"
+        logs_name_counts[base] = logs_name_counts.get(base, 0) + 1
+        count = logs_name_counts[base]
+        name = base if count == 1 else f"{base}-{count}"
         out.append(logs_source_cls(q, store, url, name=name))
     return out
 

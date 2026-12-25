@@ -699,8 +699,19 @@ def test_solana_ws_sources_accepts_comma_separated_endpoints():
     sources = fetchd.solana_ws_sources(args, None, None)
     assert [x.name for x in sources] == ["pumpportal-ws", "pumpportal-ws-2", "solana-logs-ws"]
     assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example", "wss://sol-one.example"]
+
+    args.solana_wss = "wss://mainnet.helius-rpc.com/?api-key=test,wss://sol-one.example"
+    sources = fetchd.solana_ws_sources(args, None, None)
+    assert [x.name for x in sources[-2:]] == ["solana-helius-logs-ws", "solana-logs-ws"]
     assert fetchd.solana_ws_sources(SimpleNamespace(pumpportal_ws="", accelerator_socket="",
                                                     ipfs_api="", early_ws_roots=False), None, None) == []
+
+
+def test_solana_logs_subscription_uses_create_mint_authority():
+    params = fetchd.SolanaLogsWSSource.subscription_params()
+    assert params[0]["mentions"] == [fetchd.PUMP_MINT_AUTHORITY]
+    assert fetchd.PUMP_PROGRAM not in params[0]["mentions"]
+    assert params[1]["commitment"] == "processed"
 
 
 def test_solana_ws_sources_registers_metadata_prewarmers(tmp_path):

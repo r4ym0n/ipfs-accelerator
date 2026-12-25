@@ -21,6 +21,9 @@ FLAP_TOPIC0 = "0x504e7f360b2e5fe33cbaaae4c593bc55305328341bf79009e43e0e3b7f69960
 FLAP_GATEWAY = "https://flap.mypinata.cloud"
 PUMP_GATEWAY = "https://pump.mypinata.cloud"
 PUMP_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+# Fixed pump.fun mint-authority PDA. create/create_v2 transactions include it,
+# while buys/sells do not; use it to narrow create intake filters.
+PUMP_MINT_AUTHORITY = "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"
 PUMP_CREATE_DISCRIMINATOR = hashlib.sha256(b"event:CreateEvent").digest()[:8]
 CHORD = "https://api.getchord.xyz"
 SHRINE_BNB_WS = "wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP"
