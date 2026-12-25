@@ -125,6 +125,8 @@ services:
       GATEWAY_PORT: "${GATEWAY_PORT:-18080}"
       BSC_WSS: "${PREHEAT_BSC_WSS:-${BSC_WSS:-wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org}}"
       AB_BASELINE: "${AB_BASELINE:-}"
+      AB_ENDPOINTS: "${AB_ENDPOINTS:-}"
+      AB_ALLOW_REMOTE: "${AB_ALLOW_REMOTE:-0}"
       AB_SECONDS: "${AB_SECONDS:-120}"
       AB_TIMEOUT: "${AB_TIMEOUT:-5}"
   ab-isolated:

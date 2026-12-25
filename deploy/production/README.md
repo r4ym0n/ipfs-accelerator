@@ -250,11 +250,22 @@ docker compose build accelerator
 docker compose --profile ab run --rm --no-deps ab
 ```
 
-默认订阅 PREHEAT_BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），最多 4 对并发，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对本机网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码。
+默认订阅 PREHEAT_BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），并发随 endpoint 数收缩，双臂仍最多 4 对，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对配置的网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码；不跟随 HTTP redirect。
 
-A 使用 KUBO_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后两路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
+A 使用 KUBO_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后各路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
 
-最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。A、B 的 success_pct 以 tested 为分母，p50_ms、p95_ms 只统计各自成功样本。matched 为两跳摘要均一致的成功对。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。a_only 和 b_only 分别记录单边成功，failed_both 为双方失败。若 complete=false、没有有效样本、两边均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
+AB_ENDPOINTS 可显式给出完整 endpoint 列表，逗号分隔 2–6 个，支持可选 `name=url`。一旦设置就不再隐式使用 AB_BASELINE 或 GATEWAY_PORT。url 可只是 gateway root，也可以带路径前缀；没有 `{cid}` 时自动追加 `/ipfs/<CID>`，有 `{cid}` 时按模板替换。未命名 endpoint 使用 e1、e2 等名字。非本机 HTTP/HTTPS endpoint 必须显式设置 AB_ALLOW_REMOTE=1；endpoint 不支持账号密码、query、fragment 或认证参数。
+
+```sh
+docker compose --profile ab run --rm --no-deps \
+  -e AB_ALLOW_REMOTE=1 \
+  -e AB_ENDPOINTS='kubo=http://127.0.0.1:8080,acc=http://127.0.0.1:18080,okg=https://fullnode-inner.okg.com/web3/fork/ipfs/rpc' \
+  ab
+```
+
+上面的 okg 实际请求 `/web3/fork/ipfs/rpc/ipfs/<CID>`。如需完全控制路径，可写 `okg=https://fullnode-inner.okg.com/web3/fork/ipfs/rpc/ipfs/{cid}`。
+
+最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。`endpoints` 按名字给出 success_pct、p50_ms、p95_ms 和 errors；`pairwise` 以第一个 endpoint 为 baseline，saved_p50_ms 是 baseline 耗时减目标耗时，正值表示目标更快。双臂兼容模式下仍保留 A、B、matched、b_saved_p50_ms、a_only、b_only 和 b_paths。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。若 complete=false、没有有效样本、所有 endpoint 均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
 
 ### 判断 Kubo 胜出的原因
 
