@@ -94,16 +94,19 @@ func main() {
 	must(err)
 
 	mux := http.NewServeMux()
-	ops := []string{"id", "block/stat", "block/put"}
-	// Disposable local integration fixture only. Keep the control arm read-only.
-	if len(os.Args) == 1 && os.Getenv("LAB_PREHEAT_RPC") == "1" {
-		ops = append(ops, "pin/add", "pin/ls", "dag/import", "add", "cat")
-	}
-	for _, op := range ops {
-		if len(os.Args) == 2 && op != "id" && op != "block/stat" {
-			continue
-		}
+	readOps := []string{"id", "block/stat", "stats/bw", "stats/bitswap"}
+	for _, op := range readOps {
 		mux.Handle("POST /api/v0/"+op, http.MaxBytesHandler(rpc, 12<<20))
+	}
+	if len(os.Args) == 1 {
+		writeOps := []string{"block/put"}
+		// Disposable local integration fixture only. Keep the control arm read-only.
+		if os.Getenv("LAB_PREHEAT_RPC") == "1" {
+			writeOps = append(writeOps, "pin/add", "pin/ls", "dag/import", "add", "cat")
+		}
+		for _, op := range writeOps {
+			mux.Handle("POST /api/v0/"+op, http.MaxBytesHandler(rpc, 12<<20))
+		}
 	}
 	srv := &http.Server{Handler: mux, ReadTimeout: 10 * time.Second, WriteTimeout: 70 * time.Second, IdleTimeout: 30 * time.Second}
 	defer srv.Close()

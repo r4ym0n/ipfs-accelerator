@@ -59,7 +59,13 @@ func (n *Network) PeerStats() map[string]any {
 	for _, id := range extra {
 		rowFor(0, n.sources[id])
 	}
-	return map[string]any{"adaptive": n.adaptive, "want_feed": n.WantFeedEnabled(), "want_dropped": n.WantDropped(), "want_filtered": n.WantFiltered(), "self": n.h.ID().String(), "peers": rows}
+	out := map[string]any{"adaptive": n.adaptive, "want_feed": n.WantFeedEnabled(), "want_dropped": n.WantDropped(), "want_filtered": n.WantFiltered(), "self": n.h.ID().String(), "peers": rows}
+	if n.bw != nil {
+		total := n.bw.GetBandwidthTotals()
+		bitswap := n.bw.GetBandwidthForProtocol(protocolID)
+		out["bandwidth"] = map[string]any{"total_in": total.TotalIn, "total_out": total.TotalOut, "bitswap_in": bitswap.TotalIn, "bitswap_out": bitswap.TotalOut}
+	}
+	return out
 }
 
 // MaintainPeers uses only our own host. Demand may still dial immediately.
