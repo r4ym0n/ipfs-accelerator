@@ -195,6 +195,9 @@ def measure(ep, cid, start, timeout):
     return row
 
 
+PATH_KEYS = tuple(stage+'_'+key for stage in ('meta','image') for key in ('winner','flight','bitswap'))
+
+
 def path_breakdown(rows):
     paths = {}
     for stage in ('meta','image'):
@@ -202,6 +205,10 @@ def path_breakdown(rows):
         paths[stage] = {key: dict(Counter(row.get(stage+'_'+key,'unknown') for row in selected))
                         for key in ('winner','flight','bitswap')}
     return paths
+
+
+def has_attribution(rows):
+    return any(key in row for row in rows for key in PATH_KEYS)
 
 
 def compare_samples(samples, baseline, target):
@@ -242,10 +249,13 @@ def summarize(pairs, names=None):
 
     endpoint_stats = {}
     endpoint_paths = {}
+    attribution_paths = {}
     for name in names:
         rows = [sample[name] for sample in samples if name in sample]
         endpoint_stats[name] = stats(rows)
         endpoint_paths[name] = path_breakdown(rows)
+        if has_attribution(rows):
+            attribution_paths[name] = endpoint_paths[name]
 
     pairwise = {}
     if len(names) >= 2:
@@ -263,7 +273,7 @@ def summarize(pairs, names=None):
             total_mismatch += 1
 
     result = dict(tested=len(samples), endpoints=endpoint_stats, pairwise=pairwise,
-                  mismatch=total_mismatch)
+                  mismatch=total_mismatch, paths=attribution_paths)
     if len(names) == 2:
         first, second = names
         counts, saved = compare_samples(samples, first, second)
@@ -276,8 +286,6 @@ def summarize(pairs, names=None):
         result.update(b_paths=endpoint_paths[second], A=endpoint_stats[first], B=endpoint_stats[second],
                       **legacy, matched=len(saved),
                       b_saved_p50_ms=round(median(saved),2) if saved else None)
-    else:
-        result['paths'] = endpoint_paths
     return result
 
 

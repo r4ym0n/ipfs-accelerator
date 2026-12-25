@@ -265,11 +265,11 @@ docker compose --profile ab run --rm --no-deps \
 
 上面的 okg 实际请求 `/web3/fork/ipfs/rpc/ipfs/<CID>`。如需完全控制路径，可写 `okg=https://fullnode-inner.okg.com/web3/fork/ipfs/rpc/ipfs/{cid}`。
 
-最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。`endpoints` 按名字给出 success_pct、p50_ms、p95_ms 和 errors；`pairwise` 以第一个 endpoint 为 baseline，saved_p50_ms 是 baseline 耗时减目标耗时，正值表示目标更快。双臂兼容模式下仍保留 A、B、matched、b_saved_p50_ms、a_only、b_only 和 b_paths。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。若 complete=false、没有有效样本、所有 endpoint 均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
+最后一行 ab_summary 中 unique 为去重新币，skipped 为跳过原因，tested 为实际成对发起的数量。`endpoints` 按名字给出 success_pct、p50_ms、p95_ms 和 errors；`pairwise` 以第一个 endpoint 为 baseline，saved_p50_ms 是 baseline 耗时减目标耗时，正值表示目标更快。`paths` 按 endpoint 名字统计归因头，只有至少返回过一个 X-Accelerator-Winner、Flight 或 Bitswap 的 endpoint 才会出现；完全黑盒的 endpoint 不填噪声。双臂兼容模式下仍保留 A、B、matched、b_saved_p50_ms、a_only、b_only 和 b_paths。b_saved_p50_ms 为配对耗时 A 减 B 的中位数，正值表示 B 快。若 complete=false、没有有效样本、所有 endpoint 均无成功或出现 mismatch，工具返回非零。少量样本不宜外推。
 
 ### 判断 Kubo 胜出的原因
 
-ab_summary.b_paths.meta 和 image 分别统计 winner、flight 和 bitswap。winner 是最终交付路径。flight 记录任务来源，如 join_warm 表示加入已有预热。bitswap 是网关选定响应时观察到的任务状态。
+ab_summary.paths.<endpoint>.meta 和 image 分别统计 winner、flight 和 bitswap；双臂模式的 b_paths 继续表示第二个 endpoint。winner 是最终交付路径。flight 记录任务来源，如 join_warm 表示加入已有预热。bitswap 是网关选定响应时观察到的任务状态。
 
 - not_started 表示没有接入定向任务，通常是 Kubo 在 5 ms 等待窗口内返回。busy 表示无可用任务位。
 - pending 表示返回时尚未取用定向结果，可能稍后成功。用 gateway_read.cid 对照 bitswap_writeback.cid 和时间，查看 result、fetch_ms、written 及 write_ok。
