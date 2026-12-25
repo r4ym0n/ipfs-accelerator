@@ -805,3 +805,7 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 ## [R256 · Solana 低延迟 intake：Helius WSS/preconf 与 PumpDev 对照](rounds/R256.md)
 
 2026-12-24 UTC。VM 10 分钟只读实测把 Solana create 过滤收窄到 mint-authority PDA 后，IPFS metadata 参考集合为 422 个唯一 key：Helius `logsSubscribe` 覆盖 422/422，PumpDev 421/422，公共 `logsSubscribe` 421/422；Helius logs 与 PumpDev 的 metadata URI 在 421/421 个配对样本中完全一致。Helius logs 比 PumpDev 早 P50 61.014 ms、P90 121.703 ms，比公共 logs 早 P50 294.002 ms；`transactionSubscribe` 反而比 logs 晚 P50 8.960 ms且流量约 2 倍。10 分钟 Helius logs 估算 92.68 credits（约 0.40M/月），preconf 5 个 slot 即耗 1500 credits、可解析样本只比 logs 早约 12 ms，不支持生产接入。结论是生产应收窄现有 Solana logs filter 并可选配置 Helius WSS，保留 PumpDev 冗余；不接 preconf/transactionSubscribe。R257 另行测量 filtered Yellowstone gRPC。
+
+## [R257 · Helius Yellowstone gRPC 与 PumpDev 的 region 对照](rounds/R257.md)
+
+2026-12-24 UTC。VM 用 mint-authority PDA 过滤后的 Yellowstone gRPC transaction stream 与 PumpDev 按精确 signature、本地 first-seen 配对；`create_v2` mint/URI 在两个窗口全部 exact match，断连和 decode error 均为 0。Oregon/Portland VM 上，TYO 300 秒 238 对中 PumpDev 先到 179 次、gRPC 中位晚 26.959 ms；同一 decoder 改到地理近的 LAX 后，150 秒 127/127 全部由 gRPC 先到，中位早 48.266 ms。结论是 filtered gRPC 可以成为快路，但强依赖 consumer 与 Helius region 的地理 proximity；跨区消费会吃掉服务端优势。由于 R256 的 Helius WSS logs 已对 PumpDev 领先 P50 61.014 ms 且实现更简单，下一步应在生产部署 region 做同机同窗 WSS logs/nearest gRPC/PumpDev 三路对照，不能直接按“gRPC 更底层”接入生产。
