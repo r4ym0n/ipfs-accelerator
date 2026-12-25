@@ -11,6 +11,9 @@
 !services/field/*.py
 !deploy/production/requirements.lock
 !services/fetchd/src/fetchd*.py
+!services/fetchd/src/geyser_pb2.py
+!services/fetchd/src/geyser_pb2_grpc.py
+!services/fetchd/src/solana_storage_pb2.py
 !services/field/watch.py
 !services/field/probe.py
 

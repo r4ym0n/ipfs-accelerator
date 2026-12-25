@@ -238,4 +238,8 @@ def test_declared_field_source_specs():
 
     pump = service.Source(None, None, 'wss://example.com', name='pumpdev')
     assert pump.source_spec.transport == 'websocket'
+
+    grpc = service.SolanaGrpcSource(None, None, 'https://grpc.example', 'token')
+    assert grpc.source_spec.transport == 'grpc' and grpc.source_spec.binds_tokens
+    assert grpc.feed_fields()['endpoint'] == 'https://grpc.example'
     assert (service.f.KIND_IMAGE, service.f.TRUST_HINT) in pump.source_spec.signals

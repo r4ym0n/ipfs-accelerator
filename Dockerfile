@@ -22,7 +22,7 @@ WORKDIR /app
 COPY deploy/production/requirements.lock deploy/production/logo.lock /tmp/
 RUN command -v openssl && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.lock -r /tmp/logo.lock && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
 COPY --from=builder --chown=10001:10001 /out/acceleratord /out/bsc-blockfeed /app/
-COPY --chown=10001:10001 services/field/unified.py services/field/logo.py services/field/ab.py services/field/bsc.py services/field/logo_feed.py services/field/service.py services/field/start.py services/field/settings.py services/field/telemetry.py services/field/ads.py services/field/ad_images.py services/field/health.py services/fetchd/src/fetchd*.py services/field/watch.py services/field/probe.py /app/
+COPY --chown=10001:10001 services/field/unified.py services/field/logo.py services/field/ab.py services/field/bsc.py services/field/logo_feed.py services/field/service.py services/field/start.py services/field/settings.py services/field/telemetry.py services/field/ads.py services/field/ad_images.py services/field/health.py services/fetchd/src/fetchd*.py services/fetchd/src/geyser_pb2.py services/fetchd/src/geyser_pb2_grpc.py services/fetchd/src/solana_storage_pb2.py services/field/watch.py services/field/probe.py /app/
 USER 10001:10001
 ENTRYPOINT ["python","start.py"]
 

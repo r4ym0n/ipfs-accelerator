@@ -114,6 +114,8 @@ IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探�
     PREHEAT_SOLANA=1
     PREHEAT_PUMPDEV_WSS=wss://pumpdev.io/ws
     PREHEAT_SOLANA_WSS=
+    PREHEAT_SOLANA_GRPC_ENDPOINT=
+    PREHEAT_SOLANA_GRPC_TOKEN=
     PREHEAT_BSC=1
     PREHEAT_FLAP=1
     PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
@@ -124,7 +126,9 @@ IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探�
 
 Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。BSC 的合约地址和事件主题目前固定为 Flap TokenCreated；没有通用 EVM filter 或 pending 交易订阅配置。
 
-Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun create/create_v2 经过的 mint-authority PDA，并按 processed commitment 解码创建事件。该过滤器避免把买卖交易拉入 intake。低延迟场景可在这里直接配置 Helius LaserStream WebSocket（例如 `wss://mainnet.helius-rpc.com/?api-key=<API_KEY>`）；它仍使用标准 `logsSubscribe`，不需要 transactionSubscribe 或 preconf。含 key 的地址按秘钥管理。两路按 token 去重。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
+Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun create/create_v2 经过的 mint-authority PDA，并按 processed commitment 解码创建事件。该过滤器避免把买卖交易拉入 intake。低延迟场景可在这里直接配置 Helius LaserStream WebSocket（例如 `wss://mainnet.helius-rpc.com/?api-key=<API_KEY>`）；它仍使用标准 `logsSubscribe`，不需要 transactionSubscribe 或 preconf。含 key 的地址按秘钥管理。
+
+PREHEAT_SOLANA_GRPC_ENDPOINT 可同时追加 Yellowstone/LaserStream gRPC，PREHEAT_SOLANA_GRPC_TOKEN 必填且只通过 `x-token` metadata 发送，不写入 endpoint。gRPC 服务端过滤为 `account_required=[pump program,mint-authority PDA]`、`vote=false`、`failed=false`、processed commitment；本地解码 create/create_v2 后进入同一 admission。WSS 与 gRPC 是双订阅竞速，不做二选一，先发者建立 token ownership，重复事件按 token 去重。endpoint 例如 `https://laserstream-mainnet-tyo.helius-rpc.com`，但不要硬编码地域：按实际部署网络填写服务商提供的最近 endpoint，也可英文逗号配置多个 endpoint。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
 
 ### BSC NewBlock Intake
 
@@ -342,6 +346,8 @@ GATEWAY_PINATA_RPM=60
 |ENABLE_SOLANA|PREHEAT_SOLANA|
 |PUMPPORTAL_WS|PREHEAT_PUMPDEV_WSS|
 |SOLANA_WSS|PREHEAT_SOLANA_WSS|
+|SOLANA_GRPC_ENDPOINT|PREHEAT_SOLANA_GRPC_ENDPOINT|
+|SOLANA_GRPC_TOKEN|PREHEAT_SOLANA_GRPC_TOKEN|
 |ENABLE_BSC|PREHEAT_BSC|
 |ENABLE_FLAP|PREHEAT_FLAP|
 |ENABLE_SHRINE|PREHEAT_SHRINE|

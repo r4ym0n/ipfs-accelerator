@@ -1,0 +1,53 @@
+syntax = "proto3";
+
+// Wire-compatible subset of Yellowstone Geyser used by the intake adapter.
+// Field numbers and types match the upstream schema; unused update variants are
+// intentionally omitted and are ignored as unknown fields on the wire.
+
+import "solana-storage.proto";
+
+package geyser;
+
+service Geyser {
+  rpc Subscribe(stream SubscribeRequest) returns (stream SubscribeUpdate) {}
+}
+
+enum CommitmentLevel {
+  PROCESSED = 0;
+  CONFIRMED = 1;
+  FINALIZED = 2;
+}
+
+message SubscribeRequest {
+  map<string, SubscribeRequestFilterTransactions> transactions = 3;
+  optional CommitmentLevel commitment = 6;
+}
+
+message SubscribeRequestFilterTransactions {
+  optional bool vote = 1;
+  optional bool failed = 2;
+  repeated string account_include = 3;
+  repeated string account_exclude = 4;
+  optional string signature = 5;
+  repeated string account_required = 6;
+}
+
+message SubscribeUpdate {
+  repeated string filters = 1;
+  oneof update_oneof {
+    SubscribeUpdateTransaction transaction = 4;
+  }
+}
+
+message SubscribeUpdateTransaction {
+  SubscribeUpdateTransactionInfo transaction = 1;
+  uint64 slot = 2;
+}
+
+message SubscribeUpdateTransactionInfo {
+  bytes signature = 1;
+  bool is_vote = 2;
+  solana.storage.ConfirmedBlock.Transaction transaction = 3;
+  solana.storage.ConfirmedBlock.TransactionStatusMeta meta = 4;
+  uint64 index = 5;
+}
