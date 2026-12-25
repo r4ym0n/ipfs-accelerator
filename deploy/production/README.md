@@ -109,6 +109,8 @@ IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探�
 
 ## BSC 和 Solana
 
+第一阶段完整 source 矩阵、trust 语义和运维边界见 [Intake 能力手册](../../docs/INTAKE.md)。
+
 预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。pump.fun 与 Flap 分别额外使用 pump.mypinata.cloud、flap.mypinata.cloud 做已校验竞速上游；它们只提供候选字节，不跳过 CID 校验。
 
     PREHEAT_SOLANA=1
