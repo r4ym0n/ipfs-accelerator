@@ -295,7 +295,11 @@ class Lab:
             log.close()
 
     def __enter__(self):
-        self.start()
+        try:
+            self.start()
+        except Exception:
+            self.stop()
+            raise
         return self
 
     def __exit__(self, *_):
