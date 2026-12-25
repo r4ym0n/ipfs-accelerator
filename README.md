@@ -58,7 +58,7 @@ fetchd 从发币信号解析 metadata 和图片。对没有子路径的 IPFS CID
 
 ## 项目布局
 
-产品主干 ownership 压平为 **Intake → Acquisition → Serving/Retention** 三层，见 [架构 ownership](docs/ARCHITECTURE.md)。早期 L0–L5 只是研究分析框架，不再作为代码分层目标。
+产品主干 ownership 压平为 **Intake → Acquisition → Serving/Retention** 三层，见 [架构 ownership](docs/ARCHITECTURE.md)；第一阶段 source 矩阵和配置见 [Intake 能力手册](docs/INTAKE.md)。早期 L0–L5 只是研究分析框架，不再作为代码分层目标。
 
 - `cmd/accelerator` 装配并构建唯一常驻二进制 `acceleratord`。
 - `cmd/bsc-blockfeed` 和 `internal/chainfeed` 是 BSC 第一层 Intake source adapter：`chainfeed/bsc` 只做标准 eth/68 `NewBlock` consumer，`chainfeed/platforms` 解码 Flap/Four.meme/GraFun calldata，`chainfeed` 输出带 `trust=speculative` 的统一 `Signal`，可经 loopback NDJSON stream 接入统一 admission。bsc-gateway 保持纯同步推送，不承载平台解析；该模块不直接下载、pin 或绑定 token。

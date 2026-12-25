@@ -1,0 +1,114 @@
+# 第一阶段 Intake 能力手册
+
+状态：2026-12-25 的 `main`。本文描述当前主干；`v0.4.0-rc.5` tag 不包含后面的 Solana mint-authority 过滤修正和 gRPC intake。第一阶段的目标是把尽可能多的 CID/创建信号尽早收口到统一 `Signal`、admission 和观测面；下载、组装、gateway 与 pin 生命周期仍归第二、第三层。
+
+## 支持的 CID 和信号形态
+
+输入引用可以是裸 CID、`ipfs://CID[/path]`、或网关 URL 中的 `/ipfs/CID[/path]`。普通 HTTP(S) 图片或 metadata URL 不会被当作 IPFS CID 收集；非 IPFS 内容不是当前核心目标。下载/网关层当前只接受 raw 或 DAG-PB、sha2-256、32 字节 digest 的 CID root；其他 codec/hash 即使能作为信号出现，也不会进入当前快速下载路径。
+
+统一 `Signal` 当前有四类：
+
+| kind | 含义 | 能否绑定 token | 下游处理 |
+|---|---|---:|---|
+| `token_event` | 创建/上线事件，通常携带 mint/token、metadata 引用和可选 image 引用 | 仅 `trust=confirmed` 可以 | 绑定 token，进入持久处理队列；metadata/image 同时走统一预热 |
+| `metadata` | 已知或推测的 metadata CID | 否 | speculative/hint 时可立即预热；不得建立 ownership |
+| `image` | 已知或推测的图片 CID | 否 | speculative/hint 时可立即预热；不得建立 ownership |
+| `unknown` | exact CID，但还不知道是 metadata、image 还是其他内容 | 否 | 按 image 预算下载；若验证后实际是 metadata，可继续发现其中的 image CID |
+
+`trust` 是产品准入语义，不等同于链最终性：
+
+- `confirmed`：允许建立 token ownership 的发射台/链上证据。Solana 为速度使用 processed 级证据，不代表 finalized。
+- `speculative`：可以提前预热，但不能绑定 token。
+- `hint`：需求或可用性提示，不证明内容归属，也不证明对端持有内容。
+
+## 当前 source 矩阵
+
+“默认”按 production `services/field` / Compose 装配判断，不按 fetchd standalone argparse 默认值判断。
+
+### Solana
+
+| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
+|---|---|---|---|---:|---|
+| PumpDev/PumpPortal 兼容 WSS | 开 | `PREHEAT_PUMPDEV_WSS`，默认 `wss://pumpdev.io/ws` | `token_event/confirmed` | 是 | 当前默认主路径；可英文逗号配置多个兼容端点，按 token 竞速去重 |
+| 标准 Solana `logsSubscribe` WSS | 关 | `PREHEAT_SOLANA_WSS` | `token_event/confirmed` | 是 | 按 pump.fun mint-authority PDA 过滤 create/create_v2 processed logs；可填 Helius LaserStream WSS |
+| Yellowstone/LaserStream gRPC | 关 | `PREHEAT_SOLANA_GRPC_ENDPOINT` + `PREHEAT_SOLANA_GRPC_TOKEN` | `token_event/confirmed` | 是 | 服务端按 pump program + mint-authority PDA 过滤，和 WSS 双订阅竞速；endpoint 由 env 显式配置，不做地域自动选择 |
+| Chord Solana 轮询 | 生产关 | 无 .env 开关；field 显式关闭，fetchd standalone 可作兜底 | `token_event/confirmed` | 是 | 补偿轮询，主要携带 image 引用而非完整创建 calldata，不作为低延迟主路径 |
+
+### BSC
+
+| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
+|---|---|---|---|---:|---|
+| Flap `TokenCreated` WSS logs | 开 | `PREHEAT_BSC_WSS`，默认 publicnode + drpc | `token_event/confirmed` | 是 | 当前 BSC 权威主路径；多 WSS 并行，按 token 竞速去重 |
+| Flap RPC polling | 兜底 | 显式留空 `PREHEAT_BSC_WSS` 时使用 `PREHEAT_BSC_RPC` | `token_event/confirmed` | 是 | 慢于 WSS，只作无 WSS 场景的兼容路径 |
+| Shrine BNB launch WSS | 关，实验 | `PREHEAT_SHRINE=1` | IPFS metadata 时 `token_event/confirmed`；仅图片时 `image/hint` | 仅 IPFS metadata | 发射台冗余源；image-only 不绑定 token |
+| Four.meme 公共轮询 | 关，实验 | `PREHEAT_FOURMEME=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响 |
+| BSC NewBlock calldata | 关 | `PREHEAT_BSC_NEWBLOCK=1` + `PREHEAT_BSC_NEWBLOCK_TARGET` | `metadata` 或 `unknown` / `speculative` | 否 | 标准 eth/68 NewBlock consumer + Flap/FourMeme/GraFun decoder；需要可信 fast peer/bsc-gateway，不下载、不 pin、不绑定 |
+
+### 其他链
+
+| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
+|---|---|---|---|---:|---|
+| Robinhood Chord 轮询 | 生产关 | 无 .env 开关；field 显式关闭，fetchd standalone 默认 `meme` tag | `token_event/confirmed` | 是 | 暂无带 metadata 的实时流；logo 引用经常不是 IPFS CID，非 IPFS 内容不进入核心收集 |
+
+### IPFS/DA 与网络需求信号
+
+| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
+|---|---|---|---|---:|---|
+| IPNI/DA advertisement 采样 | full/preheat 默认开 | `PREHEAT_ADS=1` | `metadata` 或 `image` / `speculative` | 否 | probe 只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
+| Bitswap wantfeed | 关，小范围实验 | `PREHEAT_WANT_FEED=1`；可选 `ENGINE_OBSERVE_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
+
+`ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
+
+## admission、竞速和安全阀
+
+admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私有 source。所有 source 必须注册 `SourceSpec`，只能发送声明过的 kind/trust 组合；未声明形状会被拒绝并计数。confirmed token event 按 `chain:token` 竞速：第一路建立 ownership 和持久处理队列，后续来源只记录重复和落后时间；失败 token 可由其他来源接管。
+
+非 confirmed 输入不进入 token ownership 或持久处理队列，但其中的 CID 引用可以立即 speculative prewarm。为避免开放输入放大垃圾流量，未绑定引用统一经过：
+
+- 短 TTL 内容去重：默认 60 秒、最多 10000 个 key；
+- source+trust 令牌桶：默认 8 个/秒、burst 16；
+- 低基数 admission 指标，不使用 CID、mint 或完整 URL 作 label。
+
+可调参数：`INTAKE_UNBOUND_DEDUPE_SECONDS`、`INTAKE_UNBOUND_DEDUPE_ENTRIES`、`INTAKE_UNBOUND_RATE_PER_SEC`、`INTAKE_UNBOUND_BURST`。
+
+## 当前收集能力结论
+
+- Solana 不应依赖单一源。[R256](https://github.com/r4ym0n/ipfs-accelerator/pull/59) 实测中，过滤后的 Helius `logsSubscribe` 覆盖 422/422 个 IPFS 创建事件，PumpDev 421/422；Helius logs 比 PumpDev 早 P50 约 61 ms，比公共 Solana logs 早 P50 约 294 ms。
+- gRPC 是 region-sensitive fast path，不是天然更快。[R257](https://github.com/r4ym0n/ipfs-accelerator/pull/60) 中 nearest-region LAX 对照 127/127 全部先于 PumpDev，P50 约快 48 ms；跨区 TYO 反而 P50 约慢 27 ms。因此生产用 env 配最近 endpoint，并与 WSS 竞速。
+- BSC 的权威路径仍是 confirmed WSS logs。[R255](https://github.com/r4ym0n/ipfs-accelerator/pull/41) 中 fast NewBlock/calldata 只有几十毫秒级 P50 提前量，适合作为 speculative 增强；mempool calldata 虽有更大提前量但覆盖不完整、成本高，未接入生产默认路径。
+- IPNI/DA 能发现部分 pre-chain CID，但覆盖不完整，适合低优先级 speculative prefill，不是主触发源。
+- wantfeed 是高精度需求信号，但只代表有人想要 CID；覆盖取决于连接 peer，不应用作权威创建发现。
+
+这些数字是特定 VM、时间段和 endpoint 的测量，不是覆盖率 SLA。生产判断应看 `ipfs_fetchd_intake_admissions_total` 的 source 覆盖、重复、限速、拒绝原因，以及 `ipfs_fetchd_intake_lag_ms_sum/count` 的相对提前量。
+
+## 常用启用片段
+
+低延迟 Solana 双订阅：
+
+```dotenv
+PREHEAT_SOLANA_WSS=wss://mainnet.helius-rpc.com/?api-key=<API_KEY>
+PREHEAT_SOLANA_GRPC_ENDPOINT=https://laserstream-mainnet-tyo.helius-rpc.com
+PREHEAT_SOLANA_GRPC_TOKEN=<provider-x-token>
+```
+
+BSC NewBlock speculative intake：
+
+```dotenv
+PREHEAT_BSC_NEWBLOCK=1
+PREHEAT_BSC_NEWBLOCK_TARGET=enode://<gateway-pubkey>@<host>:<port>
+```
+
+wantfeed 小范围实验：
+
+```dotenv
+PREHEAT_WANT_FEED=1
+ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
+```
+
+## 当前边界
+
+- 尚未接入 production `transactionSubscribe`、preconf、preprocessed 或 deshred adapter。
+- Solana gRPC/WSS 的 `confirmed` 是产品绑定信任级别；当前为速度使用 processed 证据，不是 finalized 语义。
+- 第一层可横向扩展，但不是零代码动态插件系统；新增 source 仍需 adapter、`SourceSpec`、测试和统一 admission。
+- 不主动给 peer 推送 block/content；want/have 当前只作为需求观测。
+- 非 IPFS HTTP(S) 内容不在核心收集目标内。

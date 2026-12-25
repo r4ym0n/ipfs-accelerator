@@ -15,10 +15,11 @@
 
 输入包括但不限于：
 
-- launchpad / 链上 WebSocket 与确认日志；
+- launchpad / 链上 WebSocket、gRPC 与确认日志；
 - IPNI / DA advertisement；
 - Bitswap want / have 等网络需求或可用性信号；
-- NewBlock、mempool calldata、RPC polling 等后续可插拔 source adapter。
+- NewBlock/calldata decoder、RPC polling；
+- mempool calldata 等后续可插拔 source adapter。
 
 输出是统一 `Signal`，而不是直接下载命令。CID 是第一类工作单元：业务 gateway 按 CID 读内容，所以合理的 CID 预加载不需要等待 token 绑定；token 关联主要用于发现 metadata→image、判断优先级、记录指标和发起持久处理，不是下载或 gateway serving 的前置条件。当前实现里 `Signal` 承载 source 输入证据，`Candidate` 是它进入 admission 后增加重试/队列状态的内部类型；`upstream_gateway` 是可选上游提示，只会在 admission/传输层收口为引擎允许的符号化 upstream：
 
@@ -95,10 +96,12 @@ Signal {
 
 ## 新增输入源的要求
 
-新增 WebSocket、DA、NewBlock decoder 或 want/have 输入时，只允许做三件事：
+新增 WebSocket、gRPC、DA、NewBlock decoder 或 want/have 输入时，只允许做三件事：
 
 1. 实现 source adapter，并显式声明 `SourceSpec`（chain、transport、可能输出的 kind/trust、是否会绑定 token）；
 2. 输出统一 `Signal` 并准确标注 `trust`；
 3. 接入统一 admission/binding；非 confirmed 输入必须接受统一限速和短期去重。
 
 新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行完整 download/pin 逻辑；IPNI probe 的有界分类和已验证单块写回是当前显式记录的过渡优化，不能推广到其他 source。注册后的 source 只能发送自己 `SourceSpec` 声明过的 kind/trust 组合；未声明形状属于 adapter bug，会在 admission 被拒绝并计数，不进入去重、绑定或下载。这样第一层才能横向扩展，而第二、第三层保持稳定。
+
+第一层当前 source 矩阵、启用配置和测量结论见 [Intake 能力手册](INTAKE.md)。
