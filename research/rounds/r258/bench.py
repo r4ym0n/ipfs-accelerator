@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import random
+import shutil
 import socket
 import subprocess
 import sys
@@ -114,6 +115,15 @@ class Lab:
         self.root = Path(root).resolve()
         self.work = Path(work).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
+        for role in ("kubo_a", "kubo_b"):
+            wd = self.work / role
+            if wd.exists():
+                shutil.rmtree(wd)
+        for artifact in ("engine.sock", "engine.log", "kubo_a.log", "kubo_b.log"):
+            try:
+                (self.work / artifact).unlink()
+            except FileNotFoundError:
+                pass
         self.procs = {}
         self.logs = {}
         self.socket = self.work / "engine.sock"
