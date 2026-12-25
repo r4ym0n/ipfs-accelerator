@@ -61,6 +61,8 @@ def test_benchmark_uses_first_websocket(monkeypatch):
     endpoints = [ab.make_endpoint('a','http://127.0.0.1:1'), ab.make_endpoint('b','http://127.0.0.1:2')]
     bench = ab.Benchmark(endpoints, 1, 2)
     assert bench.args.bsc_wss == 'wss://one.example'
+    assert bench.endpoint == ''
+    assert bench.root is ab.service.root
 
 
 def test_kubo_path_breakdown():
