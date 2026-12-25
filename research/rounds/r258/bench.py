@@ -139,6 +139,7 @@ class Lab:
             "ENABLE_FILEBASE_FALLBACK": "1",
             "ENABLE_LEAF_FALLBACK": "1",
             "ENABLE_DAG_HTTP": "0",
+            "GATEWAY_BIND": "127.0.0.1",
             "GATEWAY_FILEBASE_FALLBACK_MS": "1500",
             "GATEWAY_READ_DEADLINE_MS": "5000",
             "GATEWAY_MAX_FILE_MB": "8",
