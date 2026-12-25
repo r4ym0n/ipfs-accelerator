@@ -4,19 +4,19 @@
 
 ## 选择部署模式
 
-首次部署用 `cp -n .env.example .env`，设置 Kubo 地址和 APP_MODE。日常模板只有 18 项。高级参数按需从 `.env.advanced.example` 添加到同一个 .env，无需加载第二份文件。
+首次部署用 `cp -n .env.example .env`，设置 Kubo 地址和 APP_MODE。日常模板只有 20 项。高级参数按需从 `.env.advanced.example` 添加到同一个 .env，无需加载第二份文件。
 
 |APP_MODE|业务网关|事件订阅|IPNI|
 |---|---|---|---|
-|preheat|关|开|按 PREHEAT_ADS|
+|preheat|关|开|按 INTAKE_IPNI_ENABLED|
 |gateway|开|关|关|
-|full（新模板默认）|开|开|按 PREHEAT_ADS|
+|full（新模板默认）|开|开|按 INTAKE_IPNI_ENABLED|
 
-三种模式都保留本机查询与健康检查服务。gateway 仍会按需取块、写回 Kubo，并在增强请求解析到图片后尝试提前取图。full 默认订阅 Solana 和 BSC Flap，并开启实验性 IPNI 采样。开启 PREHEAT_LOGO=1 将事件同时投递到统一增强缓存。GATEWAY_PINATA_ENABLED 默认为 1。GATEWAY_PINATA_HOST 留空时跳过专属 HTTP 竞速并记录 missing_pinata_host。GATEWAY_MODE 仅选择原图或增强展示策略，不能启动服务。
+三种模式都保留本机查询与健康检查服务。gateway 仍会按需取块、写回 Kubo，并在增强请求解析到图片后尝试提前取图。full 默认订阅 Solana 和 BSC Flap，并开启实验性 IPNI 采样。开启 ACQ_LOGO_PREWARM_ENABLED=1 将事件同时投递到统一增强缓存。GATEWAY_PINATA_ENABLED 默认为 1。GATEWAY_PINATA_HOST 留空时跳过专属 HTTP 竞速并记录 missing_pinata_host。GATEWAY_MODE 仅选择原图或增强展示策略，不能启动服务。
 
-升级时保留已有 .env 和 COMPOSE_PROJECT_NAME。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告、Filebase 和已有专属域名的用量。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 PREHEAT_ADS=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
+升级时保留已有 .env 和 COMPOSE_PROJECT_NAME，但 Intake/Acquisition 变量已按层重命名为 `INTAKE_*` / `ACQ_*`；旧 `PREHEAT_*` 不再读取，升级前必须按下文“旧变量速查”手工改名，否则源开关和 endpoint 会回到默认值。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告、Filebase 和已有专属域名的用量。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 INTAKE_IPNI_ENABLED=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
 
-Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优先于旧名，显式空值也优先。容器内部仍使用原字段，日志和校验错误可能显示旧名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full PREHEAT_BSC=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的新别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
+Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空值也优先。Kubo、Gateway 等少数非 Intake 字段仍保留既有别名优先级；Intake/Acquisition 只读取 `INTAKE_*` / `ACQ_*` 新名。容器内部也使用这些字段，日志和校验错误会显示新名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full INTAKE_BSC_ENABLED=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的部署别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
 
 ## 配置按作用域速查
 
@@ -24,9 +24,9 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 |用途|需设置的变量|业务读取|
 |---|---|---|
-|只预热原图|APP_MODE=preheat，若仅需 Solana 再设 PREHEAT_BSC=0、PREHEAT_ADS=0|原 Kubo，受益于已写入的块|
+|只预热原图|APP_MODE=preheat，若仅需 Solana 再设 INTAKE_BSC_ENABLED=0、INTAKE_IPNI_ENABLED=0|原 Kubo，受益于已写入的块|
 |只做按需加速|APP_MODE=gateway|加速器 GATEWAY_PORT|
-|双链预热和增强展示|APP_MODE=full、PREHEAT_SOLANA=1、PREHEAT_BSC=1、PREHEAT_LOGO=1|加速器 /ipfs_v2/{CID}|
+|双链预热和增强展示|APP_MODE=full、INTAKE_SOLANA_ENABLED=1、INTAKE_BSC_ENABLED=1、ACQ_LOGO_PREWARM_ENABLED=1|加速器 /ipfs_v2/{CID}|
 |Logo 专用旧客户端|上行再设 GATEWAY_MODE=aggressive|加速器 /ipfs/{CID}，根图片可变为 WebP|
 
 ### 功能对照
@@ -40,9 +40,9 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 |ENGINE_UNIXFS_PATHS|/ipfs/ 精确子路径，始终原字节|按原路径解析、写块并固定，网关关闭也可用|
 |GATEWAY_MAX_FILE_MB|Go 按需加速阈值，超限回退 Kubo|不调整普通预热上限|
 |GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图预热默认由同一 Go 引擎执行可校验 HTTP 竞速|
-|PREHEAT_SOLANA、PREHEAT_BSC 和子源|不影响用户按需读取|决定订阅来源和原图预热|
-|PREHEAT_ADS|不参与前台竞速|IPNI 采样、统一 speculative admission 和候选预热|
-|PREHEAT_LOGO|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
+|INTAKE_SOLANA_ENABLED、INTAKE_BSC_ENABLED 和子源|不影响用户按需读取|决定订阅来源和原图预热|
+|INTAKE_IPNI_ENABLED|不参与前台竞速|IPNI 采样、统一 speculative admission 和候选预热|
+|ACQ_LOGO_PREWARM_ENABLED|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
 |GATEWAY_PINATA_ENABLED、GATEWAY_PINATA_HOST、GATEWAY_PINATA_RPM、GATEWAY_METADATA_DELAY_MS、GATEWAY_LOGO_DELAY_MS|增强入口专属 HTTP 竞速|统一增强预热共享额度。原图预热和 Bitswap 预连不受此开关控制|
 |GATEWAY_LOGO_SIZE、GATEWAY_LOGO_QUALITY|增强缩略图输出|统一增强缓存同样使用，不改变写入 Kubo 的原图|
 
@@ -62,7 +62,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
     KUBO_GATEWAY=http://127.0.0.1:8080
     API_PORT=18711
     APP_MODE=full
-    PREHEAT_ADS=1
+    INTAKE_IPNI_ENABLED=1
     LOG_LEVEL=INFO
     LOG_MAX_SIZE=10m
     LOG_MAX_FILES=3
@@ -101,7 +101,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，新名优
 
 ## IPNI 广告预热
 
-PREHEAT_ADS 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 PREHEAT_ADS=0。
+INTAKE_IPNI_ENABLED 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 INTAKE_IPNI_ENABLED=0。
 
 IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探测只负责给未类型化的 DA multihash 分类和校验；可用 image 结果封装成 `source=ipni, trust=speculative` 的 `Signal`，进入统一 admission，接受 source+trust 限速和短期内容去重，不建立 token 绑定，也不访问 metadata 中的 URL；metadata 只有未能直接写回本机 Kubo 时才需要再走同一 admission 下载。
 
@@ -111,33 +111,33 @@ IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探�
 
 第一阶段完整 source 矩阵、trust 语义和运维边界见 [Intake 能力手册](../../docs/INTAKE.md)。
 
-预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 PREHEAT_SOLANA 改为 0。pump.fun 与 Flap 分别额外使用 pump.mypinata.cloud、flap.mypinata.cloud 做已校验竞速上游；它们只提供候选字节，不跳过 CID 校验。
+预热模式默认启用 Solana 和 BSC。APP_MODE=preheat 或 full 时启用链订阅，gateway 会同时关闭订阅和 IPNI。仅运行 BSC 时把 INTAKE_SOLANA_ENABLED 改为 0。pump.fun 与 Flap 分别额外使用 pump.mypinata.cloud、flap.mypinata.cloud 做已校验竞速上游；它们只提供候选字节，不跳过 CID 校验。
 
-    PREHEAT_SOLANA=1
-    PREHEAT_PUMPDEV_WSS=wss://pumpdev.io/ws
-    PREHEAT_SOLANA_WSS=
-    PREHEAT_SOLANA_GRPC_ENDPOINT=
-    PREHEAT_SOLANA_GRPC_TOKEN=
-    PREHEAT_BSC=1
-    PREHEAT_FLAP=1
-    PREHEAT_BSC_WSS=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
-    BSC_FLAP_STALL_SECONDS=120
-    PREHEAT_BSC_RPC=https://bsc-rpc.publicnode.com
-    PREHEAT_SHRINE=0
-    PREHEAT_FOURMEME=0
+    INTAKE_SOLANA_ENABLED=1
+    INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT=wss://pumpdev.io/ws
+    INTAKE_SOLANA_LOGS_WSS_ENDPOINT=
+    INTAKE_SOLANA_GRPC_ENDPOINT=
+    INTAKE_SOLANA_GRPC_TOKEN=
+    INTAKE_BSC_ENABLED=1
+    INTAKE_BSC_FLAP_ENABLED=1
+    INTAKE_BSC_FLAP_WSS_ENDPOINT=wss://bsc-rpc.publicnode.com,wss://bsc.drpc.org
+    INTAKE_BSC_FLAP_STALL_SECONDS=120
+    INTAKE_BSC_FLAP_RPC_ENDPOINT=https://bsc-rpc.publicnode.com
+    INTAKE_BSC_SHRINE_ENABLED=0
+    INTAKE_BSC_FOURMEME_ENABLED=0
 
-Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。PREHEAT_BSC_WSS 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 PREHEAT_BSC_WSS= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。BSC 的合约地址和事件主题目前固定为 Flap TokenCreated；没有通用 EVM filter 或 pending 交易订阅配置。
+Flap 默认通过 eth_subscribe 订阅 BSC 主网创建事件，校验 chain ID 56、合约和事件主题，丢弃 removed 日志。INTAKE_BSC_FLAP_WSS_ENDPOINT 可用英文逗号配置多个 WebSocket，默认 publicnode 与 drpc 并行订阅，入队前仍按 token 去重。任一 WSS 断开都会独立重连，不保证补齐断线期间或重组事件。若某个 Flap 订阅在 INTAKE_BSC_FLAP_STALL_SECONDS（默认 120 秒，10–600）内没有任何匹配日志，判定为静默失效并断开重连。显式写 INTAKE_BSC_FLAP_WSS_ENDPOINT= 可切换为 HTTPS RPC，每 2 秒查一次，首次回看 16 个区块及当前块。使用不含凭据的地址。BSC 的合约地址和事件主题目前固定为 Flap TokenCreated；没有通用 EVM filter 或 pending 交易订阅配置。
 
-Solana 默认使用 PREHEAT_PUMPDEV_WSS 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。PREHEAT_SOLANA_WSS 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun create/create_v2 经过的 mint-authority PDA，并按 processed commitment 解码创建事件。该过滤器避免把买卖交易拉入 intake。低延迟场景可在这里直接配置 Helius LaserStream WebSocket（例如 `wss://mainnet.helius-rpc.com/?api-key=<API_KEY>`）；它仍使用标准 `logsSubscribe`，不需要 transactionSubscribe 或 preconf。含 key 的地址按秘钥管理。
+Solana 默认使用 INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT 的 PumpDev/PumpPortal 兼容新币流，可英文逗号配置多个兼容端点；PumpDev 对同一出口 IP 的重复连接可能主动关闭，冗余源应使用不同服务或出口。INTAKE_SOLANA_LOGS_WSS_ENDPOINT 可追加标准 Solana JSON-RPC WebSocket；服务向每个端点发起 `logsSubscribe`，用 `mentions` 过滤 pump.fun create/create_v2 经过的 mint-authority PDA，并按 processed commitment 解码创建事件。该过滤器避免把买卖交易拉入 intake。低延迟场景可在这里直接配置 Helius LaserStream WebSocket（例如 `wss://mainnet.helius-rpc.com/?api-key=<API_KEY>`）；它仍使用标准 `logsSubscribe`，不需要 transactionSubscribe 或 preconf。含 key 的地址按秘钥管理。
 
-PREHEAT_SOLANA_GRPC_ENDPOINT 可同时追加 Yellowstone/LaserStream gRPC，PREHEAT_SOLANA_GRPC_TOKEN 必填且只通过 `x-token` metadata 发送，不写入 endpoint。gRPC 服务端过滤为 `account_required=[pump program,mint-authority PDA]`、`vote=false`、`failed=false`、processed commitment；本地解码 create/create_v2 后进入同一 admission。WSS 与 gRPC 是双订阅竞速，不做二选一，先发者建立 token ownership，重复事件按 token 去重。endpoint 例如 `https://laserstream-mainnet-tyo.helius-rpc.com`，但不要硬编码地域：按实际部署网络填写服务商提供的最近 endpoint，也可英文逗号配置多个 endpoint。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
+INTAKE_SOLANA_GRPC_ENDPOINT 可同时追加 Yellowstone/LaserStream gRPC，INTAKE_SOLANA_GRPC_TOKEN 必填且只通过 `x-token` metadata 发送，不写入 endpoint。gRPC 服务端过滤为 `account_required=[pump program,mint-authority PDA]`、`vote=false`、`failed=false`、processed commitment；本地解码 create/create_v2 后进入同一 admission。WSS 与 gRPC 是双订阅竞速，不做二选一，先发者建立 token ownership，重复事件按 token 去重。endpoint 例如 `https://laserstream-mainnet-tyo.helius-rpc.com`，但不要硬编码地域：按实际部署网络填写服务商提供的最近 endpoint，也可英文逗号配置多个 endpoint。Solana 没有等价于以太坊公共 pending transaction 的订阅，这里不是 mempool/pending 订阅；BSC 当前也只订阅链上 logs 事件，不默认开启全量 pending transaction，因为 R249 实测带宽成本高且提前量有限。
 
 ### BSC NewBlock Intake
 
 release 镜像另带独立 Go 二进制 `bsc-blockfeed`。它作为标准 downstream peer 连接纯同步 bsc-gateway，接收完整 `NewBlock`，在 accelerator 的第一层解析 Flap/Four.meme/GraFun calldata，并输出 NDJSON `signal` 与 loopback `/status`、`/events`。默认关闭；配置后由同一个 accelerator 容器自动启动并接入统一 admission：
 
-    PREHEAT_BSC_NEWBLOCK=1
-    PREHEAT_BSC_NEWBLOCK_TARGET=enode://<gateway-pubkey>@<host>:<port>
+    INTAKE_BSC_NEWBLOCK_ENABLED=1
+    INTAKE_BSC_NEWBLOCK_TARGET=enode://<gateway-pubkey>@<host>:<port>
 
 `bsc-blockfeed` 只输出 `source=newblock`、`trust=speculative` 的统一输入信号，不执行 EVM，不直接下载或 pin，也不绑定 token。fetchd 的 loopback NDJSON consumer 把信号交给 `Store.admission`；speculative metadata CID 复用现有 prewarm 路由，Go engine 验证写回 metadata 后会继续解析其中的 image CID 并提前启动图片任务。Flap 的专属 gateway 只作为符号化 upstream hint 参与竞速，最终字节仍按 CID/DAG 校验。confirmed logs/RPC 仍是 token 绑定依据；非 confirmed 信号不进入 token ownership 或持久处理队列。
 
@@ -153,9 +153,9 @@ sidecar 使用 `/data/bsc-blockfeed.key` 固定节点 ID，devp2p listen 保持�
 
 ### Bitswap wantfeed 小范围实验
 
-默认关闭。`PREHEAT_WANT_FEED=1` 后，Go engine 在现有直连 Bitswap 连接上只读记录远端主动发来的非 cancel `want-block/want-have`，fetchd 通过私有 Unix socket 长轮询 `/v1/want-signals`，把 exact CID 作为 `chain=bitswap`、`kind=unknown`、`trust=hint` 的统一 `Signal` 放入 admission。unknown CID 使用 image 大小预算下载；如果验证后的 root 实际是 metadata，engine 会继续提取并预热其中的 `ipfs://` image CID。它不响应对方 want、不发送 unsolicited block、不证明对方持有或缺少内容，也不创建 token ownership。
+默认关闭。`INTAKE_WANTFEED_ENABLED=1` 后，Go engine 在现有直连 Bitswap 连接上只读记录远端主动发来的非 cancel `want-block/want-have`，fetchd 通过私有 Unix socket 长轮询 `/v1/want-signals`，把 exact CID 作为 `chain=bitswap`、`kind=unknown`、`trust=hint` 的统一 `Signal` 放入 admission。unknown CID 使用 image 大小预算下载；如果验证后的 root 实际是 metadata，engine 会继续提取并预热其中的 `ipfs://` image CID。它不响应对方 want、不发送 unsolicited block、不证明对方持有或缺少内容，也不创建 token ownership。
 
-    PREHEAT_WANT_FEED=1
+    INTAKE_WANTFEED_ENABLED=1
     # 可选：只连接观察、不参与 outbound race 的 peer 多地址
     ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 
@@ -186,7 +186,7 @@ v0.1.6 起，若宿主机 ip -4 addr show docker0 显示主地址为 172.17.0.1�
 
     docker compose run --rm --no-deps -T --entrypoint python accelerator settings.py
 
-成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。KUBO_API 和 KUBO_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。PREHEAT_ADS 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
+成功输出 configuration OK。失败时按 field 修正 .env 或覆盖它的宿主机同名变量，端点重复时查看 conflicts_with。KUBO_API 和 KUBO_GATEWAY 需要带 http:// 和端口，使用回环地址或已启用的 docker0 地址，不填 /api/v0、/ipfs、容器名或监听通配地址。API_PORT 使用 1024 到 65535。INTAKE_IPNI_ENABLED 使用 0 或 1。修改后再次校验，通过后执行 docker compose up -d accelerator 使配置生效。若出现 waiting_for_kubo，说明已进入节点连通性检查。
 
 ## 加速器自己的 Bitswap 连接
 
@@ -229,7 +229,7 @@ connected 只表示连接在线。verified_wins 是该源最先返回并通过�
 
 ## 边界与运维
 
-PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。PREHEAT_ADS=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
+PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.image，metadata 自身仍需使用根 CID。直接访问外部 Gateway 时，不会触发旧内嵌网关的 /v1/demand 回调或返回 X-Accelerator-Flight。利用已有节点内已写入的块和 Kubo 自身请求合并，实际速度以现场验收为准。INTAKE_IPNI_ENABLED=1 打开有界广告探测，发生限流则停止可选任务。其磁盘检查仅能看到容器状态卷，需独立监控外部 IPFS 磁盘。
 
 停止使用 docker compose down，保留状态卷。停止加速器不会清理外部节点的 pin；不要用 down -v 清理业务数据。更换节点时设置新的 COMPOSE_PROJECT_NAME 避免旧映射和去重记录影响新节点。v0.4.0-rc.5 仅用于试点，尚未稳定达到全量 P50 < 200 ms。
 
@@ -252,7 +252,7 @@ docker compose build accelerator
 docker compose --profile ab run --rm --no-deps ab
 ```
 
-默认订阅 PREHEAT_BSC_WSS 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），并发随 endpoint 数收缩，双臂仍最多 4 对，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对配置的网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码；不跟随 HTTP redirect。
+默认订阅 INTAKE_BSC_FLAP_WSS_ENDPOINT 的 Flap 创建事件 120 秒，不要求开启 BSC 预热。单次改成 60 秒可执行 `docker compose --profile ab run --rm --no-deps -e AB_SECONDS=60 ab`。窗口从订阅成功起算，结束后等待在途请求。单路两跳共用 AB_TIMEOUT（默认 5 秒），并发随 endpoint 数收缩，双臂仍最多 4 对，超载计入 busy。仅支持根 CID，metadata 最多 1 MiB，图片最多 32 MiB。只对配置的网关发 GET，可能填充节点缓存。图片校验文件头和 raw CID 摘要，无像素解码；不跟随 HTTP redirect。
 
 A 使用 KUBO_GATEWAY，B 使用 127.0.0.1 上的 GATEWAY_PORT。同一事件去重后各路并发，各自解析 metadata 并下载原图。若共享 Kubo，预热及回源可同时帮助两边，结果只反映入口差异。可用 AB_BASELINE 指向另一独立本机 Kubo 网关做隔离对照，沿用回环或 docker0 地址限制。
 
@@ -299,7 +299,7 @@ docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-iso
 APP_MODE=full
 GATEWAY_PORT=7001
 GATEWAY_MODE=standard
-PREHEAT_LOGO=1
+ACQ_LOGO_PREWARM_ENABLED=1
 GATEWAY_LOGO_SIZE=240
 GATEWAY_LOGO_QUALITY=80
 GATEWAY_PINATA_ENABLED=1
@@ -321,7 +321,7 @@ GATEWAY_PINATA_RPM=60
 
 在 Logo 专用节点设置 GATEWAY_MODE=aggressive 即可沿用业务原来的 /ipfs/ URL。原 Kubo 的 KUBO_GATEWAY 和 RPC 不受影响。切换时请清理业务反代缓存或换缓存命名空间。增强结果不能作为原图 CID 的字节证明。混合用途的节点请保留 standard。回退时改回 standard 并重新创建 accelerator。
 
-增强入口先查共同的内存缓存和在途任务。已识别图片优先向 Pinata 请求缩略图。首次收到未知 CID 时直接竞速读取内容，无串行 HEAD 探测，可能先取原图。Pinata 响应头标明或已读数据超过 128 KiB 且文件头确认图片格式时，中止原图并在配额允许时请求变体，额外计一次尝试。Go 引擎通过内部 Unix socket 提供原有 Kubo、Bitswap 路径，公开端口不暴露管理 API。metadata 支持 1 MiB 内的 JSON 对象、raw 或规范单块 UnixFS File，校验后按原字节返回，解析 image 字段的根 CID 并预取。客户端继续用相同前缀读取图片即可。PREHEAT_LOGO=1 额外在 Solana、BSC 事件入队时触发预取，不要求先有用户请求。
+增强入口先查共同的内存缓存和在途任务。已识别图片优先向 Pinata 请求缩略图。首次收到未知 CID 时直接竞速读取内容，无串行 HEAD 探测，可能先取原图。Pinata 响应头标明或已读数据超过 128 KiB 且文件头确认图片格式时，中止原图并在配额允许时请求变体，额外计一次尝试。Go 引擎通过内部 Unix socket 提供原有 Kubo、Bitswap 路径，公开端口不暴露管理 API。metadata 支持 1 MiB 内的 JSON 对象、raw 或规范单块 UnixFS File，校验后按原字节返回，解析 image 字段的根 CID 并预取。客户端继续用相同前缀读取图片即可。ACQ_LOGO_PREWARM_ENABLED=1 额外在 Solana、BSC 事件入队时触发预取，不要求先有用户请求。
 
 图片输出首帧 WebP，保留比例，最长边默认 240（32–512），质量默认 80（1–100）。本地解码支持 JPEG、PNG、GIF、WebP，原图读取限 16 MiB、1600 万像素，Pinata 未知类型限 4 MiB，变体限 512 KiB。两阶段内存缓存合计 1024 条、32 MiB。检查响应头 X-Content-Kind（metadata、logo、original）、X-Accelerator-Winner 和 X-Accelerator-Flight（new、join、hit）。增强路径 winner=kubo 表示本地 Go 引擎，可能由 Bitswap 提供，需结合 gateway_read 判断。增强结果使用独立 ETag，Range 针对实际返回的表示。无法处理时会再次尝试原始路径，可能返回原图或增加等待时间，业务应检查 Content-Type。遇到限流或原图也取不到仍可能失败。
 
@@ -356,18 +356,21 @@ GATEWAY_PINATA_RPM=60
 |IPFS_GATEWAY|KUBO_GATEWAY|
 |IPFS_ALLOW_DOCKER0|KUBO_ALLOW_DOCKER0|
 |IPFS_ACCELERATION_MODE|GATEWAY_MODE|
-|ENABLE_SOLANA|PREHEAT_SOLANA|
-|PUMPPORTAL_WS|PREHEAT_PUMPDEV_WSS|
-|SOLANA_WSS|PREHEAT_SOLANA_WSS|
-|SOLANA_GRPC_ENDPOINT|PREHEAT_SOLANA_GRPC_ENDPOINT|
-|SOLANA_GRPC_TOKEN|PREHEAT_SOLANA_GRPC_TOKEN|
-|ENABLE_BSC|PREHEAT_BSC|
-|ENABLE_FLAP|PREHEAT_FLAP|
-|ENABLE_SHRINE|PREHEAT_SHRINE|
-|ENABLE_FOURMEME|PREHEAT_FOURMEME|
-|BSC_RPC|PREHEAT_BSC_RPC|
-|BSC_WSS|PREHEAT_BSC_WSS|
-|LOGO_PREHEAT|PREHEAT_LOGO|
+|PREHEAT_SOLANA / ENABLE_SOLANA|INTAKE_SOLANA_ENABLED|
+|PREHEAT_PUMPDEV_WSS / PUMPPORTAL_WS|INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT|
+|PREHEAT_SOLANA_WSS / SOLANA_WSS|INTAKE_SOLANA_LOGS_WSS_ENDPOINT|
+|PREHEAT_SOLANA_GRPC_ENDPOINT / SOLANA_GRPC_ENDPOINT|INTAKE_SOLANA_GRPC_ENDPOINT|
+|PREHEAT_SOLANA_GRPC_TOKEN / SOLANA_GRPC_TOKEN|INTAKE_SOLANA_GRPC_TOKEN|
+|PREHEAT_BSC / ENABLE_BSC|INTAKE_BSC_ENABLED|
+|PREHEAT_FLAP / ENABLE_FLAP|INTAKE_BSC_FLAP_ENABLED|
+|PREHEAT_SHRINE / ENABLE_SHRINE|INTAKE_BSC_SHRINE_ENABLED|
+|PREHEAT_FOURMEME / ENABLE_FOURMEME|INTAKE_BSC_FOURMEME_ENABLED|
+|PREHEAT_BSC_NEWBLOCK / ENABLE_BSC_NEWBLOCK|INTAKE_BSC_NEWBLOCK_ENABLED|
+|PREHEAT_BSC_NEWBLOCK_TARGET / BSC_NEWBLOCK_TARGET|INTAKE_BSC_NEWBLOCK_TARGET|
+|PREHEAT_BSC_RPC / BSC_RPC|INTAKE_BSC_FLAP_RPC_ENDPOINT|
+|PREHEAT_BSC_WSS / BSC_WSS|INTAKE_BSC_FLAP_WSS_ENDPOINT|
+|BSC_FLAP_STALL_SECONDS|INTAKE_BSC_FLAP_STALL_SECONDS|
+|PREHEAT_LOGO / LOGO_PREHEAT|ACQ_LOGO_PREWARM_ENABLED|
 |LOGO_SIZE|GATEWAY_LOGO_SIZE|
 |LOGO_QUALITY|GATEWAY_LOGO_QUALITY|
 |ENABLE_PINATA|GATEWAY_PINATA_ENABLED|
@@ -383,8 +386,9 @@ GATEWAY_PINATA_RPM=60
 |ENABLE_FILEBASE_FALLBACK|GATEWAY_FILEBASE_FALLBACK|
 |ENABLE_LEAF_FALLBACK|GATEWAY_LEAF_FALLBACK|
 |ENABLE_DAG_HTTP|GATEWAY_DAG_HTTP|
-|ENABLE_ADS|PREHEAT_ADS|
-|ENABLE_WANT_FEED|PREHEAT_WANT_FEED|
+|PREHEAT_ADS / ENABLE_ADS|INTAKE_IPNI_ENABLED|
+|PREHEAT_AD_IMAGES|ACQ_IPNI_IMAGE_WRITEBACK_ENABLED|
+|PREHEAT_WANT_FEED / ENABLE_WANT_FEED|INTAKE_WANTFEED_ENABLED|
 |ACCELERATOR_OBSERVE_PEERS|ENGINE_OBSERVE_PEERS|
 |LOGO_PORT|LEGACY_LOGO_PORT|
 |LOGO_METADATA|LEGACY_LOGO_METADATA|
@@ -419,6 +423,6 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 
 ### 可选的公告原图预热
 
-在 PREHEAT_ADS=1 且预热模式有效时，PREHEAT_AD_IMAGES=1 允许公告探测器把单块 raw 图片直接写入本地 Kubo。默认值为 0。仍需按代币元数据里的精确 CID 读取，预热不建立代币和图片之间的绑定。
+在 INTAKE_IPNI_ENABLED=1 且预热模式有效时，ACQ_IPNI_IMAGE_WRITEBACK_ENABLED=1 允许公告探测器把单块 raw 图片直接写入本地 Kubo。默认值为 0。仍需按代币元数据里的精确 CID 读取，预热不建立代币和图片之间的绑定。
 
 开启后，现有探测的 HTTP Range 上限从 4 KiB 增至 256 KiB，先读取 4 KiB，仅对 JPEG、PNG、WebP、GIF 文件头继续读取。不会为图片再向外部发第二次请求。网关可能提前发送更多数据。完整块的 SHA-256、首帧解码、1600 万像素限制和写回 CID 均须通过。跳过分块文件、目录和 SVG。使用独立的 12 项队列、1 个本地写入线程和 3 秒排队时限。未 pin，留存时间取决于 Kubo GC。该路径直接提交已取得的原始块，不走引擎取块任务。检查 advertisements 日志中的 direct_image_written、direct_image_bytes、direct_image_failed 等计数。written 只代表写回成功，不代表命中新币。关闭此开关并重建预热服务可恢复原探测策略。

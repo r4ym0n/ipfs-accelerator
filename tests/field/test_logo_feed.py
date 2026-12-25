@@ -12,15 +12,15 @@ CID='QmZYmLms9sLo6GU6tcZAbBxQzffRPmzLarXwq3LPRftqGM'
 CID2='QmdY2JwMcMLKGHF7ZwEXcMBqsaCzK3dJZSgrGnHYK12aeg'
 
 def test_disabled(monkeypatch):
-    monkeypatch.setenv('LOGO_PREHEAT','1')
+    monkeypatch.setenv('ACQ_LOGO_PREWARM_ENABLED','1')
     monkeypatch.setenv('LOGO_METADATA','0')
     assert logo_feed.configured() is None
     monkeypatch.setenv('LOGO_METADATA','1')
-    monkeypatch.setenv('LOGO_PREHEAT','0')
+    monkeypatch.setenv('ACQ_LOGO_PREWARM_ENABLED','0')
     assert logo_feed.configured() is None
 
 def test_admission(tmp_path,monkeypatch):
-    monkeypatch.setenv('LOGO_PREHEAT','1')
+    monkeypatch.setenv('ACQ_LOGO_PREWARM_ENABLED','1')
     monkeypatch.setenv('LOGO_METADATA','1')
     q=queue.Queue(5)
     store=service.FieldStore(str(tmp_path/'f.db'))

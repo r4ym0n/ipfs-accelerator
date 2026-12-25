@@ -85,14 +85,14 @@ def test_diagnostics_no_values(monkeypatch, capsys):
     import start
     for name, value in dict(IPFS_API='http://127.0.0.1:5001/api/v0',
                             IPFS_GATEWAY='http://localhost:8080', API_PORT='8080',
-                            ENABLE_FEED='true',ENABLE_ADS='bad_flag_value').items():
+                            ENABLE_FEED='true',INTAKE_IPNI_ENABLED='bad_flag_value').items():
         monkeypatch.setenv(name,value)
     monkeypatch.setattr(start.os, 'umask', lambda _: None)
     assert start.run()==2
     raw=capsys.readouterr().out
     assert '/api/v0' not in raw and 'bad_flag_value' not in raw
     rows={x['field']:x for x in map(json.loads,raw.splitlines())}
-    assert set(rows)=={'IPFS_API','API_PORT','ENABLE_FEED','ENABLE_ADS'}
+    assert set(rows)=={'IPFS_API','API_PORT','ENABLE_FEED','INTAKE_IPNI_ENABLED'}
     assert rows['API_PORT']['conflicts_with']=='IPFS_GATEWAY'
 
 

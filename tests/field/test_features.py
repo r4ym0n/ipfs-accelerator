@@ -27,17 +27,17 @@ def test_default_and_shared(configured):
 
 
 def test_unified_without_feed(configured):
-    x = configured(ENABLE_FEED='0', ENABLE_ADS='1', ENABLE_GATEWAY='1',
-                   LOGO_PREHEAT='1', ENABLE_PINATA='1', PINATA_HOST='example.mypinata.cloud',
+    x = configured(ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1', ENABLE_GATEWAY='1',
+                   ACQ_LOGO_PREWARM_ENABLED='1', ENABLE_PINATA='1', PINATA_HOST='example.mypinata.cloud',
                    PINATA_RPM='0', ENABLE_DAG_HTTP='1')
     assert x['gateway']['ipfs_v2'] and not x['gateway']['pinata_http']
     assert x['preheat'] == dict(ads=True, sources=[], logo_target='off')
-    assert set(x['inactive']) == {'LOGO_PREHEAT', 'ENABLE_PINATA', 'ENABLE_DAG_HTTP'}
+    assert set(x['inactive']) == {'ACQ_LOGO_PREWARM_ENABLED', 'ENABLE_PINATA', 'ENABLE_DAG_HTTP'}
     assert 'mypinata' not in str(x)
 
 
 def test_combined_routes(configured):
-    x = configured(ENABLE_GATEWAY='1', ENABLE_BSC='1', BSC_WSS='', LOGO_PREHEAT='1',
+    x = configured(ENABLE_GATEWAY='1', INTAKE_BSC_ENABLED='1', INTAKE_BSC_FLAP_WSS_ENDPOINT='', ACQ_LOGO_PREWARM_ENABLED='1',
                    IPFS_ACCELERATION_MODE='aggressive', ENABLE_PINATA='1',
                    PINATA_HOST='example.mypinata.cloud', ENABLE_FILEBASE_FALLBACK='1',
                    ENABLE_DAG_HTTP='1', ENABLE_LEAF_FALLBACK='1')
@@ -48,7 +48,7 @@ def test_combined_routes(configured):
 
 
 def test_legacy_target(configured):
-    x = configured(LOGO_PREHEAT='1', LOGO_METADATA='1', ENABLE_PINATA='1')
+    x = configured(ACQ_LOGO_PREWARM_ENABLED='1', LOGO_METADATA='1', ENABLE_PINATA='1')
     assert x['preheat']['logo_target'] == 'legacy_target'
     assert x['inactive'] == {'ENABLE_PINATA': 'gateway_disabled'}
 
@@ -63,8 +63,8 @@ def test_invalid_engine_config(configured, name, value):
 
 
 def test_runtime_argv_is_explicit():
-    argv = service.runtime_argv({'ENABLE_FEED': '1', 'ENABLE_BSC': '1', 'ENABLE_SOLANA': '0',
-                                 'PUMPPORTAL_WS': 'wss://one.example,wss://two.example'})
+    argv = service.runtime_argv({'ENABLE_FEED': '1', 'INTAKE_BSC_ENABLED': '1', 'INTAKE_SOLANA_ENABLED': '0',
+                                 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT': 'wss://one.example,wss://two.example'})
     assert argv[argv.index('--pumpportal-ws') + 1] == 'wss://one.example,wss://two.example'
     assert '--no-enable-solana' in argv and '--no-enable-robinhood' in argv
     assert '--enable-bsc' in argv
@@ -76,11 +76,11 @@ def test_runtime_argv_is_explicit():
 
 
 def test_multiple_solana_websockets(configured):
-    x = configured(PUMPPORTAL_WS='wss://one.example,wss://two.example')
+    x = configured(INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT='wss://one.example,wss://two.example')
     assert x['preheat']['sources'] == ['pumpdev', 'pumpdev_2']
     with pytest.raises(settings.ConfigError) as err:
-        configured(PUMPPORTAL_WS='wss://one.example,,wss://two.example')
-    assert err.value.issues[0]['field'] == 'PUMPPORTAL_WS'
+        configured(INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT='wss://one.example,,wss://two.example')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT'
 
 
 @pytest.mark.parametrize('mode,gw,sources,ads', [
@@ -90,7 +90,7 @@ def test_multiple_solana_websockets(configured):
     ('auto', False, [], True),
 ])
 def test_app_mode(configured, mode, gw, sources, ads):
-    x = configured(APP_MODE=mode, ENABLE_GATEWAY='0', ENABLE_FEED='0', ENABLE_ADS='1')
+    x = configured(APP_MODE=mode, ENABLE_GATEWAY='0', ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1')
     assert x['gateway']['ipfs_v2'] is gw
     assert x['preheat']['sources'] == sources
     assert x['preheat']['ads'] is ads
@@ -114,8 +114,12 @@ def test_compose_template_coverage():
     advanced = keys('.env.advanced.example')
     assert len(common) == len(set(common)) == 20
     assert not set(common).intersection(advanced)
-    referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', (root / 'compose.yaml').read_text()))
+    compose_text = (root / 'compose.yaml').read_text()
+    referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', compose_text))
     assert set(common + advanced) - referenced == {'COMPOSE_PROJECT_NAME'}
+    assert not re.search(r'PREHEAT_[A-Z0-9]', compose_text)
+    assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.example').read_text())
+    assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.advanced.example').read_text())
 
 
 def test_pinata_domain_required_for_traffic(configured):
@@ -127,7 +131,7 @@ def test_pinata_domain_required_for_traffic(configured):
 
 
 def test_compose_default_and_gateway_override(configured):
-    x = configured(APP_MODE='auto', ENABLE_GATEWAY='', ENABLE_FEED='', ENABLE_ADS='1')
+    x = configured(APP_MODE='auto', ENABLE_GATEWAY='', ENABLE_FEED='', INTAKE_IPNI_ENABLED='1')
     assert x['app_mode'] == 'full'
     assert x['gateway']['ipfs_v2'] and x['preheat']['ads']
     x = configured(APP_MODE='gateway')
@@ -149,25 +153,25 @@ def test_documented_defaults():
 
 
 def test_solana_ws_sources_and_validation(configured):
-    x = configured(PUMPPORTAL_WS='wss://one.example,wss://two.example',
-                   SOLANA_WSS='wss://sol-one.example,wss://sol-two.example')
+    x = configured(INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT='wss://one.example,wss://two.example',
+                   INTAKE_SOLANA_LOGS_WSS_ENDPOINT='wss://sol-one.example,wss://sol-two.example')
     assert x['preheat']['sources'] == ['pumpdev', 'pumpdev_2', 'solana_logs', 'solana_logs_2']
     with pytest.raises(settings.ConfigError) as err:
-        configured(SOLANA_WSS='wss://sol-one.example,,wss://sol-two.example')
-    assert err.value.issues[0]['field'] == 'SOLANA_WSS'
+        configured(INTAKE_SOLANA_LOGS_WSS_ENDPOINT='wss://sol-one.example,,wss://sol-two.example')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_LOGS_WSS_ENDPOINT'
     with pytest.raises(settings.ConfigError) as err:
-        configured(PUMPPORTAL_WS='wss://user@sol.example', SOLANA_WSS='wss://sol-one.example')
-    assert err.value.issues[0]['field'] == 'PUMPPORTAL_WS'
+        configured(INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT='wss://user@sol.example', INTAKE_SOLANA_LOGS_WSS_ENDPOINT='wss://sol-one.example')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT'
 
 
 def test_solana_grpc_sources_and_validation(configured):
-    x = configured(SOLANA_GRPC_ENDPOINT='https://grpc-one.example,https://grpc-two.example:443',
-                   SOLANA_GRPC_TOKEN='token')
+    x = configured(INTAKE_SOLANA_GRPC_ENDPOINT='https://grpc-one.example,https://grpc-two.example:443',
+                   INTAKE_SOLANA_GRPC_TOKEN='token')
     assert x['preheat']['sources'][-2:] == ['solana_grpc', 'solana_grpc_2']
     assert 'token' not in str(x)
     with pytest.raises(settings.ConfigError) as err:
-        configured(SOLANA_GRPC_ENDPOINT='https://grpc-one.example', SOLANA_GRPC_TOKEN='')
-    assert err.value.issues[0]['field'] == 'SOLANA_GRPC_TOKEN'
+        configured(INTAKE_SOLANA_GRPC_ENDPOINT='https://grpc-one.example', INTAKE_SOLANA_GRPC_TOKEN='')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_GRPC_TOKEN'
     with pytest.raises(settings.ConfigError) as err:
-        configured(SOLANA_GRPC_ENDPOINT='https://user@grpc-one.example', SOLANA_GRPC_TOKEN='token')
-    assert err.value.issues[0]['field'] == 'SOLANA_GRPC_ENDPOINT'
+        configured(INTAKE_SOLANA_GRPC_ENDPOINT='https://user@grpc-one.example', INTAKE_SOLANA_GRPC_TOKEN='token')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_GRPC_ENDPOINT'

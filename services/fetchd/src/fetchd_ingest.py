@@ -435,7 +435,7 @@ def flap_candidate_from_log(ev):
 class BscFlapSource(PollingSource):
     source_spec = SourceSpec("bsc", "rpc_poll", ((KIND_TOKEN_EVENT, TRUST_CONFIRMED),))
 
-    def __init__(self, q, store, rpc_url=BSC_RPC, interval=0.35, lookback=1200):
+    def __init__(self, q, store, rpc_url=DEFAULT_BSC_RPC, interval=0.35, lookback=1200):
         self.rpc_url = rpc_url
         self.lookback = lookback
         self.next_from = None

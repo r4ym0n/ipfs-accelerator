@@ -57,16 +57,16 @@ def test_sources(monkeypatch):
     args=SimpleNamespace(bsc_wss='wss://example.org',shrine_bnb_ws='',enable_fourmeme=False)
     def names():
         return [s.name for s in bsc.sources(args,None,None,None,None)]
-    monkeypatch.setenv('ENABLE_FLAP','1')
+    monkeypatch.setenv('INTAKE_BSC_FLAP_ENABLED','1')
     assert names()==['bsc-flap-ws']
     args.bsc_wss='wss://one.example,wss://two.example,wss://one.example'
     assert names()==['bsc-flap-ws','bsc-flap-ws-2']
     args.bsc_wss=''
     assert names()==['bsc-flap-rpc']
     args.enable_fourmeme=True
-    monkeypatch.setenv('ENABLE_FLAP','0')
+    monkeypatch.setenv('INTAKE_BSC_FLAP_ENABLED','0')
     assert names()==['fourmeme']
-    monkeypatch.setenv('ENABLE_BSC_NEWBLOCK','1')
+    monkeypatch.setenv('INTAKE_BSC_NEWBLOCK_ENABLED','1')
     assert names()==['fourmeme','bsc-newblock']
 
 
@@ -81,36 +81,36 @@ def test_sources_register_metadata_prewarmer(tmp_path):
 
 def test_disabled_and_invalid(monkeypatch):
     for k,v in dict(IPFS_API='http://localhost:5001',IPFS_GATEWAY='http://localhost:8080',
-                    ENABLE_BSC='0',ENABLE_FEED='1',BSC_WSS='http://wrong').items():
+                    INTAKE_BSC_ENABLED='0',ENABLE_FEED='1',INTAKE_BSC_FLAP_WSS_ENDPOINT='http://wrong').items():
         monkeypatch.setenv(k,v)
     settings.config()
-    monkeypatch.setenv('ENABLE_BSC','1')
+    monkeypatch.setenv('INTAKE_BSC_ENABLED','1')
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
-    assert err.value.issues[0]['field']=='BSC_WSS'
-    monkeypatch.setenv('BSC_WSS','wss://one.example,wss://two.example')
+    assert err.value.issues[0]['field']=='INTAKE_BSC_FLAP_WSS_ENDPOINT'
+    monkeypatch.setenv('INTAKE_BSC_FLAP_WSS_ENDPOINT','wss://one.example,wss://two.example')
     settings.config()
     assert settings.effective_features()['preheat']['sources'] == ['pumpdev','flap_ws','flap_ws_2']
-    monkeypatch.setenv('BSC_WSS','wss://one.example,,wss://two.example')
+    monkeypatch.setenv('INTAKE_BSC_FLAP_WSS_ENDPOINT','wss://one.example,,wss://two.example')
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
-    assert err.value.issues[0]['field']=='BSC_WSS'
+    assert err.value.issues[0]['field']=='INTAKE_BSC_FLAP_WSS_ENDPOINT'
 
 
 def test_newblock_settings_validation(monkeypatch):
     for k, v in dict(IPFS_API='http://127.0.0.1:5001', IPFS_GATEWAY='http://127.0.0.1:8080',
-                     ENABLE_FEED='1', ENABLE_BSC='1', ENABLE_FLAP='0', ENABLE_BSC_NEWBLOCK='1').items():
+                     ENABLE_FEED='1', INTAKE_BSC_ENABLED='1', INTAKE_BSC_FLAP_ENABLED='0', INTAKE_BSC_NEWBLOCK_ENABLED='1').items():
         monkeypatch.setenv(k, v)
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
-    assert err.value.issues[0]['field'] == 'BSC_NEWBLOCK_TARGET'
-    monkeypatch.setenv('BSC_NEWBLOCK_TARGET', 'enode://' + 'ab' * 64 + '@127.0.0.1:30311')
+    assert err.value.issues[0]['field'] == 'INTAKE_BSC_NEWBLOCK_TARGET'
+    monkeypatch.setenv('INTAKE_BSC_NEWBLOCK_TARGET', 'enode://' + 'ab' * 64 + '@127.0.0.1:30311')
     settings.config()
     assert 'newblock' in settings.effective_features()['preheat']['sources']
-    monkeypatch.setenv('BSC_NEWBLOCK_TARGET', 'enode://bad@127.0.0.1:30311')
+    monkeypatch.setenv('INTAKE_BSC_NEWBLOCK_TARGET', 'enode://bad@127.0.0.1:30311')
     with pytest.raises(settings.ConfigError) as err:
         settings.config()
-    assert err.value.issues[0]['field'] == 'BSC_NEWBLOCK_TARGET'
+    assert err.value.issues[0]['field'] == 'INTAKE_BSC_NEWBLOCK_TARGET'
 
 
 def test_stall_watchdog_and_live_parallel_source(tmp_path, monkeypatch):

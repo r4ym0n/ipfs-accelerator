@@ -104,4 +104,4 @@ Signal {
 
 新增输入源不得直接修改 acquisition 核心、创建私有去重队列，或直接执行完整 download/pin 逻辑；IPNI probe 的有界分类和已验证单块写回是当前显式记录的过渡优化，不能推广到其他 source。注册后的 source 只能发送自己 `SourceSpec` 声明过的 kind/trust 组合；未声明形状属于 adapter bug，会在 admission 被拒绝并计数，不进入去重、绑定或下载。这样第一层才能横向扩展，而第二、第三层保持稳定。
 
-第一层当前 source 矩阵、启用配置和测量结论见 [Intake 能力手册](INTAKE.md)。
+配置命名跟随同一边界：source 与 admission 使用 `INTAKE_*`，Acquisition 的产品级预热/写回开关使用 `ACQ_*`；`ENGINE_*` 只保留给底层 transport、peer、cache 和高级调优实现细节。第一层当前 source 矩阵、启用配置和测量结论见 [Intake 能力手册](INTAKE.md)。

@@ -771,7 +771,7 @@ def test_solana_grpc_sources_require_token_and_name_endpoints():
     try:
         fetchd.solana_grpc_sources(args, None, None)
     except ValueError as exc:
-        assert "SOLANA_GRPC_TOKEN" in str(exc)
+        assert "INTAKE_SOLANA_GRPC_TOKEN" in str(exc)
     else:
         raise AssertionError("missing token must fail fast")
     assert fetchd.solana_grpc_sources(SimpleNamespace(solana_grpc="", solana_grpc_token=""), None, None) == []

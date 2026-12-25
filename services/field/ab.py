@@ -291,7 +291,7 @@ def summarize(pairs, names=None):
 
 class Benchmark(bsc.Feed):
     def __init__(self, endpoints, seconds, timeout):
-        args = SimpleNamespace(bsc_wss=(bsc.ws_urls(os.environ['BSC_WSS']) or [''])[0])
+        args = SimpleNamespace(bsc_wss=(bsc.ws_urls(os.environ['INTAKE_BSC_FLAP_WSS_ENDPOINT']) or [''])[0])
         super().__init__('ab-flap', args, None, None, service.root)
         self.endpoints, self.seconds, self.timeout = list(endpoints), seconds, timeout
         self.names = tuple(ep.name for ep in self.endpoints)
@@ -387,7 +387,7 @@ def main():
         seconds, timeout = int(os.getenv('AB_SECONDS','120')), int(os.getenv('AB_TIMEOUT','5'))
         if not 1 <= seconds <= 3600 or not 1 <= timeout <= 60:
             raise ValueError()
-        if not (bsc.ws_urls(os.environ['BSC_WSS']) or [''])[0].startswith('wss://'):
+        if not (bsc.ws_urls(os.environ['INTAKE_BSC_FLAP_WSS_ENDPOINT']) or [''])[0].startswith('wss://'):
             raise ValueError()
         start = dict(endpoints={ep.name:ep.display for ep in endpoints}, **extra)
         if len(endpoints) == 2:
@@ -398,7 +398,7 @@ def main():
             with socket.create_connection((ep.host,port), timeout=3):
                 pass
     except (ValueError,KeyError):
-        emit('ab_config_error','ERROR',hint='check AB_ENDPOINTS/gateway endpoints, BSC_WSS, AB_SECONDS and AB_TIMEOUT')
+        emit('ab_config_error','ERROR',hint='check AB_ENDPOINTS/gateway endpoints, INTAKE_BSC_FLAP_WSS_ENDPOINT, AB_SECONDS and AB_TIMEOUT')
         return 2
     except OSError:
         emit('ab_unreachable','ERROR',arm=ep.name,hint='check endpoints, AB_ALLOW_REMOTE and GATEWAY_PORT')
