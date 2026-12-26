@@ -845,3 +845,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R268 · 流式 CAR 验证与写回重叠](rounds/R268.md)
 
 2026-12-26 UTC。VM 用同一 embedded Kubo/accelerator steady-state harness 对比 12 个唯一 4MiB/18-block CAR：HTTP CAR lane 从完整下载后验证写回改为 root-first 流式 hash/membership 验证和 `publishOnce` 写回，最终完整 DAG validation 不变。64KiB/2ms 限速 loopback upstream 第二轮 median 为 fetch 191.5→178 ms、after-fetch 7.5→1.5 ms、wall 199.915→180.84 ms，两臂 12/12 成功且 winner 均为 fallback CAR。采纳；乱序 CAR 正确但可能没有重叠收益，benchmark 是机制验证不是公网 percentile。
+
+## [R269 · readd 流式 leaf 构造与 speculative 写回](rounds/R269.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo、限速 loopback raw upstream 和 exact `origin/main` 对照二进制测量 pump upstream readd。CIDv1 raw-leaves fast path 在 256KiB chunk 完整后立即并行构造 leaf，并把 individually hash-verified leaf speculative 写入统一写回队列；最终 exact root 与完整 `validateLimit` 仍是成功边界。4,194,304-byte/17-block 对象 8/8 pair 有效，fetch median 143.5→138 ms、after-fetch 28→4 ms、wall 177.11→144.105 ms、paired median 快 28.815 ms。采纳为速度优先优化；CIDv1 non-raw mismatch 可能留下 valid-but-unrelated leaf 占用，CIDv0/嵌套仍走原 fallback，benchmark 是机制证据不是公网 percentile。
