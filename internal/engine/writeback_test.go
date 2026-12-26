@@ -88,6 +88,22 @@ func TestIncompleteFlightNeverServed(t *testing.T) {
 	}
 }
 
+func TestPipelineLatePublishAfterCloseReturnsError(t *testing.T) {
+	b := dag.NewRawNode([]byte("winner"))
+	f := &flight{ready: make(chan struct{}), started: time.Now()}
+	var late func(blocks.Block) error
+	f.pipeline(context.Background(), b.Cid(), func(push func(blocks.Block) error) ([]blocks.Block, string, error) {
+		late = push
+		return []blocks.Block{b}, "peer", push(b)
+	}, func(context.Context, blocks.Block) error { return nil })
+	if late == nil {
+		t.Fatal("publisher not captured")
+	}
+	if err := late(dag.NewRawNode([]byte("late"))); !errors.Is(err, errWritebackClosed) {
+		t.Fatal(err)
+	}
+}
+
 func TestPipelineWritesBlocksConcurrently(t *testing.T) {
 	leafs := make([]blocks.Block, 4)
 	for i := range leafs {

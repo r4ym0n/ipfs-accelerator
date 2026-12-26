@@ -17,6 +17,7 @@ import (
 var writeLog = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 var errNoBlock = retrieval.ErrNoBlock
+var errWritebackClosed = errors.New("writeback closed")
 
 const writebackWorkers = 4
 
@@ -25,6 +26,8 @@ const writebackWorkers = 4
 // A gateway reader waits for verified data. Warm callers wait for persistence.
 func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks.Block) error) ([]blocks.Block, string, error), store func(context.Context, blocks.Block) error) {
 	queue := make(chan blocks.Block, 65)
+	var queueMu sync.RWMutex
+	queueClosed := false
 	var drained sync.WaitGroup
 	var writeMu sync.Mutex
 	writeFailed := func() bool {
@@ -60,6 +63,11 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 		}()
 	}
 	bs, peer, err := fetch(func(b blocks.Block) error {
+		queueMu.RLock()
+		defer queueMu.RUnlock()
+		if queueClosed {
+			return errWritebackClosed
+		}
 		select {
 		case queue <- b:
 			return nil
@@ -71,7 +79,10 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	f.fetchTime = time.Since(f.started)
 	f.readyAt.Store(time.Now().UnixNano())
 	close(f.ready)
+	queueMu.Lock()
+	queueClosed = true
 	close(queue)
+	queueMu.Unlock()
 	drained.Wait()
 	f.elapsed = time.Since(f.started)
 	transfers := map[string]retrieval.PeerTransfer{}
