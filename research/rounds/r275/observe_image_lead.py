@@ -282,8 +282,9 @@ class ImageLeadFetcher:
 
 
 def endpoint_with_key(endpoint, api_key):
-    sep = "&" if urllib.parse.urlsplit(endpoint).query else "?"
-    return endpoint + sep + urllib.parse.urlencode({"api-key": api_key})
+    parts = urllib.parse.urlsplit(endpoint)
+    query = parts.query + ("&" if parts.query else "") + urllib.parse.urlencode({"api-key": api_key})
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 async def read_ack(ws, expected_id=1, timeout=10):
