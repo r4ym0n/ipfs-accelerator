@@ -252,3 +252,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R270](../../docs/rounds/R270.md) demand 冷读 trustless HTTP 竞速 benchmark，入口为 research/rounds/r270/bench_demand_race.py。
 - [R271](../../docs/rounds/R271.md) warm HTTP production-shaped 对照与 HTTP lane 流量记账；实时 harness 复用 research/rounds/r264/live_dynamic.py，分析入口为 research/rounds/r271/analyze_warm.py。
 - [R273](../../docs/rounds/R273.md) gateway 旧 Filebase fallback 硬切收口；验证入口为 internal/engine gateway/trustless 测试与 tests/field 配置测试。
+- [R275](../../docs/rounds/R275.md) Solana pre-execution intake 竞速与 image CID 领先量；入口为 research/rounds/r275/observe_image_lead.py、analyze_image_lead.py、analyze_source_race.py。

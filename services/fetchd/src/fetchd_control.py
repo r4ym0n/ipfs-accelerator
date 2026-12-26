@@ -16,6 +16,7 @@ if __package__:
                                 SolanaLogsWSSource, register_sources)
     from .fetchd_processor import EarlyRoots, worker
     from .fetchd_solana_grpc import SolanaGrpcSource
+    from .fetchd_solana_preprocessed import SolanaPreprocessedSource
     from .fetchd_store import Store
     from .fetchd_transport import wait_ipfs
 else:
@@ -25,6 +26,7 @@ else:
                                SolanaLogsWSSource, register_sources)
     from fetchd_processor import EarlyRoots, worker
     from fetchd_solana_grpc import SolanaGrpcSource
+    from fetchd_solana_preprocessed import SolanaPreprocessedSource
     from fetchd_store import Store
     from fetchd_transport import wait_ipfs
 
@@ -268,6 +270,7 @@ def parse_args(argv=None):
     ap.add_argument("--solana-wss", default=os.environ.get("INTAKE_SOLANA_LOGS_WSS_ENDPOINT", ""))
     ap.add_argument("--solana-grpc", default=os.environ.get("INTAKE_SOLANA_GRPC_ENDPOINT", ""))
     ap.add_argument("--solana-grpc-token", default=os.environ.get("INTAKE_SOLANA_GRPC_TOKEN", ""))
+    ap.add_argument("--solana-preprocessed-wss", default=os.environ.get("INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT", ""))
     ap.add_argument("--chord-base", default=os.environ.get("CHORD_BASE_URL", CHORD))
     ap.add_argument("--solana-interval", type=float, default=float(os.environ.get("SOLANA_INTERVAL", "10")))
     ap.add_argument("--robinhood-interval", type=float, default=float(os.environ.get("ROBINHOOD_INTERVAL", "60")))
@@ -291,7 +294,7 @@ def solana_ws_sources(args, q, store, source_cls=None, logs_source_cls=None):
     chain_urls = split_ws_urls(getattr(args, "solana_wss", ""))
     if not (urls or chain_urls):
         return []
-    early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana") if args.early_ws_roots else None
+    early = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="solana", store=store) if args.early_ws_roots else None
     if early and store is not None:
         store.register_metadata_prewarmer("solana", early)
     source_cls = source_cls or PumpPortalWSSource
@@ -327,9 +330,21 @@ def solana_grpc_sources(args, q, store, grpc_source_cls=None):
         out.append(source_cls(q, store, endpoint, token, name=name))
     return out
 
+def solana_preprocessed_sources(args, q, store, source_cls=None):
+    """Build optional paid Helius preprocessed speculative sources."""
+    urls = split_ws_urls(getattr(args, "solana_preprocessed_wss", ""))
+    if not urls:
+        return []
+    source_cls = source_cls or SolanaPreprocessedSource
+    out = []
+    for i, url in enumerate(urls):
+        name = "solana-preprocessed" if i == 0 else f"solana-preprocessed-{i + 1}"
+        out.append(source_cls(q, store, url, name=name))
+    return out
+
 def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana_source_cls=None,
-         solana_logs_source_cls=None, solana_grpc_source_cls=None, heartbeat_func=None, startup_func=None,
-         extra_source_factories=None):
+         solana_logs_source_cls=None, solana_grpc_source_cls=None, solana_preprocessed_source_cls=None,
+         heartbeat_func=None, startup_func=None, extra_source_factories=None):
     logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(),
                         format="%(asctime)s %(levelname)s %(name)s %(message)s")
     args = parse_args(argv)
@@ -341,7 +356,7 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
     processor_cls = processor_cls or Processor
     store = store_cls(args.state, metadata_cache_entries=args.metadata_cache_entries)
     if args.early_ws_roots and args.accelerator_socket:
-        store.speculative_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform")
+        store.speculative_hints = EarlyRoots(args.accelerator_socket, args.ipfs_api, source="platform", store=store)
     q = queue.Queue(maxsize=args.queue_size)
     started = time.time()
     for i in range(args.workers):
@@ -364,8 +379,10 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
         solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls,
                                            logs_source_cls=solana_logs_source_cls)
         solana_sources.extend(solana_grpc_sources(args, q, store, grpc_source_cls=solana_grpc_source_cls))
+        confirmed_sources = list(solana_sources)
+        solana_sources.extend(solana_preprocessed_sources(args, q, store, source_cls=solana_preprocessed_source_cls))
         sources.extend(solana_sources)
-        if args.solana_chord_poll or not solana_sources:
+        if args.solana_chord_poll or not confirmed_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,
                                              base_url=args.chord_base, delta=args.chord_delta))
     if args.enable_robinhood:

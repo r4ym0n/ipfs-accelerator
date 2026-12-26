@@ -9,15 +9,19 @@ if __package__:
     from .fetchd_core import (KIND_TOKEN_EVENT, PUMP_GATEWAY, PUMP_MINT_AUTHORITY, PUMP_PROGRAM,
                               TRUST_CONFIRMED, Signal, SourceSpec, b58encode, now_ms)
     from .fetchd_ingest import emit_signal
+    from .fetchd_solana_tx import (PUMP_CREATE_INSTRUCTION_DISCRIMINATOR,
+                                   PUMP_CREATE_V2_INSTRUCTION_DISCRIMINATOR)
 else:
     from fetchd_core import (KIND_TOKEN_EVENT, PUMP_GATEWAY, PUMP_MINT_AUTHORITY, PUMP_PROGRAM,
                              TRUST_CONFIRMED, Signal, SourceSpec, b58encode, now_ms)
     from fetchd_ingest import emit_signal
+    from fetchd_solana_tx import (PUMP_CREATE_INSTRUCTION_DISCRIMINATOR,
+                                  PUMP_CREATE_V2_INSTRUCTION_DISCRIMINATOR)
 
 log = logging.getLogger("fetchd")
 
-CREATE_INSTRUCTION_DISCRIMINATOR = bytes([24, 30, 200, 40, 5, 28, 7, 119])
-CREATE_V2_INSTRUCTION_DISCRIMINATOR = bytes([214, 144, 76, 236, 95, 139, 49, 180])
+CREATE_INSTRUCTION_DISCRIMINATOR = PUMP_CREATE_INSTRUCTION_DISCRIMINATOR
+CREATE_V2_INSTRUCTION_DISCRIMINATOR = PUMP_CREATE_V2_INSTRUCTION_DISCRIMINATOR
 CREATE_VARIANTS = {
     CREATE_INSTRUCTION_DISCRIMINATOR: ("create", 7),
     CREATE_V2_INSTRUCTION_DISCRIMINATOR: ("create_v2", 5),

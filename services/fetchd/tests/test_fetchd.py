@@ -12,6 +12,9 @@ import fetchd
 import fetchd_ingest
 import fetchd_processor
 import fetchd_transport
+import fetchd_control
+import fetchd_solana_preprocessed
+import fetchd_solana_tx
 
 CID = "bafkreibwjuzzns6yf4wytfr5nk6vujb4yja4iejff2k76nshn2z5jkmiy4"
 
@@ -46,6 +49,121 @@ def flap_data(ts=1770000000, token="0x000000000000000000000000000000000000abcd",
     ]
     return "0x" + "".join(words) + "".join(chunks)
 
+
+
+def shortvec(value):
+    out = b""
+    while True:
+        byte = value & 0x7f
+        value >>= 7
+        out += bytes([byte | (0x80 if value else 0)])
+        if not value:
+            return out
+
+
+def create_wire_data(uri="ipfs://" + CID, symbol="SYM"):
+    def field(text):
+        raw = text.encode()
+        return len(raw).to_bytes(4, "little") + raw
+    return (fetchd_solana_tx.PUMP_CREATE_INSTRUCTION_DISCRIMINATOR
+            + field("Name") + field(symbol) + field(uri) + b"c" * 32)
+
+
+def synthetic_create_tx(uri="ipfs://" + CID, version=None):
+    mint = b"m" * 32
+    pump = fetchd.b58decode(fetchd.PUMP_PROGRAM)
+    data = create_wire_data(uri)
+    message = b""
+    if version == 0:
+        message += b"\x80"
+    message += bytes([1, 0, 0])
+    message += shortvec(2) + mint + pump
+    message += b"b" * 32
+    message += shortvec(1)
+    message += bytes([1])
+    message += shortvec(1) + bytes([0])
+    message += shortvec(len(data)) + data
+    return shortvec(1) + b"s" * 64 + message, fetchd.b58encode(mint)
+
+
+def test_solana_wire_create_parser_legacy_and_v0():
+    for version in ("legacy", 0):
+        raw, mint = synthetic_create_tx(version=None if version == "legacy" else 0)
+        rows = fetchd_solana_tx.extract_pump_creates_from_wire_tx(raw)
+        assert len(rows) == 1
+        assert rows[0]["mint"] == mint
+        assert rows[0]["uri"] == "ipfs://" + CID
+        assert rows[0]["symbol"] == "SYM"
+        assert rows[0]["tx_version"] == version
+
+
+def test_preprocessed_source_declares_only_speculative_metadata(tmp_path):
+    import queue
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    source = fetchd_solana_preprocessed.SolanaPreprocessedSource(queue.Queue(), store, "wss://beta.helius-rpc.com/")
+    assert source.source_spec.signals == ((fetchd.KIND_METADATA, fetchd.TRUST_SPECULATIVE),)
+    assert not source.source_spec.binds_tokens
+    store.register_source(source.name, source.source_spec)
+    sig = fetchd.Signal(source.name, "solana", "mint", "mint", metadata_ref="ipfs://" + CID,
+                        kind=fetchd.KIND_METADATA, trust=fetchd.TRUST_SPECULATIVE)
+    assert store.validate_source_shape(sig)
+
+
+
+def test_ipfs_cat_bounds_http_response_read(monkeypatch):
+    reads = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            reads.append(n)
+            return b"x" * n
+
+    monkeypatch.setattr(fetchd_transport.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(ValueError, match="cat_too_large"):
+        fetchd.ipfs_cat("http://kubo.example", CID, max_bytes=16)
+    assert reads == [17]
+
+def test_preprocessed_frame_emits_speculative_metadata_to_prewarmer(tmp_path):
+    import queue
+
+    class HintSink:
+        def __init__(self):
+            self.calls = []
+
+        def offer_with_upstream(self, ref, upstream="", meta=True, kind=None):
+            self.calls.append((ref, upstream, meta, kind))
+            return True
+
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    sink = HintSink()
+    store.speculative_hints = sink
+    source = fetchd_solana_preprocessed.SolanaPreprocessedSource(queue.Queue(), store, "wss://beta.example")
+    store.register_source(source.name, source.source_spec)
+    tx, mint = synthetic_create_tx()
+    frame = b"\x01" + (11).to_bytes(8, "little") + b"f" * 64 + tx
+    source.handle_frame(frame, 123)
+    counters = store.snapshot()["counters"]
+    assert counters["solana-preprocessed_frames"] == 1
+    assert counters["solana-preprocessed_creates"] == 1
+    assert sink.calls == [("ipfs://" + CID, fetchd.PUMP_GATEWAY, True, None)]
+
+
+def test_preprocessed_error_redacts_endpoint_query_secret():
+    text = fetchd_solana_preprocessed.redacted_exception(
+        ValueError("bad wss://beta.example/?api-key=secret-value"),
+        "wss://beta.example/?api-key=secret-value")
+    assert "secret-value" not in text
+    assert "<redacted>" in text or "<redacted-query>" in text
+    text = fetchd_solana_preprocessed.redacted_exception(
+        ValueError("bad api-key=abc%2Bxyz"),
+        "wss://beta.example/?api-key=abc%2Bxyz")
+    assert "abc%2Bxyz" not in text and "abc+xyz" not in text
 
 def test_cid_from_ref():
     assert fetchd.cid_from_ref("ipfs://" + CID) == CID
@@ -693,6 +811,31 @@ def test_speculative_upstream_hint_reaches_engine_task():
     assert calls[-1][2]["kind"] == "unknown"
 
 
+
+def test_early_metadata_hint_parses_image_and_recursively_prewarms(tmp_path, monkeypatch):
+    import threading
+    image_cid = "bafkreiafbz2mckys6fnnllcj3bepycoyevx62dngkw5yf7akmli4tsdekq"
+    calls = []
+    done = threading.Event()
+
+    def send(path, api, cid, limit, timeout, **kwargs):
+        calls.append((cid, limit, kwargs))
+        if len(calls) >= 2:
+            done.set()
+        return fetchd.FetchResult(200, b"", 1, winner="direct", via="direct")
+
+    body = json.dumps({"image": "ipfs://" + image_cid}).encode()
+    monkeypatch.setattr(fetchd_processor, "ipfs_cat", lambda *args, **kwargs: body)
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    hints = fetchd.EarlyRoots("socket", "api", send=send, source="solana", store=store)
+    assert hints.offer_with_upstream("ipfs://" + CID, fetchd.PUMP_GATEWAY, meta=True)
+    assert done.wait(1)
+    assert calls[0][0] == CID and calls[0][1] == fetchd.MAX_META_BYTES
+    assert calls[1][0] == image_cid and calls[1][1] == fetchd.MAX_IMAGE_BYTES
+    assert calls[1][2]["upstream"] == fetchd.PUMP_GATEWAY
+    assert store.metadata_image(fetchd.cid_identity_key(CID)) == "ipfs://" + image_cid
+    assert store.snapshot()["counters"]["early_metadata_image_ok"] == 1
+
 def test_solana_ws_sources_accepts_comma_separated_endpoints():
     from types import SimpleNamespace
     args = SimpleNamespace(pumpportal_ws="wss://one.example,wss://two.example,,",
@@ -792,6 +935,36 @@ def test_solana_grpc_endpoint_validation():
         else:
             raise AssertionError(bad)
 
+
+
+def test_solana_preprocessed_sources_name_endpoints():
+    from types import SimpleNamespace
+    args = SimpleNamespace(solana_preprocessed_wss="wss://one.example,wss://two.example")
+    sources = fetchd.solana_preprocessed_sources(args, None, None)
+    assert [x.name for x in sources] == ["solana-preprocessed", "solana-preprocessed-2"]
+    assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example"]
+    assert sources[0].source_spec.signals == ((fetchd.KIND_METADATA, fetchd.TRUST_SPECULATIVE),)
+    assert fetchd.solana_preprocessed_sources(SimpleNamespace(solana_preprocessed_wss=""), None, None) == []
+
+
+def test_preprocessed_only_keeps_solana_chord_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetchd_control, "wait_ipfs", lambda *args, **kwargs: None)
+    class StopMain(Exception):
+        pass
+
+    seen = []
+
+    def startup(sources):
+        seen.extend(sources)
+        raise StopMain()
+
+    argv = ["--state", str(tmp_path / "state.sqlite"), "--workers", "0",
+            "--no-enable-bsc", "--no-enable-robinhood",
+            "--solana-preprocessed-wss", "wss://beta.example"]
+    with pytest.raises(StopMain):
+        fetchd.main(argv=argv, startup_func=startup, processor_cls=object)
+    assert any(isinstance(src, fetchd.SolanaChordSource) for src in seen)
+    assert any(isinstance(src, fetchd_solana_preprocessed.SolanaPreprocessedSource) for src in seen)
 
 def test_solana_ws_sources_registers_metadata_prewarmers(tmp_path):
     from types import SimpleNamespace

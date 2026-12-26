@@ -861,3 +861,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R273 · gateway 旧 Filebase fallback 硬切收口](rounds/R273.md)
 
 2026-12-26 UTC。VM 在 R271 后硬切删除 gateway 旧 Filebase raw/leaf/DAG fallback 与 `ENGINE_WARM_DAG_HTTP` recovery，只保留下载层 trustless HTTP race、独立专属 Pinata raw hedge 和 Kubo 读取。`GATEWAY_FILEBASE_FALLBACK` 语义收窄为 demand 冷读是否允许公共 Filebase lane；`GATEWAY_FILEBASE_FALLBACK_MS`、`GATEWAY_LEAF_FALLBACK`、`GATEWAY_DAG_HTTP`、`ENGINE_WARM_DAG_HTTP` 不再消费。engine 单测/race、43 项 field 配置测试和 diff 检查通过；新增 winner 映射测试，HTTP fallback/upstream 不再误标为 Bitswap。接受 engine busy 时不再有旧公共 Filebase 二级 fallback 的边缘变化，换取无重复竞速的简单 serving 状态机。
+
+## [R275 · Solana pre-execution intake 竞速与 image CID 领先量](rounds/R275.md)
+
+2026-12-27 UTC。VM 用同一 600 秒窗口同时观测 PumpDev、公共 Solana logs、Helius LaserStream logs/gRPC、`preprocessedSubscribe` 与 `preconfSubscribe`，并对 307 个首次使用 IPFS metadata 分别测量最早 source、PumpDev baseline、公共 logs baseline 的 metadata hash 校验与 image CID 解析。`preprocessed` 覆盖 confirmed/processed reference 414/430（96.28%），对 PumpDev 408/408 更早但 P50 只有 61.575ms；公共 Solana logs 比 PumpDev 慢 P50 1,197.783ms，不能混作 baseline。validated image CID 至少领先 PumpDev 500ms 的首次使用样本只有 1/307（0.33%），即使假设 metadata 获取零耗时也只有 1/307，证明 90%@500ms 无法靠链侧/pre-execution source 或单纯压下载达成；相对公共 logs 的对应命中是 156/307（50.81%）。repeat/copycat 62/62 命中但首次使用只有 1/307，必须分开报告。采纳可选付费 `INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT` 作为 `metadata/speculative` 预热源；不接入 preconf（5 条消息估算 1,500 credits）。下一步应测量上传/IPNI 可见→交易发送 gap，而不是继续堆链上订阅。
