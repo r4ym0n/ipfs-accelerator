@@ -159,6 +159,55 @@ def test_ipni_verified_image_root_enters_unified_admission(monkeypatch,tmp_path)
     assert ads.stats['intake_unbound_speculative'] == 1
 
 
+def test_ipni_tracker_dedupes_and_prefers_fresh_pages(monkeypatch):
+    ads.stats.clear()
+    tracker = ads.CandidateTracker(maxsize=8, seen_entries=16)
+    times = iter((100.0, 200.0))
+    monkeypatch.setattr(ads.time, 'time', lambda: next(times))
+    old = '1220' + ('%064x' % 1)
+    new = '1220' + ('%064x' % 2)
+    tracker.offer_page({'mh': [old], 'ad': 'a', 'page': 0})
+    tracker.offer_page({'mh': [new, old], 'ad': 'b', 'page': 0})
+    assert tracker.get(0)['mh'] == new
+    assert tracker.get(0)['mh'] == old
+    assert ads.stats['entry_duplicates'] == 1
+    assert ads.stats['probe_enqueued'] == 2
+
+
+def test_ipni_tracker_prefers_shallower_ad_over_scan_order(monkeypatch):
+    tracker = ads.CandidateTracker(maxsize=8, seen_entries=16)
+    times = iter((100.0, 200.0))
+    monkeypatch.setattr(ads.time, 'time', lambda: next(times))
+    backlog = '1220' + ('%064x' % 3)
+    fresh = '1220' + ('%064x' % 4)
+    tracker.offer_page({'mh': [backlog], 'ad': 'old', 'page': 0, 'depth': 1})
+    tracker.offer_page({'mh': [fresh], 'ad': 'new', 'page': 0, 'depth': 0})
+    assert tracker.get(0)['mh'] == fresh
+    assert tracker.get(0)['mh'] == backlog
+
+
+def test_ipni_probe_uses_bitswap_fallback_for_gateway_404():
+    block, mh, cid = metadata_fixture()
+    key = mh.hex()
+
+    class Response:
+        status = 404
+
+    class Conn:
+        def request(self, *args, **kwargs):
+            pass
+        def getresponse(self):
+            return Response()
+        def close(self):
+            pass
+
+    row = ads.probe.test(Conn(), key, 'test', 1, fallback=lambda got: block if got == cid else b'')
+    assert row['status'] == 404
+    assert row['transport'] == 'bitswap_fallback'
+    assert row['verified'] and row['kind'] == 'raw_token_ipfs'
+    assert row['image'] == IMAGE
+
+
 def test_ipni_source_spec_is_registered_shape():
     src = ads.Source(None, None)
     assert src.name == 'ipni-ads'

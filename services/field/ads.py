@@ -4,41 +4,171 @@ import http.client
 import json
 import os
 import queue
-import random
 import threading
 import time
-from collections import Counter
+import urllib.parse
+from collections import Counter, OrderedDict
+
 import probe
 import watch
 import service
 from telemetry import emit
 
-pages = queue.Queue(maxsize=8)
+PINATA_PEER = '/dns4/bitswap-v3.pinata.cloud/tcp/443/wss/p2p/Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
+MAX_FALLBACK_BLOCK = 256 << 10
+
 stats = Counter()
+active_tracker = None
+
+
+def env_int(name, default, low, high):
+    try:
+        return max(low, min(high, int(os.getenv(name, str(default)))))
+    except ValueError:
+        return default
 
 
 def event(kind, **row):
-    if kind in ('head','ad','page','page_error','error','gap'):
+    if kind in ('head', 'ad', 'page', 'page_error', 'error', 'gap'):
         stats[kind] += 1
     if kind == 'page' and row['mh']:
-        try:
-            pages.put_nowait((time.monotonic(),row['mh']))
-        except queue.Full:
-            stats['queue_drop'] += 1
+        tracker = active_tracker or default_tracker
+        tracker.offer_page(row)
 
 
 def idle():
-    if os.statvfs('/data').f_bavail * os.statvfs('/data').f_frsize < (2 << 30):
-        return False
-    conn = http.client.HTTPConnection('127.0.0.1',int(os.environ['PORT']),timeout=1)
     try:
-        conn.request('GET','/health')
+        if os.statvfs('/data').f_bavail * os.statvfs('/data').f_frsize < (2 << 30):
+            return False
+        port = int(os.environ.get('PORT') or os.environ.get('API_PORT', '18711'))
+    except (OSError, ValueError):
+        return False
+    conn = http.client.HTTPConnection('127.0.0.1', port, timeout=1)
+    try:
+        conn.request('GET', '/health')
         r = conn.getresponse()
         return r.status == 200 and json.loads(r.read())['queue'] == 0
     except (OSError, ValueError, http.client.HTTPException):
         return False
     finally:
         conn.close()
+
+
+class IdleGate:
+    """Cache the local queue check briefly; idle is a safety valve, not a hot-path RPC."""
+
+    def __init__(self, interval=.5):
+        self.interval = interval
+        self.checked_at = 0.0
+        self.state = False
+        self.lock = threading.Lock()
+
+    def ready(self):
+        now = time.monotonic()
+        with self.lock:
+            if now < self.checked_at:
+                return self.state
+            self.state = idle()
+            self.checked_at = now + self.interval
+            return self.state
+
+
+class RateLimiter:
+    def __init__(self, rate):
+        self.rate = float(rate)
+        self.capacity = max(1.0, self.rate)
+        self.tokens = self.capacity
+        self.updated = time.monotonic()
+        self.cooldown_until = 0.0
+        self.lock = threading.Lock()
+
+    def acquire(self):
+        while not watch.halt.is_set():
+            with self.lock:
+                now = time.monotonic()
+                if now < self.cooldown_until:
+                    wait = self.cooldown_until - now
+                else:
+                    self.tokens = min(self.capacity, self.tokens + (now - self.updated) * self.rate)
+                    self.updated = now
+                    if self.tokens >= 1:
+                        self.tokens -= 1
+                        return
+                    wait = (1 - self.tokens) / self.rate
+            watch.halt.wait(min(wait, .25))
+
+    def backoff(self, seconds):
+        with self.lock:
+            self.cooldown_until = max(self.cooldown_until, time.monotonic() + seconds)
+            self.tokens = 0.0
+            self.updated = self.cooldown_until
+
+
+class CandidateTracker:
+    """Fresh-first, memory-bounded queue of every eligible sha2-256 entry multihash."""
+
+    def __init__(self, maxsize=32768, seen_entries=100000):
+        self.jobs = queue.PriorityQueue(maxsize=maxsize)
+        self.seen_entries = seen_entries
+        self.seen = OrderedDict()
+        self.seq = 0
+        self.lock = threading.Lock()
+
+    def offer_page(self, row):
+        scan_t = time.time()
+        local = set()
+        for index, mh in enumerate(row.get('mh') or []):
+            if mh in local:
+                continue
+            local.add(mh)
+            stats['entry_hashes'] += 1
+            if len(mh) != 68 or not mh.startswith('1220'):
+                stats['ineligible_mh'] += 1
+                continue
+            with self.lock:
+                if mh in self.seen:
+                    stats['entry_duplicates'] += 1
+                    continue
+                self.seen[mh] = None
+                self.seen.move_to_end(mh)
+                while len(self.seen) > self.seen_entries:
+                    self.seen.popitem(last=False)
+                self.seq += 1
+                seq = self.seq
+            item = {
+                'mh': mh,
+                'ad': row.get('ad', ''),
+                'page': row.get('page', 0),
+                'depth': row.get('depth', 0),
+                'index': index,
+                'scan_t': scan_t,
+            }
+            try:
+                self.jobs.put_nowait((item['depth'], -scan_t, seq, item))
+                stats['probe_enqueued'] += 1
+            except queue.Full:
+                stats['probe_queue_drop'] += 1
+
+    def get(self, timeout):
+        return self.jobs.get(timeout=timeout)[3]
+
+    def qsize(self):
+        return self.jobs.qsize()
+
+
+def new_tracker():
+    return CandidateTracker(
+        maxsize=env_int('INTAKE_IPNI_PROBE_QUEUE_ENTRIES', 32768, 128, 100000),
+        seen_entries=env_int('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 100000, 1024, 1000000),
+    )
+
+
+def reset_tracker(tracker):
+    global active_tracker
+    active_tracker = tracker
+
+
+default_tracker = CandidateTracker()
 
 
 def image_result(state, _mh, size):
@@ -51,19 +181,19 @@ def advertised_cid(kind, key):
     if kind in ('raw_token_ipfs', 'raw_image'):
         return probe.rawcid(key)
     if kind in ('pb_token_ipfs', 'pb_image'):
-        return 'b' + base64.b32encode(bytes([1,112])+bytes.fromhex(key)).decode().lower().rstrip('=')
+        return 'b' + base64.b32encode(bytes([1, 112]) + bytes.fromhex(key)).decode().lower().rstrip('=')
     raise ValueError('kind')
 
 
 def write_metadata_block(api, cid, block):
     parsed = service.f.decode_cid(cid)
-    codec = {service.f.CODEC_RAW:'raw', service.f.CODEC_DAG_PB:'dag-pb'}.get(parsed[0]) if parsed else None
+    codec = {service.f.CODEC_RAW: 'raw', service.f.CODEC_DAG_PB: 'dag-pb'}.get(parsed[0]) if parsed else None
     if not codec or len(block) > 4096 or not service.f.verify_block(parsed, block):
         return 'mismatch'
     body, headers = service.f.multipart_file(block, 'block')
     receipt = service.f.ipfs_api(api, 'block/put?cid-codec=' + codec + '&mhtype=sha2-256&pin=false',
                                  data=body, headers=headers, timeout=2)
-    if not service.f.same_cid(json.loads(receipt).get('Key',''), cid):
+    if not service.f.same_cid(json.loads(receipt).get('Key', ''), cid):
         return 'wrong_receipt'
     return 'written'
 
@@ -125,29 +255,54 @@ class Source(threading.Thread):
             stats['source_error'] += 1
 
 
-def one(h, key, intake, images=None):
+def bitswap_block(api, cid):
+    try:
+        data = service.f.ipfs_api(api, 'block/get?' + urllib.parse.urlencode({'arg': cid}), data=b'', timeout=2)
+        return data if 0 < len(data) <= MAX_FALLBACK_BLOCK else b''
+    except Exception:  # noqa: BLE001
+        return b''
+
+
+def connect_pinata(api):
+    try:
+        service.f.ipfs_api(api, 'swarm/connect?' + urllib.parse.urlencode({'arg': PINATA_PEER}), data=b'', timeout=3)
+        stats['bitswap_peer_connect_ok'] += 1
+    except Exception:  # noqa: BLE001
+        stats['bitswap_peer_connect_failed'] += 1
+
+
+def one(h, key, intake, images=None, fallback=None):
     sink = MetadataSink(os.environ['IPFS_API'])
     kwargs = {'metadata': sink}
     if images is not None:
         kwargs['images'] = images
-    x = probe.test(h,key,'field',time.time(), **kwargs)
+    if fallback is not None:
+        kwargs['fallback'] = fallback
+    x = probe.test(h, key, 'field', time.time(), **kwargs)
     stats['checked'] += 1
-    if x.get('status') in (401,403,429):
+    if x.get('transport') == 'bitswap_fallback':
+        stats['bitswap_fallback_used'] += 1
+        if x.get('verified'):
+            stats['bitswap_fallback_verified'] += 1
+    if x.get('status') in (401, 403):
         stats['blocked'] += 1
         watch.halt.set()
-        return
+        return x
+    if x.get('status') == 429:
+        stats['rate_limited'] += 1
+        return x
     if not x.get('verified'):
-        return
+        return x
     try:
         meta = advertised_cid(x['kind'], key)
     except ValueError:
-        return
+        return x
     if x['kind'] in ('raw_image', 'pb_image'):
         if images is None:
             intake.admit(service.f.KIND_IMAGE, meta)
-        return
+        return x
     if not x.get('image'):
-        return
+        return x
     intake.admit(service.f.KIND_IMAGE, x['image'])
     sink.flush()
     written = any(service.f.same_cid(meta, cid) for cid in sink.cids)
@@ -155,39 +310,75 @@ def one(h, key, intake, images=None):
         stats['meta_written'] += 1
     if not written:
         intake.admit(service.f.KIND_METADATA, meta)
+    return x
+
+
+def probe_worker(index, tracker, intake, images, limiter, gate, fallback):
+    h = http.client.HTTPSConnection('gateway-v3.pinata.cloud', timeout=3)
+    try:
+        while not watch.halt.is_set():
+            if not gate.ready():
+                stats['idle_wait'] += 1
+                watch.halt.wait(.25)
+                continue
+            try:
+                item = tracker.get(timeout=.5)
+            except queue.Empty:
+                continue
+            limiter.acquire()
+            if watch.halt.is_set():
+                return
+            try:
+                row = one(h, item['mh'], intake, images, fallback=fallback)
+                if row.get('status') == 429:
+                    limiter.backoff(60)
+            except Exception:  # noqa: BLE001
+                stats['probe_worker_error'] += 1
+                h.close()
+                h = http.client.HTTPSConnection('gateway-v3.pinata.cloud', timeout=3)
+    finally:
+        h.close()
 
 
 def run(source):
     images = None
+    api = os.environ['IPFS_API']
     if os.getenv('ACQ_IPNI_IMAGE_WRITEBACK_ENABLED') == '1':
         from ad_images import ImageWorker
-        images = ImageWorker(os.environ['IPFS_API'], image_result)
+        images = ImageWorker(api, image_result)
+    fallback = None
+    if os.getenv('INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED', '1') == '1':
+        connect_pinata(api)
+        fallback = lambda cid: bitswap_block(api, cid)
     watch.log = event
-    h = http.client.HTTPSConnection('gateway-v3.pinata.cloud',timeout=3)
+    tracker = new_tracker()
+    reset_tracker(tracker)
+    workers_n = env_int('INTAKE_IPNI_PROBE_WORKERS', 16, 1, 64)
+    rate = env_int('INTAKE_IPNI_PROBE_RATE_PER_SEC', 16, 1, 100)
+    limiter = RateLimiter(rate)
+    gate = IdleGate()
+    workers = [threading.Thread(target=probe_worker, args=(i, tracker, source, images, limiter, gate, fallback),
+                                daemon=True, name='ipni-probe-' + str(i)) for i in range(workers_n)]
+    for worker in workers:
+        worker.start()
     try:
         while not watch.halt.is_set():
-            observer = threading.Thread(target=watch.run,args=(300,),daemon=True)
+            observer = threading.Thread(target=watch.run, args=(300,), daemon=True)
             observer.start()
             next_report = time.monotonic() + 30
             while observer.is_alive() and not watch.halt.is_set():
                 if time.monotonic() >= next_report:
-                    emit('advertisements',**stats)
+                    row = dict(stats)
+                    row.update(probe_queue=tracker.qsize(), probe_workers=workers_n,
+                               probe_rate_per_sec=rate, backfill_ads=watch.backfill_depth())
+                    emit('advertisements', **row)
                     next_report = time.monotonic() + 30
-                try:
-                    at, keys = pages.get(timeout=1)
-                except queue.Empty:
-                    continue
-                # Try a second hash on small pages only while budget and freshness allow.
-                for key in random.sample(keys, min(len(keys), 2 if len(keys)<20 else 1)):
-                    if time.monotonic()-at > 5 or not idle() or watch.halt.is_set():
-                        stats['skip'] += 1
-                        break
-                    one(h,key,source,images)
-                    if watch.halt.wait(1):
-                        break
-            emit('advertisements',**stats)
+                watch.halt.wait(1)
+            row = dict(stats)
+            row.update(probe_queue=tracker.qsize(), probe_workers=workers_n,
+                       probe_rate_per_sec=rate, backfill_ads=watch.backfill_depth())
+            emit('advertisements', **row)
             watch.halt.wait(5)
     finally:
-        h.close()
         if images is not None:
             images.close()

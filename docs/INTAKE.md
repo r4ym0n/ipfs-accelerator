@@ -49,7 +49,7 @@
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| 固定公共 Pinata advertisement 采样 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata ad chain 并探测 `gateway-v3.pinata.cloud`，只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
+| 固定公共 Pinata advertisement 扫描 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1`；高级调优 `INTAKE_IPNI_BACKFILL_ADS`、`INTAKE_IPNI_PROBE_WORKERS`、`INTAKE_IPNI_PROBE_RATE_PER_SEC`、`INTAKE_IPNI_PROBE_QUEUE_ENTRIES`、`INTAKE_IPNI_ENTRY_CACHE_ENTRIES`、`INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata `/head` ad chain，启动有界回补并把首次见到的 sha2-256 entries fresh-first 全量排队探测；只做有界分类/验证，429 冷却，HTTP 404 可经预连 Pinata Bitswap 兜底；已验证单块 metadata 写回是显式过渡优化 |
 | Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` / `ENGINE_DYNAMIC_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
 
 `ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
@@ -75,7 +75,7 @@ admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私�
 - Solana 不应依赖单一源。[R256](https://github.com/r4ym0n/ipfs-accelerator/pull/59) 实测中，过滤后的 Helius `logsSubscribe` 覆盖 422/422 个 IPFS 创建事件，PumpDev 421/422；Helius logs 比 PumpDev 早 P50 约 61 ms，比公共 Solana logs 早 P50 约 294 ms。
 - gRPC 是 region-sensitive fast path，不是天然更快。[R257](https://github.com/r4ym0n/ipfs-accelerator/pull/60) 中 nearest-region LAX 对照 127/127 全部先于 PumpDev，P50 约快 48 ms；跨区 TYO 反而 P50 约慢 27 ms。因此生产用 env 配最近 endpoint，并与 WSS 竞速。
 - BSC 的权威路径仍是 confirmed WSS logs。[R255](https://github.com/r4ym0n/ipfs-accelerator/pull/41) 中 fast NewBlock/calldata 只有几十毫秒级 P50 提前量，适合作为 speculative 增强；mempool calldata 虽有更大提前量但覆盖不完整、成本高，未接入生产默认路径。
-- 固定公共 Pinata advertisement 采样能发现部分 pre-chain CID，但覆盖不完整，适合低优先级 speculative prefill，不是主触发源，也不是通用 IPNI 接入。
+- 固定公共 Pinata advertisement 扫描能发现部分 pre-chain CID/image CID，R247/R248 首次使用 metadata 的事件前完整图片命中约 15–17%，但覆盖不完整、噪声 probe 成本高，适合低优先级 speculative prefill，不是主触发源，也不是通用 IPNI 接入。
 - wantfeed 是高精度需求信号，但只代表有人想要 CID；覆盖取决于连接 peer，不应用作权威创建发现。
 
 这些数字是特定 VM、时间段和 endpoint 的测量，不是覆盖率 SLA。生产判断应看 `ipfs_fetchd_intake_admissions_total` 的 source 覆盖、重复、限速、拒绝原因，以及 `ipfs_fetchd_intake_lag_ms_sum/count` 的相对提前量。

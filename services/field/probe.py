@@ -41,7 +41,7 @@ def rawcid(key):
     mh=bytes.fromhex(key)
     if len(mh)!=34 or mh[:2]!=b'\x12\x20':raise ValueError()
     return 'b'+base64.b32encode(b'\x01\x55'+mh).decode().lower().rstrip('=')
-def test(h,key,group,ts,images=None,metadata=None):
+def test(h,key,group,ts,images=None,metadata=None,fallback=None):
     t=time.time()
     x=dict(mh=key,group=group,t=t,age=round(t-ts,3))
     try:
@@ -49,17 +49,31 @@ def test(h,key,group,ts,images=None,metadata=None):
         h.request('GET','/ipfs/'+c+'?format=raw',headers={'Accept':'application/vnd.ipld.raw','User-Agent':'ipfs-accelerator-lab/1','Range':'bytes=0-262143' if images is not None else 'bytes=0-4095'})
         r=h.getresponse()
         x['status']=r.status
-        if r.status not in (200,206):h.close();return x
-        b=r.read(4096)
+        complete_block=False
+        if r.status not in (200,206):
+            h.close()
+            b=b''
+            if r.status==404 and fallback is not None:
+                try:
+                    b=fallback(c) or b''
+                    if b:
+                        x['transport']='bitswap_fallback'
+                        complete_block=True
+                except Exception as e:
+                    x['fallback_error']=type(e).__name__
+            if not b:return x
+        else:
+            b=r.read(4096)
         # A single bounded GET. Only finish reading likely raw images.
         if images is not None:
             from ad_images import MAX_BLOCK, signature
             if signature(b):
-                b += r.read(MAX_BLOCK-len(b))
+                if not complete_block:
+                    b += r.read(MAX_BLOCK-len(b))
                 if f.verify_block(f.decode_cid(c),b):
                     images.offer(bytes.fromhex(key), b)
         x['read']=len(b)
-        if not r.isclosed():h.close()
+        if not complete_block and not r.isclosed():h.close()
         if f.verify_block(f.decode_cid(c),b):
             x['verified']=True
             x['kind'],im=classify(b)
