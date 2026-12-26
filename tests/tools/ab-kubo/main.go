@@ -44,6 +44,7 @@ func main() {
 	must(err)
 	id, err := peer.IDFromPrivateKey(key)
 	must(err)
+	must(os.WriteFile("peer-id", []byte(id.String()), 0600))
 	data, err := crypto.MarshalPrivateKey(key)
 	must(err)
 	cfg, err := config.InitWithIdentity(config.Identity{PeerID: id.String(), PrivKey: base64.StdEncoding.EncodeToString(data)})
@@ -58,6 +59,12 @@ func main() {
 	bind, socket := "127.0.0.1:30880", "127.0.0.1:30501"
 	if len(os.Args) == 2 && os.Args[1] == "control" {
 		bind, socket = "127.0.0.1:30881", "127.0.0.1:30502"
+	}
+	if addr := os.Getenv("LAB_GATEWAY_LISTEN"); addr != "" {
+		bind = addr
+	}
+	if addr := os.Getenv("LAB_RPC_LISTEN"); addr != "" {
+		socket = addr
 	}
 	n, err := core.NewNode(context.Background(), &core.BuildCfg{Online: true, Repo: r, Routing: libp2p.DHTClientOption})
 	must(err)

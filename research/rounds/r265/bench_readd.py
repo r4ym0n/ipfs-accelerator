@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import pathlib
+import socket
 import statistics
 import subprocess
 import tempfile
@@ -49,19 +50,30 @@ def unix_json(path, method, target, payload=None, timeout=12):
     return row
 
 
-def wait_kubo(timeout=10):
+def wait_kubo(port, peer_path, proc, timeout=10):
     end = time.monotonic() + timeout
-    url = "http://127.0.0.1:30501/api/v0/id"
+    url = f"http://127.0.0.1:{port}/api/v0/id"
+    peer_id = None
     while time.monotonic() < end:
+        if proc.poll() is not None:
+            raise RuntimeError("embedded Kubo exited")
+        if peer_id is None and peer_path.exists():
+            peer_id = peer_path.read_text().strip()
         try:
             req = urllib.request.Request(url, method="POST")
             with urllib.request.urlopen(req, timeout=1) as res:
-                if res.status == 200:
+                if peer_id and res.status == 200 and json.loads(res.read() or b"{}").get("ID") == peer_id:
                     return
         except Exception:
             pass
         time.sleep(0.1)
     raise RuntimeError("embedded Kubo did not start")
+
+
+def free_port():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
 
 
 def wait_engine(proc, socket, timeout=8):
@@ -118,11 +130,15 @@ def sample(binary, cid, gateway, work):
     kubo_log = open(work / "kubo.log", "wb")
     env = os.environ.copy()
     env["LAB_PREHEAT_RPC"] = "1"
+    rpc_port = free_port()
+    gateway_port = free_port()
+    env["LAB_RPC_LISTEN"] = f"127.0.0.1:{rpc_port}"
+    env["LAB_GATEWAY_LISTEN"] = f"127.0.0.1:{gateway_port}"
     kubo = subprocess.Popen([str(ROOT / "bin/ab-kubo")], cwd=kubo_dir, stdout=kubo_log, stderr=subprocess.STDOUT, env=env)
     engine = None
     engine_log = None
     try:
-        wait_kubo()
+        wait_kubo(rpc_port, kubo_dir / "peer-id", kubo)
         socket = work / "engine.sock"
         engine_log = open(work / "engine.log", "wb")
         env = os.environ.copy()
@@ -134,7 +150,7 @@ def sample(binary, cid, gateway, work):
             "ENGINE_PUMP_GATEWAY": gateway,
         })
         engine = subprocess.Popen([
-            str(binary), "-socket", str(socket), "-kubo", "http://127.0.0.1:30501", "-peers", DUMMY_PEER,
+            str(binary), "-socket", str(socket), "-kubo", f"http://127.0.0.1:{rpc_port}", "-peers", DUMMY_PEER,
         ], cwd=work, stdout=engine_log, stderr=subprocess.STDOUT, env=env)
         wait_engine(engine, socket)
         started = time.time()
@@ -182,7 +198,7 @@ def main():
                 order = ["old", "new"] if i % 2 == 0 else ["new", "old"]
                 pair = {"index": i, "order": order}
                 for name in order:
-                    binary = pathlib.Path(args.old if name == "old" else args.new)
+                    binary = pathlib.Path(args.old if name == "old" else args.new).resolve()
                     one_dir = pathlib.Path(tmp) / f"{i}-{name}"
                     one_dir.mkdir()
                     try:
