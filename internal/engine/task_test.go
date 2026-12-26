@@ -31,6 +31,30 @@ func TestReservedPrioritySlots(t *testing.T) {
 		}
 	}
 }
+func TestEarlyImageCanInheritDemandPriority(t *testing.T) {
+	p := testPool()
+	release := make(chan struct{})
+	defer close(release)
+	run := func(*flight) { <-release }
+	for i := range 4 {
+		if _, state := p.launch(dag.NewRawNode([]byte{byte(i)}).Cid(), "demand", false, run); state != "start" {
+			t.Fatalf("demand setup %d got %s", i, state)
+		}
+	}
+	confirmedKey := dag.NewRawNode([]byte("confirmed-full")).Cid()
+	if _, state := p.launchPriority(confirmedKey, "early", confirmed, false, run); state != "busy" {
+		t.Fatalf("confirmed early should remain below reserved demand slots, got %s", state)
+	}
+	key := dag.NewRawNode([]byte("critical-image")).Cid()
+	f, state := p.launchPriority(key, "early", demandPriority, false, run)
+	if state != "start" {
+		t.Fatalf("demand-priority early image got %s", state)
+	}
+	if f.origin != "early" || p.current(f) != demandPriority {
+		t.Fatalf("origin/priority = %s/%s", f.origin, p.current(f))
+	}
+}
+
 func TestPromotionAndCancellation(t *testing.T) {
 	p := testPool()
 	key := dag.NewRawNode([]byte("shared")).Cid()

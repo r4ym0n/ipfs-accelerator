@@ -136,11 +136,12 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					}
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
+							level := pool.current(f)
 							origin := "early"
-							if level := pool.current(f); level < confirmed {
+							if level < confirmed {
 								origin = level.String()
 							}
-							pool.launch(image, origin, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin}))
+							pool.launchPriority(image, origin, level, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin}))
 						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
@@ -339,7 +340,13 @@ func (p *flights) start(c cid.Cid, demand, hot bool, run func(*flight)) (*flight
 	return p.launch(c, origin, hot, run)
 }
 func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) (*flight, string) {
-	level := priorityFor(origin)
+	return p.launchPriority(c, origin, priorityFor(origin), hot, run)
+}
+
+// launchPriority separates observability origin from scheduling priority. A
+// metadata-derived image keeps the "early" origin but inherits its parent
+// flight's priority because it is already on that request's critical path.
+func (p *flights) launchPriority(c cid.Cid, origin string, level priority, hot bool, run func(*flight)) (*flight, string) {
 	demand := level == demandPriority
 	count := func(result string) {
 		if p.obs != nil {
