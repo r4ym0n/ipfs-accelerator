@@ -861,3 +861,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R273 · gateway 旧 Filebase fallback 硬切收口](rounds/R273.md)
 
 2026-12-26 UTC。VM 在 R271 后硬切删除 gateway 旧 Filebase raw/leaf/DAG fallback 与 `ENGINE_WARM_DAG_HTTP` recovery，只保留下载层 trustless HTTP race、独立专属 Pinata raw hedge 和 Kubo 读取。`GATEWAY_FILEBASE_FALLBACK` 语义收窄为 demand 冷读是否允许公共 Filebase lane；`GATEWAY_FILEBASE_FALLBACK_MS`、`GATEWAY_LEAF_FALLBACK`、`GATEWAY_DAG_HTTP`、`ENGINE_WARM_DAG_HTTP` 不再消费。engine 单测/race、43 项 field 配置测试和 diff 检查通过；新增 winner 映射测试，HTTP fallback/upstream 不再误标为 Bitswap。接受 engine busy 时不再有旧公共 Filebase 二级 fallback 的边缘变化，换取无重复竞速的简单 serving 状态机。
+
+## [R274 · 大 DAG Bitswap 滑动窗口调度](rounds/R274.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo/accelerator、trustless HTTP 关闭、WN6-only pure Bitswap 对照 19-link/4.85MB 大 dag-pb 图片。非 batch 逐块路径从 4-wide 固定 wave 改为 8-wide sliding window：leaf 完成后立即补位，验证、provider race、完整 DAG limit 和交付边界不变。 concurrent 对照中 width4 wave → width8 sliding 为 5/5 valid 更快、wall median 654.58→553.35ms、paired median 快 101.23ms，另 1  pair 是 old 502/new 200；width8 fixed wave → width8 sliding 为 4/5 更快、wall median 659.73→547.39ms、paired median 快 74.72ms。pure Bitswap payload 中位数均为 exact DAG 4,855,590 bytes。采纳为大 DAG 长尾优化；顺序 harness 的远端预热偏差、单对象/单 peer 限制和并发资源抢占 caveat 已记录，慢 root adaptive batch 保留。
