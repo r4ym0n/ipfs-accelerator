@@ -817,3 +817,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R259 · 竞速输家取消与 per-flight 传输记账](rounds/R259.md)
 
 2026-12-26 UTC。VM 在 R258 同一隔离 A/B harness 上为下载竞速增加 flight/provider 级 accepted payload 记账、`bitswap_writeback.transfers`、`/v1/peers.cancels_sent`，并实现 winner 校验后的 best-effort Bitswap loser cancel；`ENGINE_PROVIDER_CANCEL=0` 可关闭。使用同一二进制、同一批 60 个历史对象做 3 组 cancel-off/on 交替回放。image 中 cancel-on 的 B 胜率为 50/60 对 off 34/55，chain 为 57/60 对 off 49/58，但 paired median saving 没有一致提升，因此只能认为未观察到速度退化、胜率方向偏好 on，不能当作严格因果。成本上 cancel outbound 每场景只增加几 KiB 到十几 KiB；chain ingress/payload 均值从 off 2.496× 降到 on 2.107×，image 基本打平，steady metadata 因小 payload 比例升高。结论是保留默认开启的 best-effort cancel，但不把它当作已验证降本手段；真正稳定的收益是后续可以按 flight/provider 看见重复块尾流量，用同一口径继续优化 early image admission 和 provider 排序。
+
+## [R260 · metadata 派生图片继承关键路径优先级](rounds/R260.md)
+
+2026-12-26 UTC。VM 用 R258/R259 同一隔离 A/B harness、20 个历史 chain 对象做 4 组交替回放，每臂 80 链。变更是 metadata 验证后派生的 image 保留 `origin=early`，但继承父 metadata flight 的调度优先级；demand metadata 的 critical image 因而可以使用 demand 槽位，confirmed/speculative/background 不越级。batch=4 下 image join early 从 base 11/80 提高到 new 51/80，验证 R258 的容量诊断。跨 run 网络噪声很大，同对象 pooled delta 为 total median 快 19.1 ms、image median 快 18.5 ms、metadata median 基本不变，但 pair c 反向，不能宣称严格 P50 因果提升。后三个正常窗口 chain ingress/payload base 1.906×、new 1.906–1.941×，outbound 每 20 链只多约 0.7 KiB。结论是保留：这是 critical-path 调度修正，不是扩大低优先预热；下一步单独评估 confirmed production prewarm 是否也应放宽容量。
