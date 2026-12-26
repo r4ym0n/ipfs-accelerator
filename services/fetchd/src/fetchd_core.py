@@ -12,7 +12,7 @@ from dataclasses import dataclass, fields
 
 log = logging.getLogger("fetchd")
 UA = {"User-Agent": "meme-image-fetchd/0.1"}
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 CID_RE = re.compile(r"^(Qm[1-9A-HJ-NP-Za-km-z]{44}|baf[a-z2-7]{20,}|bafk[a-z2-7]{20,})")
 
 DEFAULT_BSC_RPC = "https://bsc-rpc.publicnode.com"
