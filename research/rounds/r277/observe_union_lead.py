@@ -364,8 +364,9 @@ class IPNIProbeRunner:
         self.recorder = recorder
         self.workers = max(1, int(workers))
         self.rate = ProbeRateLimiter(rate)
-        self.jobs = queue.Queue(maxsize=queue_size)
+        self.jobs = queue.PriorityQueue(maxsize=queue_size)
         self.seen = set()
+        self.seq = 0
         self.lock = threading.Lock()
         self.stop_event = threading.Event()
         self.threads = []
@@ -382,12 +383,15 @@ class IPNIProbeRunner:
         if len(mh) != 68 or not mh.startswith("1220"):
             return
         self.incr("offered")
+        scan_t = (scan_row.get("scan_time_ms") or time.time() * 1000) / 1000
+        depth = scan_row.get("ad_depth") or scan_row.get("depth") or 0
         with self.lock:
             if mh in self.seen:
                 return
             self.seen.add(mh)
+            self.seq += 1
             try:
-                self.jobs.put_nowait(scan_row)
+                self.jobs.put_nowait((depth, -scan_t, self.seq, scan_row))
                 self.incr("enqueued")
             except queue.Full:
                 self.seen.remove(mh)
@@ -404,7 +408,7 @@ class IPNIProbeRunner:
         conn = http.client.HTTPSConnection(PROBE_HOST, timeout=4)
         while not self.stop_event.is_set() or not self.jobs.empty():
             try:
-                scan_row = self.jobs.get(timeout=0.2)
+                scan_row = self.jobs.get(timeout=0.2)[3]
             except queue.Empty:
                 continue
             if not self.rate.acquire(self.stop_event):
