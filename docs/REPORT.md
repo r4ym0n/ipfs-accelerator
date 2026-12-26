@@ -852,4 +852,4 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 
 ## [R270 · demand 冷读 trustless HTTP 竞速](rounds/R270.md)
 
-2026-12-26 UTC。VM 用 fresh embedded Kubo、不可达 Bitswap peer 和限速 loopback upstream 隔离 cold-demand 长尾。demand flight 从只跑 Bitswap 改为同时竞速 trustless HTTP；demand 无 upstream key 时同时竞速 pump/flap，有 key 任务仍只打对应 upstream，其他无 key 任务不额外竞速发射台。20,277-byte raw 对象 4/4 pair 从 4×504/wall median 5002.755ms 变为 4×200/111.975ms；4,194,304-byte/17-block 对象从 4×504/5002.935ms 变为 4×200/268.34ms。采纳为长尾救援优化；代价是 demand 可同时产生 pump、flap、fallback 与 Bitswap 多路出口请求，benchmark 是机制证据不是公网 percentile。
+2026-12-26 UTC。VM 用 fresh embedded Kubo、不可达 Bitswap peer 和限速 loopback upstream 隔离 cold-demand 长尾。demand flight 从只跑 Bitswap 改为同时竞速 trustless HTTP；demand 无 upstream key 时同时竞速 pump/flap，有 key 任务仍只打对应 upstream，其他无 key 任务不额外竞速发射台。20,277-byte raw 对象 4/4 pair 从 4×504/wall median 5002.755ms 变为 4×200/111.975ms；4,194,304-byte/17-block 对象从 4×504/5002.935ms 变为 4×200/268.34ms。采纳为长尾救援优化；代价是 demand 可同时产生 pump、flap 与 Bitswap 多路出口请求，公共 fallback 仅在 gateway Filebase opt-in 后加入，benchmark 是机制证据不是公网 percentile。
