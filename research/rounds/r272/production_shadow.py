@@ -13,12 +13,15 @@ sys.path.insert(0, os.path.join(ROOT, 'research/rounds/r247'))
 sys.path.insert(0, os.path.join(ROOT, 'research/rounds/r246'))
 sys.path.insert(0, os.path.join(ROOT, 'services/field'))
 
-import full_shadow as shadow
-import watch
+def runtime():
+    import full_shadow as shadow
+    import watch
+    return shadow, watch
 
 
 def production_scan_loop(seconds, state, probeq, stop):
     """Adapt services/field watch.py callbacks to the R247 scan_page format."""
+    shadow, watch = runtime()
     watch.halt.clear()
 
     def capture(kind, **row):
@@ -58,6 +61,7 @@ def production_probe_priority(self, info):
 
 def main():
     os.environ.setdefault('INTAKE_IPNI_BACKFILL_ADS', '24')
+    shadow, _watch = runtime()
     shadow.base.scan_loop = production_scan_loop
     shadow.State.probe_priority = production_probe_priority
     shadow.main(
