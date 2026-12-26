@@ -579,7 +579,7 @@ def main():
     parser.add_argument("--max-entry-pages", type=int, default=8)
     parser.add_argument("--scanner-tail", type=positive_or_zero, default=15)
     parser.add_argument("--scanner-grace", type=positive_or_zero, default=5)
-    parser.add_argument("--probe-workers", type=int, default=4)
+    parser.add_argument("--probe-workers", type=int, default=16)
     parser.add_argument("--probe-rate", type=positive_or_zero, default=16.0)
     parser.add_argument("--pumpdev-wss", default="wss://pumpdev.io/ws")
     parser.add_argument("--public-solana-wss", default="wss://api.mainnet-beta.solana.com")
