@@ -99,6 +99,35 @@ func TestLastLeafFindsRootAfterSpeculativeLeaves(t *testing.T) {
 	}
 }
 
+func TestWholeGatewayHedgeWhenOnlySpeculativeLeavesPresent(t *testing.T) {
+	root := testDAG(t, []byte("a"), []byte("b"))
+	f := &flight{started: time.Now(), done: make(chan struct{})}
+	f.noteBlock(dag.NewRawNode([]byte("speculative")))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	defer up.Close()
+	g, e := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_early" })
+	if e != nil {
+		t.Fatal(e)
+	}
+	g.fallback = newFallback()
+	g.fallback.whole = true
+	g.fallback.wholeLimit = maxBytes
+	g.fallback.delay = time.Millisecond
+	rootSent := false
+	g.fallback.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Query().Get("format") == "raw" {
+			rootSent = true
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(root.RawData()))}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewBufferString("ab"))}, nil
+	})
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+root.Cid().String(), nil))
+	if w.Code != 200 || w.Body.String() != "ab" || !rootSent {
+		t.Fatal(w.Code, w.Body.String(), rootSent)
+	}
+}
+
 func TestWholeGatewayHedge(t *testing.T) {
 	root := testDAG(t, []byte("a"), []byte("b"))
 	f := &flight{started: time.Now(), done: make(chan struct{})}

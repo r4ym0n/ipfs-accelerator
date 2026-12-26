@@ -532,7 +532,11 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		if f != nil && g.fallback.whole {
 			plan = f.planFile(c, g.limit)
 		}
-		if f != nil && (f.bytes.Load() > 0 || plan != nil) {
+		rootKnown := f != nil && f.bytes.Load() > 0
+		if f != nil && c.Type() == cid.DagProtobuf {
+			rootKnown = f.hasBlock(c)
+		}
+		if f != nil && (rootKnown || plan != nil) {
 			if g.fallback.leaf {
 				target, partial = f.lastLeaf(c)
 			}
