@@ -52,6 +52,7 @@ type Network struct {
 	wantMu       sync.Mutex
 	wantQueue    []WantSignal
 	wantSeen     map[string]time.Time
+	wantLatest   map[string]time.Time
 	wantNotify   chan struct{}
 	wantDropped  atomic.Uint64
 	wantFiltered atomic.Uint64
@@ -86,9 +87,21 @@ func OpenObserved(addresses, observeAddresses, dynamicAddresses []string) (*Netw
 	dynamic := map[peer.ID]bool{}
 	addObserved := func(peerInfos map[peer.ID]peer.AddrInfo, dynamicRole bool) error {
 		for id, a := range peerInfos {
-			if _, exists := infos[id]; exists {
-				if observeOnly[id] && dynamicRole {
-					dynamic[id] = true
+			if existing, exists := infos[id]; exists {
+				if observeOnly[id] {
+					seen := map[string]bool{}
+					for _, addr := range existing.Addrs {
+						seen[addr.String()] = true
+					}
+					for _, addr := range a.Addrs {
+						if !seen[addr.String()] {
+							existing.Addrs = append(existing.Addrs, addr)
+						}
+					}
+					infos[id] = existing
+					if dynamicRole {
+						dynamic[id] = true
+					}
 				}
 				continue
 			}

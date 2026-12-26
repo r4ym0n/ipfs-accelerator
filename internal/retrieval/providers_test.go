@@ -84,6 +84,30 @@ func TestOpenObservedSeparatesObservationPeers(t *testing.T) {
 	}
 }
 
+func TestOpenObservedMergesDynamicAddressUpdate(t *testing.T) {
+	wpt := "12D3KooWPtauf8hWtRRkKqQkwN36BVu7LEvdG8vVLJUPXxyKPUNx"
+	wn6 := "12D3KooWN6PXAsNdSXW9VXzisetGWuKuZ9c9gMNg84SsRvLg55SQ"
+	n, err := OpenObserved([]string{"/ip4/127.0.0.1/tcp/1/p2p/" + wn6},
+		[]string{"/ip4/127.0.0.1/tcp/1/p2p/" + wpt},
+		[]string{"/ip4/127.0.0.1/tcp/2/p2p/" + wpt},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer n.Close()
+	id, err := peer.Decode(wpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := n.sources[id]
+	if got == nil || !got.dynamic {
+		t.Fatal("duplicate dynamic peer did not keep dynamic role")
+	}
+	if len(got.addr.Addrs) != 2 {
+		t.Fatal("duplicate dynamic peer did not merge addresses", got.addr.Addrs)
+	}
+}
+
 func TestObserveOnlyPeerDoesNotRace(t *testing.T) {
 	n := testProviders()
 	n.sources["c"].observeOnly = true
@@ -145,10 +169,85 @@ func TestDynamicProviderRequiresFreshExactWant(t *testing.T) {
 
 	key := peer.ID("c").String() + "\x00" + b.Cid().String()
 	n.wantMu.Lock()
-	n.wantSeen[key] = time.Now().Add(-dynamicProviderWindow - time.Second)
+	n.wantLatest[key] = time.Now().Add(-dynamicProviderWindow - time.Second)
 	n.wantMu.Unlock()
 	if got := n.ranked("", b.Cid()); len(got) != 2 {
 		t.Fatalf("stale exact want still activated dynamic peer: %d", len(got))
+	}
+}
+
+func TestDynamicProviderRepeatedWantRefreshesEligibility(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-repeat"))
+	key := peer.ID("c").String() + "\x00" + b.Cid().String()
+
+	n.noteWant("c", b.Cid(), "Block")
+	n.wantMu.Lock()
+	n.wantLatest[key] = time.Now().Add(-2 * dynamicProviderWindow)
+	n.wantSeen[key] = time.Now().Add(-time.Second)
+	n.wantMu.Unlock()
+	n.noteWant("c", b.Cid(), "Block")
+	if !n.wantActive("c", b.Cid(), time.Now()) {
+		t.Fatal("repeated exact want did not renew dynamic eligibility")
+	}
+	if n.wantFiltered.Load() != 1 {
+		t.Fatal("repeated exact want should still be deduped for intake", n.wantFiltered.Load())
+	}
+}
+
+func TestDynamicProviderDoesNotLaunchAfterWantExpires(t *testing.T) {
+	n := testProviders()
+	n.adaptive = false
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-expired"))
+	n.noteWant("c", b.Cid(), "Block")
+	key := peer.ID("c").String() + "\x00" + b.Cid().String()
+	n.wantMu.Lock()
+	n.wantLatest[key] = time.Now().Add(-950 * time.Millisecond)
+	n.wantMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	_, _ = n.raceProviders(ctx, b.Cid(), time.Hour, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		if s.addr.ID == "a" {
+			time.Sleep(260 * time.Millisecond)
+			return dag.NewRawNode([]byte("incorrect"))
+		}
+		<-ctx.Done()
+		return nil
+	})
+	if got := n.sources["c"].activations.Load(); got != 0 {
+		t.Fatal("expired exact want activated dynamic provider", got)
+	}
+}
+
+func TestDynamicProviderRescuesWhenAdaptiveRaceDisabled(t *testing.T) {
+	n := testProviders()
+	n.adaptive = false
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-no-adaptive"))
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		n.noteWant("c", b.Cid(), "Block")
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, e := n.raceProviders(ctx, b.Cid(), 10*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		if s.addr.ID == "c" {
+			return b
+		}
+		return dag.NewRawNode([]byte("incorrect"))
+	})
+	if e != nil || r.ID != "c" {
+		t.Fatal("dynamic provider did not rescue with adaptive race disabled", e, r.ID)
 	}
 }
 

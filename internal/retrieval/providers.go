@@ -60,22 +60,25 @@ func (n *Network) wantActive(id peer.ID, c cid.Cid, now time.Time) bool {
 		return false
 	}
 	n.wantMu.Lock()
-	at, ok := n.wantSeen[id.String()+"\x00"+c.String()]
+	at, ok := n.wantLatest[id.String()+"\x00"+c.String()]
 	n.wantMu.Unlock()
 	return ok && now.Sub(at) <= dynamicProviderWindow && now.Sub(at) >= 0
 }
 
 func (n *Network) ranked(primary peer.ID, target ...cid.Cid) []*source {
-	var c cid.Cid
-	if len(target) != 0 {
-		c = target[0]
-	}
 	now := time.Now()
 	peers := make([]*source, 0, len(n.sources))
 	cost := map[*source]float64{}
 	for _, s := range n.sources {
 		if s.observeOnly {
-			if !s.dynamic || !n.wantActive(s.addr.ID, c, now) {
+			active := false
+			for _, targetCID := range target {
+				if n.wantActive(s.addr.ID, targetCID, now) {
+					active = true
+					break
+				}
+			}
+			if !s.dynamic || !active {
 				continue
 			}
 		}
@@ -116,6 +119,9 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 	active := 0
 	launchSource := func(s *source) {
 		if launched[s] {
+			return
+		}
+		if s.dynamic && !n.wantActive(s.addr.ID, c, time.Now()) {
 			return
 		}
 		launched[s] = true
@@ -198,7 +204,7 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 		defer rescueTimer.Stop()
 		rescue = rescueTimer.C
 	}
-	for active > 0 || (hedge != nil && rescue != nil) {
+	for active > 0 || rescue != nil {
 		select {
 		case <-ctx.Done():
 			return BlockResult{}, ctx.Err()

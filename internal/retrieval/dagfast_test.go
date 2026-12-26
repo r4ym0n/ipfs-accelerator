@@ -400,3 +400,40 @@ func TestBatchStalledPeer(t *testing.T) {
 		t.Fatal("stalled peer still active")
 	}
 }
+
+func TestBatchDynamicLeafProvider(t *testing.T) {
+	leaf := dag.NewRawNode([]byte("dynamic-leaf"))
+	n := &Network{
+		wantFeed: true,
+		sources: map[peer.ID]*source{
+			"a": {addr: peer.AddrInfo{ID: "a"}},
+			"c": {addr: peer.AddrInfo{ID: "c"}, observeOnly: true, dynamic: true},
+		},
+	}
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		n.noteWant("c", leaf.Cid(), "Block")
+	}()
+	out := make(chan batchReply, 1)
+	send := func(ctx context.Context, s *source, ids []cid.Cid, q chan<- batchReply) {
+		if s.addr.ID == "c" {
+			q <- batchReply{leaf.Cid(), BlockResult{leaf, "c"}, nil}
+			return
+		}
+		<-ctx.Done()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	started := time.Now()
+	n.batch(ctx, []cid.Cid{leaf.Cid()}, "a", 20*time.Millisecond, send, out)
+	x := <-out
+	if x.err != nil || x.r.ID != "c" || x.r.Block != leaf {
+		t.Fatal(x)
+	}
+	if elapsed := time.Since(started); elapsed < dynamicProviderStartDelay {
+		t.Fatal("dynamic leaf provider joined before the delayed hedge", elapsed)
+	}
+	if got := n.sources["c"].activations.Load(); got != 1 {
+		t.Fatal("dynamic leaf activation not counted", got)
+	}
+}
