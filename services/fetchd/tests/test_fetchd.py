@@ -613,9 +613,17 @@ def test_upload_hint_stream_defaults_source_without_changing_newblock():
     assert fetchd.stream_signal(dict(row)).source == "newblock"
     assert fetchd.stream_signal(dict(row), default_source="upload-hint").source == "upload-hint"
     src = fetchd.SignalStreamSource(None, None, "http://127.0.0.1:16062/events",
-                                    name="upload-hint", chain="solana", default_source="upload-hint")
+                                    name="upload-hint", chain="solana", default_source="upload-hint",
+                                    kinds=(fetchd.KIND_METADATA, fetchd.KIND_IMAGE), fixed_source=True)
     assert src.signal_sources == ("upload-hint",)
     assert fetchd.describe_source(src)["chain"] == "solana"
+    assert (fetchd.KIND_UNKNOWN, fetchd.TRUST_SPECULATIVE) not in src.source_spec.signals
+    assert (fetchd.KIND_TOKEN_EVENT, fetchd.TRUST_HINT) not in src.source_spec.signals
+    fixed = dict(row, source="producer-controlled")
+    assert src.parse_signal(fixed).source == "upload-hint"
+    ref_only = {"type": "signal", "kind": fetchd.KIND_METADATA, "trust": fetchd.TRUST_SPECULATIVE,
+                "metadata_ref": "ipfs://" + CID}
+    assert fetchd.stream_signal(ref_only).key == CID
 
 
 def test_newblock_stream_input_validation():

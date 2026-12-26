@@ -354,7 +354,8 @@ def upload_hint_sources(args, q, store):
         return []
     endpoint = os.getenv('INTAKE_UPLOAD_HINT_ENDPOINT', 'http://127.0.0.1:16062/events')
     return [f.SignalStreamSource(q, store, endpoint, name='upload-hint', chain='solana',
-                                 default_source='upload-hint')]
+                                 default_source='upload-hint', kinds=(f.KIND_METADATA, f.KIND_IMAGE),
+                                 fixed_source=True)]
 
 
 def runtime_argv(env):

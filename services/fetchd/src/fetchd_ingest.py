@@ -199,16 +199,19 @@ class SignalStreamSource(threading.Thread):
     this class does not parse chain transactions or create token ownership.
     """
 
-    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc", default_source="newblock"):
+    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc", default_source="newblock",
+                 kinds=None, fixed_source=False):
         super().__init__(daemon=True, name=name)
         self.q = q
         self.store = store
         self.endpoint = url
         self.chain = chain
         self.default_source = default_source
+        self.fixed_source = fixed_source
         self.signal_sources = (default_source,)
+        kinds = tuple(kinds or SIGNAL_KINDS)
         self.source_spec = SourceSpec(chain, "ndjson_stream", tuple(
-            (kind, trust) for kind in SIGNAL_KINDS for trust in (TRUST_SPECULATIVE, TRUST_HINT)
+            (kind, trust) for kind in kinds for trust in (TRUST_SPECULATIVE, TRUST_HINT)
         ))
         self.last_error = ""
         loopback_http_parts(url)
@@ -222,6 +225,12 @@ class SignalStreamSource(threading.Thread):
         self.store.incr("feed_connections_" + self.chain + "_" + self.name)
         log.info("signal stream connected source=%s endpoint=%s", self.name,
                  endpoint_authority(self.endpoint))
+
+    def parse_signal(self, row):
+        signal = stream_signal(row, default_chain=self.chain, default_source=self.default_source)
+        if signal is not None and self.fixed_source:
+            signal = replace(signal, source=self.default_source)
+        return signal
 
     def listen(self):
         u, path = loopback_http_parts(self.endpoint)
@@ -242,7 +251,7 @@ class SignalStreamSource(threading.Thread):
                     raise ValueError("stream line too large")
                 try:
                     row = json.loads(line)
-                    signal = stream_signal(row, default_chain=self.chain, default_source=self.default_source)
+                    signal = self.parse_signal(row)
                 except (TypeError, ValueError, json.JSONDecodeError):
                     self.store.incr(self.name + "_bad_signal")
                     continue

@@ -96,6 +96,8 @@ def test_upload_hint_settings_and_factory(configured, monkeypatch):
     assert src.name == 'upload-hint'
     assert src.chain == 'solana'
     assert src.endpoint == 'http://127.0.0.1:16062/events'
+    assert (service.f.KIND_METADATA, service.f.TRUST_SPECULATIVE) in src.source_spec.signals
+    assert (service.f.KIND_UNKNOWN, service.f.TRUST_SPECULATIVE) not in src.source_spec.signals
     with pytest.raises(settings.ConfigError) as err:
         configured(INTAKE_UPLOAD_HINT_ENABLED='1', INTAKE_UPLOAD_HINT_ENDPOINT='http://192.0.2.1:16062/events')
     assert err.value.issues[0]['field'] == 'INTAKE_UPLOAD_HINT_ENDPOINT'
