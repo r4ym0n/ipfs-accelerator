@@ -168,8 +168,8 @@ def config():
             ('INTAKE_UNBOUND_RATE_PER_SEC', 0, 1000, 8),
             ('INTAKE_UNBOUND_BURST', 1, 1000, 16),
             ('INTAKE_IPNI_BACKFILL_ADS', 1, 64, 24),
-            ('INTAKE_IPNI_PROBE_WORKERS', 1, 64, 16),
-            ('INTAKE_IPNI_PROBE_RATE_PER_SEC', 1, 100, 16),
+            ('INTAKE_IPNI_PROBE_WORKERS', 1, 64, 24),
+            ('INTAKE_IPNI_PROBE_RATE_PER_SEC', 1, 100, 32),
             ('INTAKE_IPNI_PROBE_QUEUE_ENTRIES', 128, 100000, 32768),
             ('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 1024, 1000000, 100000)]:
         try:
