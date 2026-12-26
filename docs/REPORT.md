@@ -841,3 +841,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R267 · UnixFS leaf 并行构造](rounds/R267.md)
 
 2026-12-26 UTC。VM 在 R265 local importer 与 R266 并行写回之上，把 depth-1 balanced UnixFS 的 leaf hash/protobuf 构造改为最多 8 worker 并行，root 仍按 chunk 顺序串行组装；单块、空文件和超深度边界仍走 boxo importer。embedded Kubo anchored 的 CIDv0/CIDv1 non-raw 与 CIDv1 raw 600,000-byte 多块用例全部 exact match。4,194,304-byte/17-block loopback readd 8/8 pair 改善，wall median 48.870→36.130 ms、paired median 快 11.795 ms、fetch median 21→11 ms。采纳为有界 CPU 换速度；公网高 latency 下百分比收益较低，多 flight CPU 超订阅需生产观测。
+
+## [R268 · 流式 CAR 验证与写回重叠](rounds/R268.md)
+
+2026-12-26 UTC。VM 用同一 embedded Kubo/accelerator steady-state harness 对比 12 个唯一 4MiB/18-block CAR：HTTP CAR lane 从完整下载后验证写回改为 root-first 流式 hash/membership 验证和 `publishOnce` 写回，最终完整 DAG validation 不变。64KiB/2ms 限速 loopback upstream 第二轮 median 为 fetch 191.5→178 ms、after-fetch 7.5→1.5 ms、wall 199.915→180.84 ms，两臂 12/12 成功且 winner 均为 fallback CAR。采纳；乱序 CAR 正确但可能没有重叠收益，benchmark 是机制验证不是公网 percentile。
