@@ -421,12 +421,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	var peer <-chan struct{}
 	var f *flight
 	var grace, delay <-chan time.Time
-	var retry <-chan struct{}
 	var fallback <-chan []byte
-	fallbackTried := map[string]bool{}
 	warmCounted := false
-	retried := false
-	retrying := false
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
@@ -462,7 +458,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	}
 	directReady := func() bool {
 		peer = nil
-		retrying = false
 		out.direct = directResult(f.err)
 		if readyNS := f.readyAt.Load(); readyNS != 0 && strings.HasPrefix(out.state, "join_") {
 			out.warmLeadMS = demandAt.Sub(time.Unix(0, readyNS)).Milliseconds()
@@ -530,9 +525,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
 	hedge := func() {
-		if g.fallback == nil || g.fallback.stopped.Load() {
-			return
-		}
+		delay = nil
 		target := c
 		var partial []blocks.Block
 		var plan *flatPlan
@@ -553,18 +546,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				return
 			}
 		}
-		mode := "root"
-		if partial != nil && target.Defined() {
-			mode = "leaf"
-		} else if plan != nil {
-			mode = "whole"
-		}
-		key := mode + ":" + target.String()
-		if fallbackTried[key] {
-			return
-		}
-		fallbackTried[key] = true
-		delay = nil
 		ch := make(chan []byte, 1)
 		fallback = ch
 		fallbackStarted = true
@@ -588,20 +569,15 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			ch <- data
 		}()
 	}
-	maybeRecoveryHedge := func() {
-		if fallback == nil && retried && !retrying {
-			hedge()
-		}
-	}
 	for {
-		if native == nil && (peer == nil || retrying) && grace == nil {
+		if native == nil && peer == nil && grace == nil {
 			if delay != nil && ctx.Err() == nil {
 				hedge()
 			}
 			if pinDelay != nil && ctx.Err() == nil {
 				startPin()
 			}
-			if fallback == nil && pinResult == nil && retry == nil && !retrying {
+			if fallback == nil && pinResult == nil {
 				return
 			}
 		}
@@ -634,15 +610,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if directReady() {
 				return
 			}
-			if !retried && strings.HasPrefix(out.state, "join_") && f != nil && f.err != nil {
-				retry = f.done
-			}
-			maybeRecoveryHedge()
-		case <-retry:
-			retry = nil
-			retried = true
-			launch(false)
-			retrying = f != nil
 		case <-delay:
 			// A warm task may have verified data while the writer drains.
 			select {
@@ -682,7 +649,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				out.winner = "filebase"
 				return
 			}
-			maybeRecoveryHedge()
 		}
 	}
 }

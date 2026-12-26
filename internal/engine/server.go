@@ -73,7 +73,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	pinCl := &http.Client{Transport: pinTr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", maxBytes)
+	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", 8<<20)
 	if err != nil {
 		return nil, nil, err
 	}

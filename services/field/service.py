@@ -122,7 +122,7 @@ class Processor(f.Processor):
         self.t["image_via"] = "unixfs_path"
         try:
             dirs, child = f.resolve_image_path(self.args.accelerator_socket, api, normalized)
-            limit = int(os.getenv("IMAGE_PREFETCH_MB", "4")) << 20
+            limit = int(os.getenv("IMAGE_PREFETCH_MB", "8")) << 20
             if not 1 << 20 <= limit <= 16 << 20:
                 raise ValueError("image budget")
             # Use the existing leaf/file warming and pin path; never recursively

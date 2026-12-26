@@ -333,10 +333,10 @@ GATEWAY_PINATA_RPM=60
 
 按顺序单独启用并对照。改动需重建加速器并重新创建测试容器。
 
-- ENGINE_IMAGE_PREFETCH_MB 默认 4，允许 1–16，影响解析 metadata 自动触发的图片预取和 /v1/tasks 的 image 任务。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
+- ENGINE_IMAGE_PREFETCH_MB 默认 8，允许 1–16，影响解析 metadata 自动触发的图片预取和 /v1/tasks 的 image 任务。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
 - ENGINE_DAG_BATCH 默认 auto：root 响应已达到 100 ms 后，才对第一层扁平 raw 子块启用批量请求及多 peer 补取；root 很快的任务继续使用更低延迟的逐块竞速。设为 1 强制批量，0 关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
 - GATEWAY_DAG_HTTP=1 需要 APP_MODE=full 或 gateway，并开启 GATEWAY_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 GATEWAY_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
-- 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 4，其他开关及网关限额恢复试验前的值。
+- 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 8，其他开关及网关限额恢复试验前的值。
 
 ## 原路径图片预热
 

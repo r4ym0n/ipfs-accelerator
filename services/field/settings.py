@@ -148,7 +148,7 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
+    if os.getenv('IMAGE_PREFETCH_MB', '8') not in {str(n) for n in range(1, 17)}:
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
     for field, low, high, default in [
             ('ENGINE_COPYCAT_TTL_SECONDS', 1, 86400, 300),
@@ -360,7 +360,7 @@ def effective_features():
                      dag_http=filebase and on('ENABLE_DAG_HTTP')),
         preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED'), logo_target=logo),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", provider_cancel=os.getenv("ENGINE_PROVIDER_CANCEL","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
-                    image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
+                    image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '8'))),
         inactive=inactive)
 
 
