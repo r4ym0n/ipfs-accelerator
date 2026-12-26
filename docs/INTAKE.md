@@ -45,6 +45,20 @@
 | Four.meme 公共轮询 | 关，实验 | `INTAKE_BSC_FOURMEME_ENABLED=1` | `token_event/confirmed` | 是 | 很多结果是 HTTPS 图片而非 IPFS CID；可用性受地域/Cloudflare 影响；当前公开 API 地址和 15 秒间隔固定 |
 | BSC NewBlock calldata | 关 | `INTAKE_BSC_NEWBLOCK_ENABLED=1` + `INTAKE_BSC_NEWBLOCK_TARGET` | `metadata` 或 `unknown` / `speculative` | 否 | 标准 eth/68 NewBlock consumer + Flap/FourMeme/GraFun decoder；需要可信 fast peer/bsc-gateway，不下载、不 pin、不绑定 |
 
+### 授权上传侧 / 创建流程 hints
+
+| source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
+|---|---|---|---|---:|---|
+| upload/creation-flow NDJSON hints | 关 | `INTAKE_UPLOAD_HINT_ENABLED=1`；可选 `INTAKE_UPLOAD_HINT_ENDPOINT`，默认 `http://127.0.0.1:16062/events` | `metadata` 或 `image` / `speculative` 或 `hint` | 否 | 只消费无凭据 loopback HTTP NDJSON；外部授权 webhook、Pinata/Launchpad 回调 receiver 或创建流程插件负责认证、验签和限流。该通道用于交易广播前预热内容，绝不能替代 confirmed source 绑定 token |
+
+NDJSON 每行是一个统一 `Signal`。producer 应把 `source` 设为 `upload-hint`；省略时也按 `upload-hint` 处理。`kind=metadata` 时 `cid`/`metadata_ref` 是已上传 metadata CID，可同时携带 `image_ref`；`kind=image` 时 `cid`/`image_ref` 是图片 CID。`trust=speculative` 表示插件已经看到较可靠的上传/创建证据，`hint` 表示更弱的需求或可用性提示；两种都不会进入 token ownership 或持久处理队列。示例：
+
+```json
+{"type":"signal","source":"upload-hint","chain":"solana","kind":"metadata","trust":"speculative","cid":"bafy...","metadata_ref":"ipfs://bafy...","image_ref":"ipfs://bafy...","key":"upload-request-id"}
+```
+
+非 `signal` 行会被忽略，producer 可用 `{"type":"heartbeat"}` 防止 30 秒读超时。外部 receiver 必须自己完成认证/验签；loopback 只表示 transport 边界，不表示 webhook 内容可信。所有引用仍经过统一 unbound admission 的短 TTL 去重和 source+trust 令牌桶。
+
 ### IPFS/DA 与网络需求信号
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
@@ -106,11 +120,18 @@ ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 ENGINE_DYNAMIC_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 ```
 
+授权上传侧 hints（需要先在同机运行认证后的 webhook/插件 producer）：
+
+```dotenv
+INTAKE_UPLOAD_HINT_ENABLED=1
+INTAKE_UPLOAD_HINT_ENDPOINT=http://127.0.0.1:16062/events
+```
+
 ## 当前边界
 
 - 尚未接入 production `transactionSubscribe`、preconf、preprocessed 或 deshred adapter。
 - Solana gRPC/WSS 的 `confirmed` 是产品绑定信任级别；当前为速度使用 processed 证据，不是 finalized 语义。
 - 第一层可横向扩展，但不是零代码动态插件系统；新增 source 仍需 adapter、`SourceSpec`、测试和统一 admission。
 - 不主动给 peer 推送 block/content；want/have 当前只作为需求观测。
-- 尚未接入通用 P2P 内容/CID 广播源；当前固定 Pinata advertisement 采样不是 P2P 广播，wantfeed 也只是需求信号。
+- 尚未接入通用 P2P 内容/CID 广播源；当前固定 Pinata advertisement 采样不是 P2P 广播，wantfeed 也只是需求信号。upload hints 的认证 webhook/插件 producer 不在本仓库默认装配内。
 - 非 IPFS HTTP(S) 内容不在核心收集目标内。
