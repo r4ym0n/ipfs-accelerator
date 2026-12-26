@@ -626,7 +626,20 @@ async def preconf_source(recorder, url, stop, max_messages=0, max_credits=0):
     return False
 
 
-async def supervise(name, factory, recorder, stop):
+def redacted_exception_text(exc, secrets=()):
+    """Format source errors without copying endpoint credentials into JSONL."""
+    text = str(exc)
+    for secret in secrets:
+        if not secret:
+            continue
+        variants = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret, safe="")}
+        for value in variants:
+            if value:
+                text = text.replace(value, "<redacted>")
+    return type(exc).__name__ + ":" + text[:160]
+
+
+async def supervise(name, factory, recorder, stop, secrets=()):
     while not stop.is_set():
         try:
             done = await factory()
@@ -635,7 +648,7 @@ async def supervise(name, factory, recorder, stop):
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
-            recorder.event(name, "error", error=type(exc).__name__ + ":" + str(exc)[:160])
+            recorder.event(name, "error", error=redacted_exception_text(exc, secrets))
         try:
             await asyncio.wait_for(stop.wait(), 3)
         except asyncio.TimeoutError:
@@ -676,21 +689,21 @@ async def run(args):
         if args.helius_logs:
             tasks.append(asyncio.create_task(supervise(
                 "helius-logs", lambda: logs_source(recorder, "helius-logs", mainnet, stop,
-                                                        args.helius_logs_max_mb * 1024 * 1024), recorder, stop)))
+                                                        args.helius_logs_max_mb * 1024 * 1024), recorder, stop, secrets=(api_key,))))
         if args.helius_transaction:
             tasks.append(asyncio.create_task(supervise(
                 "helius-tx-processed", lambda: transaction_source(recorder, mainnet, stop,
-                                                              args.helius_tx_max_mb * 1024 * 1024), recorder, stop)))
+                                                              args.helius_tx_max_mb * 1024 * 1024), recorder, stop, secrets=(api_key,))))
         if args.enable_preprocessed:
             tasks.append(asyncio.create_task(supervise(
                 "helius-preprocessed",
                 lambda: preprocessed_source(recorder, beta, stop, args.preprocessed_max_messages,
-                                            args.preprocessed_max_credits), recorder, stop)))
+                                            args.preprocessed_max_credits), recorder, stop, secrets=(api_key,))))
         if args.enable_preconf:
             tasks.append(asyncio.create_task(supervise(
                 "helius-preconf",
                 lambda: preconf_source(recorder, beta, stop, args.preconf_max_messages,
-                                       args.preconf_max_credits), recorder, stop)))
+                                       args.preconf_max_credits), recorder, stop, secrets=(api_key,))))
     if not api_key:
         recorder.event("run", "helius_disabled", reason="missing_env:" + args.helius_api_key_env)
     grpc_token = os.environ.get(args.grpc_token_env, "").strip()
@@ -700,7 +713,7 @@ async def run(args):
             source = "helius-grpc" if i == 0 else "helius-grpc-" + str(i + 1)
             tasks.append(asyncio.create_task(supervise(
                 source, lambda endpoint=endpoint, source=source: grpc_source(
-                    recorder, source, endpoint, grpc_token, stop), recorder, stop)))
+                    recorder, source, endpoint, grpc_token, stop), recorder, stop, secrets=(grpc_token,))))
     elif grpc_endpoints:
         recorder.event("run", "grpc_disabled", reason="missing_env:" + args.grpc_token_env)
 
