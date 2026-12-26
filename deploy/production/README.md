@@ -289,7 +289,7 @@ docker compose --profile ab-isolated run --rm --no-deps -e AB_SECONDS=120 ab-iso
 
 容器使用独立网络和临时存储，不发布端口，不读取现场 KUBO_API 或 KUBO_GATEWAY。测试会额外运行两个 Kubo 和一个加速器，占用 CPU、内存和公网带宽，建议在测试机上运行。日志 ab_isolation 确认不同节点身份、只在 B 存在的探测块。两边 Kubo 使用相同预连目标。A 直读，B 开启定向 Bitswap 和提前取图，无独立预热订阅和 Filebase。查看 ab_summary。两边共享物理出口，实验衡量整条加速路径的差异。原 ab profile 仍可用于比较现场入口。
 
-网关对 Bitswap 结果完成校验和组装后可直接交付，写回与下载并发。bitswap_writeback 记录 verified、write_ok、written 和 after_fetch_ms。最后一项是下载结束后等待写入的时间。预热接口仍等待确认。进程退出可能丢失未完成的写入。
+网关对 Bitswap 结果完成校验和组装后可直接交付，写回与下载并发。bitswap_writeback 记录 verified、write_ok、written、after_fetch_ms、Bitswap transfers 和 http_transfers。after_fetch_ms 是下载结束后等待写入的时间；http_transfers 按 trustless HTTP lane 记录 request 数与已消费 response payload bytes，用于估算竞速重复下载，不是精确 wire-byte 账单。预热接口仍等待确认。进程退出可能丢失未完成的写入。
 
 ## 单端口增强网关
 

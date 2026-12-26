@@ -853,3 +853,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R270 · demand 冷读 trustless HTTP 竞速](rounds/R270.md)
 
 2026-12-26 UTC。VM 用 fresh embedded Kubo、不可达 Bitswap peer 和限速 loopback upstream 隔离 cold-demand 长尾。demand flight 从只跑 Bitswap 改为同时竞速 trustless HTTP；demand 无 upstream key 时同时竞速 pump/flap，有 key 任务仍只打对应 upstream，其他无 key 任务不额外竞速发射台。20,277-byte raw 对象 4/4 pair 从 4×504/wall median 5002.755ms 变为 4×200/111.975ms；4,194,304-byte/17-block 对象从 4×504/5002.935ms 变为 4×200/268.34ms。采纳为长尾救援优化；代价是 demand 可同时产生 pump、flap 与 Bitswap 多路出口请求，公共 fallback 仅在 gateway Filebase opt-in 后加入，benchmark 是机制证据不是公网 percentile。
+
+## [R271 · warm HTTP production-shaped 对照与流量记账](rounds/R271.md)
+
+2026-12-26 UTC。VM 用 262 个实时 PumpDev 事件、两个隔离 accelerator+fake Kubo，在 warm HTTP race 全开下复测 exact-want dynamic provider，并为 `bitswap_writeback` 增加按 HTTP lane 的 `http_transfers` request/payload 记账。baseline ready 240/262，dynamic 249/262，但严格 winner 归因后只有 1/262 是由 WPt 直接救回 metadata；共同成功 paired P50 反而 +8.32ms，activation race +49.93ms，Bitswap ingress +4.93%。HTTP 两臂合计 54.07MB response payload 对 87.99MB verified DAG bytes，其中 loser payload 8.32MB，约为 verified 的 9.5%；32.5% 请求取消前零 payload。结论是保留 HTTP 成本记账，dynamic 继续默认关闭，WPt-only 只作显式高级长尾选项；后续优先优化 HTTP winner 路径和 fallback CAR loser，而不是扩大 Bitswap fanout。
