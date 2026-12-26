@@ -49,8 +49,9 @@ func TestProviderRanking(t *testing.T) {
 func TestOpenObservedSeparatesObservationPeers(t *testing.T) {
 	wn6 := "12D3KooWN6PXAsNdSXW9VXzisetGWuKuZ9c9gMNg84SsRvLg55SQ"
 	waa := "12D3KooWAAb84uEDvfqdspVXMYhtH1TPuZxtrVp9rAJLZ2arUMj1"
+	wpt := "12D3KooWPtauf8hWtRRkKqQkwN36BVu7LEvdG8vVLJUPXxyKPUNx"
 	addr := func(id string) string { return "/ip4/127.0.0.1/tcp/1/p2p/" + id }
-	n, err := OpenObserved([]string{addr(wn6)}, []string{addr(waa)})
+	n, err := OpenObserved([]string{addr(wn6)}, []string{addr(waa)}, []string{addr(wpt)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +64,15 @@ func TestOpenObservedSeparatesObservationPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !n.sources[waaID].observeOnly || n.sources[wn6ID].observeOnly {
+	wptID, err := peer.Decode(wpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !n.sources[waaID].observeOnly || n.sources[waaID].dynamic || n.sources[wn6ID].observeOnly {
 		t.Fatal("observation roles wrong")
+	}
+	if !n.sources[wptID].observeOnly || !n.sources[wptID].dynamic {
+		t.Fatal("dynamic observation role wrong")
 	}
 	if len(n.ranked("")) != 1 {
 		t.Fatal("observation-only peer joined race set")
@@ -116,5 +124,174 @@ func TestProviderHedge(t *testing.T) {
 				t.Fatal("backup failed", e)
 			}
 		})
+	}
+}
+
+func TestDynamicProviderRequiresFreshExactWant(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic"))
+
+	if len(n.ranked("", b.Cid())) != 2 {
+		t.Fatal("dynamic peer joined without exact want")
+	}
+	n.noteWant("c", b.Cid(), "Block")
+	peers := n.ranked("", b.Cid())
+	if len(peers) != 3 || peers[0].addr.ID != "c" {
+		t.Fatalf("dynamic peer not activated first: %#v", peers)
+	}
+
+	key := peer.ID("c").String() + "\x00" + b.Cid().String()
+	n.wantMu.Lock()
+	n.wantSeen[key] = time.Now().Add(-dynamicProviderWindow - time.Second)
+	n.wantMu.Unlock()
+	if got := n.ranked("", b.Cid()); len(got) != 2 {
+		t.Fatalf("stale exact want still activated dynamic peer: %d", len(got))
+	}
+}
+
+func TestPureObservePeerNeverJoinsRace(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	b := dag.NewRawNode([]byte("observe"))
+	n.noteWant("c", b.Cid(), "Block")
+	if len(n.ranked("", b.Cid())) != 2 {
+		t.Fatal("pure observation peer joined outbound race")
+	}
+}
+
+func TestDynamicProviderStartsWithExactWant(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-valid"))
+	n.noteWant("c", b.Cid(), "Block")
+
+	started := map[peer.ID]*atomic.Int32{"a": {}, "b": {}, "c": {}}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	startedAt := time.Now()
+	r, e := n.raceProviders(ctx, b.Cid(), 20*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		started[s.addr.ID].Add(1)
+		if s.addr.ID == "c" {
+			return b
+		}
+		<-ctx.Done()
+		return nil
+	})
+	if e != nil || r.ID != "c" {
+		t.Fatal("dynamic provider did not win", e, r.ID)
+	}
+	if started["c"].Load() == 0 {
+		t.Fatal("dynamic provider was not started")
+	}
+	if elapsed := time.Since(startedAt); elapsed < 200*time.Millisecond {
+		t.Fatal("dynamic provider joined before the delayed hedge", elapsed)
+	}
+	if n.sources["c"].activations.Load() != 1 {
+		t.Fatal("dynamic activation not counted")
+	}
+}
+
+func TestDynamicProviderCanJoinAtHedge(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-hedge"))
+
+	go func() {
+		time.Sleep(5 * time.Millisecond)
+		n.noteWant("c", b.Cid(), "Block")
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, e := n.raceProviders(ctx, b.Cid(), 20*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		if s.addr.ID == "c" {
+			return b
+		}
+		<-ctx.Done()
+		return nil
+	})
+	if e != nil || r.ID != "c" {
+		t.Fatal("dynamic provider did not join at hedge", e, r.ID)
+	}
+	if n.sources["c"].activations.Load() != 1 {
+		t.Fatal("hedge dynamic activation not counted")
+	}
+}
+
+func TestDynamicProviderCanRescueAfterRegularMisses(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-late-rescue"))
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		n.noteWant("c", b.Cid(), "Block")
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started := time.Now()
+	r, e := n.raceProviders(ctx, b.Cid(), 10*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		if s.addr.ID == "c" {
+			return b
+		}
+		return dag.NewRawNode([]byte("incorrect"))
+	})
+	if e != nil || r.ID != "c" {
+		t.Fatal("dynamic provider did not rescue after regular misses", e, r.ID)
+	}
+	if elapsed := time.Since(started); elapsed > 500*time.Millisecond {
+		t.Fatal("rescue took too long", elapsed)
+	}
+}
+
+func TestDynamicProviderRescueRequiresWantFeed(t *testing.T) {
+	n := testProviders()
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-disabled"))
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started := time.Now()
+	_, e := n.raceProviders(ctx, b.Cid(), 10*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		return dag.NewRawNode([]byte("incorrect"))
+	})
+	if e != ErrNoBlock {
+		t.Fatal("expected no block", e)
+	}
+	if elapsed := time.Since(started); elapsed >= dynamicProviderRescueDelay {
+		t.Fatal("disabled wantfeed still waited for dynamic rescue", elapsed)
+	}
+}
+
+func TestDynamicProviderActivatesAtRescueBoundary(t *testing.T) {
+	n := testProviders()
+	n.wantFeed = true
+	n.sources["c"].observeOnly = true
+	n.sources["c"].dynamic = true
+	b := dag.NewRawNode([]byte("dynamic-rescue-boundary"))
+
+	go func() {
+		time.Sleep(280 * time.Millisecond)
+		n.noteWant("c", b.Cid(), "Block")
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, e := n.raceProviders(ctx, b.Cid(), 40*time.Millisecond, func(ctx context.Context, s *source, c cid.Cid) blocks.Block {
+		if s.addr.ID == "c" {
+			return b
+		}
+		return dag.NewRawNode([]byte("incorrect"))
+	})
+	if e != nil || r.ID != "c" {
+		t.Fatal("dynamic provider did not activate at rescue boundary", e, r.ID)
 	}
 }

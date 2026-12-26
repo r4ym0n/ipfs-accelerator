@@ -44,7 +44,7 @@ func (n *Network) PeerStats() map[string]any {
 		id := s.addr.ID
 		seen[id] = true
 		cost, count := s.health.snapshot()
-		rows = append(rows, map[string]any{"rank": rank, "cost_ms": cost, "observations": count, "peer": id.String(), "observe_only": s.observeOnly, "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load(), "inbound_wants": s.wants.Load(), "cancels_sent": s.cancelsSent.Load()})
+		rows = append(rows, map[string]any{"rank": rank, "cost_ms": cost, "observations": count, "peer": id.String(), "observe_only": s.observeOnly, "dynamic": s.dynamic, "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load(), "inbound_wants": s.wants.Load(), "cancels_sent": s.cancelsSent.Load(), "dynamic_activations": s.activations.Load()})
 	}
 	for rank, s := range n.ranked("") {
 		rowFor(rank+1, s)

@@ -2,12 +2,13 @@ package retrieval
 
 import (
 	"context"
-	blocks "github.com/ipfs/go-block-format"
-	"github.com/ipfs/go-cid"
-	"github.com/libp2p/go-libp2p/core/peer"
 	"sort"
 	"sync"
 	"time"
+
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // EWMA of time to a verified response. Penalize explicit misses, never
@@ -41,12 +42,42 @@ func (h *providerHealth) snapshot() (float64, uint64) {
 	return h.cost, h.observations
 }
 
-func (n *Network) ranked(primary peer.ID) []*source {
+// A fresh exact want is useful only while the peer is still fetching the same
+// content. R253 found useful signals concentrated within hundreds of
+// milliseconds; older observations are demand evidence for intake, not a reason
+// to add another outbound WANT. Activation is deliberately delayed: asking a
+// peer immediately after its want-have often produces DONT_HAVE before that
+// peer has fetched the block itself. If every regular provider explicitly
+// misses before a want arrives, keep one short rescue window open.
+const (
+	dynamicProviderWindow      = time.Second
+	dynamicProviderStartDelay  = 250 * time.Millisecond
+	dynamicProviderRescueDelay = 300 * time.Millisecond
+)
+
+func (n *Network) wantActive(id peer.ID, c cid.Cid, now time.Time) bool {
+	if n == nil || !n.wantFeed || !c.Defined() {
+		return false
+	}
+	n.wantMu.Lock()
+	at, ok := n.wantSeen[id.String()+"\x00"+c.String()]
+	n.wantMu.Unlock()
+	return ok && now.Sub(at) <= dynamicProviderWindow && now.Sub(at) >= 0
+}
+
+func (n *Network) ranked(primary peer.ID, target ...cid.Cid) []*source {
+	var c cid.Cid
+	if len(target) != 0 {
+		c = target[0]
+	}
+	now := time.Now()
 	peers := make([]*source, 0, len(n.sources))
 	cost := map[*source]float64{}
 	for _, s := range n.sources {
 		if s.observeOnly {
-			continue
+			if !s.dynamic || !n.wantActive(s.addr.ID, c, now) {
+				continue
+			}
 		}
 		peers = append(peers, s)
 		ms, _ := s.health.snapshot()
@@ -62,6 +93,9 @@ func (n *Network) ranked(primary peer.ID) []*source {
 		if a.addr.ID == primary || b.addr.ID == primary {
 			return a.addr.ID == primary && b.addr.ID != primary
 		}
+		if a.dynamic != b.dynamic {
+			return a.dynamic
+		}
 		if cost[a] == cost[b] {
 			return a.addr.ID < b.addr.ID
 		}
@@ -75,58 +109,118 @@ type askProvider func(context.Context, *source, cid.Cid) blocks.Block
 func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Duration, ask askProvider) (BlockResult, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	peers := n.ranked("")
-	answers := make(chan BlockResult, len(peers))
+	started := time.Now()
+	peers := n.ranked("", c)
+	answers := make(chan BlockResult, len(n.sources))
+	launched := make(map[*source]bool, len(n.sources))
 	active := 0
-	launch := func(count int) {
-		for _, s := range peers[:count] {
-			active++
-			go func() {
-				start := time.Now()
-				b := ask(ctx, s, c)
-				valid := false
-				if b != nil && len(b.RawData()) <= MaxBytes {
-					got, e := c.Prefix().Sum(b.RawData())
-					valid = e == nil && got.Equals(c) && b.Cid().Equals(c)
-				}
-				if !valid {
-					b = nil
-				}
-				if ctx.Err() == nil {
-					s.health.record(time.Since(start), valid)
-				}
-				answers <- BlockResult{b, s.addr.ID}
-			}()
+	launchSource := func(s *source) {
+		if launched[s] {
+			return
 		}
-		peers = peers[count:]
+		launched[s] = true
+		active++
+		if s.dynamic {
+			s.activations.Add(1)
+		}
+		go func() {
+			start := time.Now()
+			b := ask(ctx, s, c)
+			valid := false
+			if b != nil && len(b.RawData()) <= MaxBytes {
+				got, e := c.Prefix().Sum(b.RawData())
+				valid = e == nil && got.Equals(c) && b.Cid().Equals(c)
+			}
+			if !valid {
+				b = nil
+			}
+			if ctx.Err() == nil {
+				s.health.record(time.Since(start), valid)
+			}
+			answers <- BlockResult{b, s.addr.ID}
+		}()
 	}
-	first := len(peers)
+	dynamicAllowed := func() bool {
+		return time.Since(started) >= dynamicProviderStartDelay
+	}
+	launchOne := func() {
+		for _, s := range peers {
+			if s.dynamic && !dynamicAllowed() {
+				continue
+			}
+			if !launched[s] {
+				launchSource(s)
+				return
+			}
+		}
+	}
+	launchAll := func() {
+		for _, s := range peers {
+			if s.dynamic && !dynamicAllowed() {
+				continue
+			}
+			launchSource(s)
+		}
+	}
 	if n.adaptive {
-		first = min(2, first)
+		regular := 0
+		for _, s := range peers {
+			if s.dynamic {
+				// Baseline transport order stays unchanged. Dynamic providers are
+				// CID-scoped hedges, not extra always-on initial fanout.
+				continue
+			}
+			if regular < 2 {
+				regular++
+				launchSource(s)
+			}
+		}
+	} else {
+		launchAll()
 	}
-	launch(first)
+	// Re-rank at each normal hedge point. Regular providers are launched only
+	// once, so repeated points cost little, but they let a later exact want add
+	// a dynamic provider while the flight is still unresolved.
 	var hedge <-chan time.Time
-	if len(peers) > 0 {
-		timer := time.NewTimer(wait)
+	var timer *time.Timer
+	if n.adaptive {
+		timer = time.NewTimer(wait)
 		defer timer.Stop()
 		hedge = timer.C
 	}
-	for active > 0 {
+	hasDynamic := false
+	for _, s := range n.sources {
+		hasDynamic = hasDynamic || (n.wantFeed && s.dynamic)
+	}
+	var rescue <-chan time.Time
+	if hasDynamic {
+		rescueTimer := time.NewTimer(dynamicProviderRescueDelay)
+		defer rescueTimer.Stop()
+		rescue = rescueTimer.C
+	}
+	for active > 0 || (hedge != nil && rescue != nil) {
 		select {
 		case <-ctx.Done():
 			return BlockResult{}, ctx.Err()
 		case <-hedge:
-			launch(len(peers))
-			hedge = nil
+			peers = n.ranked("", c)
+			launchAll()
+			if timer != nil {
+				timer.Reset(wait)
+			}
+		case <-rescue:
+			// The normal hedge can fire just before a late exact want arrives. Give
+			// that signal one final activation chance at the rescue boundary.
+			peers = n.ranked("", c)
+			launchAll()
+			rescue = nil
 		case r := <-answers:
 			active--
 			if r.Block != nil {
 				n.sources[r.ID].wins.Add(1)
 				return r, nil
 			}
-			if len(peers) > 0 {
-				launch(1)
-			}
+			launchOne()
 		}
 	}
 	return BlockResult{}, ErrNoBlock

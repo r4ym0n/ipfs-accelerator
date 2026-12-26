@@ -50,7 +50,7 @@
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
 | 固定公共 Pinata advertisement 采样 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata ad chain 并探测 `gateway-v3.pinata.cloud`，只做有界分类/验证；已验证单块 metadata 写回是显式过渡优化 |
-| Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
+| Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` / `ENGINE_DYNAMIC_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
 
 `ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
 
@@ -102,6 +102,8 @@ wantfeed 小范围实验：
 ```dotenv
 INTAKE_WANTFEED_ENABLED=1
 ENGINE_OBSERVE_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
+# 可选：有供块能力的热点 peer；仅在 1 秒内 want 过同一 exact CID 时作为延迟约 250ms 的 hedge 加入该 CID 的 outbound race
+ENGINE_DYNAMIC_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 ```
 
 ## 当前边界

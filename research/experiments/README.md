@@ -238,3 +238,9 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R241](../../docs/rounds/R241.md) 使用 [图片提示回归](../../tests/field/test_image_hints.py) 验证双字段和跨来源去重。
 
 - [R242](../../docs/rounds/R242.md) 多 Kubo 竞速独立原型补录；脚本保留在 research/rounds/r194，构建和复算入口为 build.sh、live.py、feed.py、feed_report.py。
+
+- [R258](../../docs/rounds/R258.md) 当前 main 下载层 Kubo/加速器完整 A/B；核心 harness 在 research/rounds/r258。
+- [R259](../../docs/rounds/R259.md) 竞速输家取消与 per-flight 传输记账；复用 research/rounds/r258 harness。
+- [R260](../../docs/rounds/R260.md) metadata 派生图片继承关键路径优先级；复用 research/rounds/r258 harness。
+- [R261](../../docs/rounds/R261.md) confirmed metadata→image 预热容量对齐；入口为 research/rounds/r261/bench_confirmed.py。
+- [R264](../../docs/rounds/R264.md) exact-want 动态 provider 延迟激活实时原型；入口为 research/rounds/r264/live_dynamic.py 和 analyze.py。

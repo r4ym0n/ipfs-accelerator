@@ -161,7 +161,7 @@ sidecar 使用 `/data/bsc-blockfeed.key` 固定节点 ID，devp2p listen 保持�
 
 小范围口径：engine 只接受 raw/dag-pb sha2-256 CID，同一 peer+CID 60 秒内重复 want 只进入一次，队列最多 4096 条；fetchd 继续按 source+trust 限速和 60 秒内容去重，并丢弃积压超过 60 秒的 want 信号。`want-<peer>` 会出现在 `ipfs_fetchd_intake_admissions_total` 的 source label，可比较覆盖、重复率和丢弃原因；`ipfs_fetchd_intake_lag_ms_*` 记录的是同窗重复到达时的本机单调时钟差，label 挂在较晚到达的 source 上，不是该 source 的绝对提前量。engine 私有 `/v1/peers` 另按 peer 暴露 `inbound_wants`，顶层暴露 `want_filtered/want_dropped`；这些接口不公开监听。
 
-第一刀默认利用已配置的 Pinata/WN6 连接，实际有效信号主要来自 WN6。要观察 WAA 等高精度需求 peer，使用 `ENGINE_OBSERVE_PEERS`，不要把它加入 `ENGINE_EXTRA_PEERS`；R253 已证明静态扩容 peer 会增加 dont-have 噪声且没有中位速度收益。wantfeed 当前只做 CID 级 speculative prewarm；metadata 派生 image 沿用 engine 既有低优先级并发约束，不做 per-CID 动态 race activation，也不做 push。
+第一刀默认利用已配置的 Pinata/WN6 连接，实际有效信号主要来自 WN6。要观察 WAA 等高精度需求 peer，使用 `ENGINE_OBSERVE_PEERS`，不要把它加入 `ENGINE_EXTRA_PEERS`；R253 已证明静态扩容 peer 会增加 dont-have 噪声且没有中位速度收益。wantfeed 仍做 CID 级 speculative prewarm；另外可用 `ENGINE_DYNAMIC_PEERS` 配置有供块能力的热点 peer；R264 只验证了 WPt 的直接救援价值，生产先配置 WPt。dynamic peer 平时只观察，只有它在 1 秒内 want 过同一个 exact CID 时才加入该 CID 的 outbound race；激活会延迟约 250ms，避免在 peer 自己尚未取到块时过早拿到 DONT_HAVE。未命中信号时不产生额外 outbound 成本，也不做 push。WAA 仍只应放在 `ENGINE_OBSERVE_PEERS`。
 
 可选的 Shrine 接收 Flap 的 IPFS 提示。Four.meme 每 15 秒取一次公开列表，最多 20 个候选，支持图片 CID 或 static.four.meme 下的简单图片路径，拒绝跨站跳转。CDN 图片由本地 Kubo 生成 CID，meta_cid 为空。列表不等于完整的创建事件流。遇到列表 401、403、429 时停掉此来源，检查 feed_blocked。本次 VM 公开列表返回 403，Four.meme 未完成线上图片验证。Shrine 未作在线验收。
 
@@ -395,7 +395,7 @@ GATEWAY_PINATA_RPM=60
 
 ## RC.6 定向下载与补块
 
-默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖。保持默认两源。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
+默认定向 Bitswap 同时请求 Pinata V3 与 WN6。两条路径共用下载引擎和在途任务。只有地址已确认、实测能返回正确数据的 Peer 才适合加入 ENGINE_EXTRA_PEERS。香港实验中 WPtau 对 50 个历史 CID 返回 2 个，未扩大覆盖，因此不把 WPt 加入静态默认两源；R264 的 `ENGINE_DYNAMIC_PEERS` 是另一件事：平时只观察，命中 exact-want 后才按 CID 激活。HTTP Provider ID 和中继地址不能直接作为现有引擎的直连地址。
 
 ENGINE_WARM_HTTP_RACE=1 是普通预热的默认传输路径。Go 引擎在同一个下载任务内并发执行定向 Bitswap 与可校验 HTTP 候选：raw CID 直接按 hash 校验后写块；dag-pb 对发射台上游走 Kubo add --only-hash 参数重算匹配后写回，对 fallback gateway 使用 ?format=car&dag-scope=all 逐块校验。/v1/tasks 只接受符号化 upstream（pump/flap），实际 URL 只来自 ENGINE_PUMP_GATEWAY、ENGINE_FLAP_GATEWAY 和 IPFS_FALLBACK_GATEWAYS，调用方不能传任意网关。fetchd 只提交 CID/kind/source/priority/upstream key；Go PinManager 统一执行 pin/add、去重、写回后的补 pin 和后台重试，receipt 返回 pin_state/pin_pending。带 path 的根 CID 通过私有 /v1/pin 表达 pin intent。连接旧引擎或引擎不可用时才走 legacy Python race/pin。直接返回 direct miss 时不重复同一路径。field 默认只使用 Filebase 公共兜底；需要其他公共 gateway 时显式配置 IPFS_FALLBACK_GATEWAYS，同一值也传给 legacy Python race。
 
