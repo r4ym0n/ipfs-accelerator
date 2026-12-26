@@ -95,3 +95,40 @@ def test_union_analysis_incremental_hit(tmp_path):
     assert summary["target_hits"]["chain_before_public"]["count"] == 0
     assert summary["target_hits"]["union_before_public"]["count"] == 1
     assert summary["union_incremental_target_hits"]["over_chain_before_public"] == 1
+
+
+class NotFoundResponse:
+    status = 404
+
+    def getheader(self, name):
+        return ""
+
+    def read(self, limit=-1):
+        return b""
+
+
+class NotFoundConn:
+    def request(self, *args, **kwargs):
+        pass
+
+    def getresponse(self):
+        return NotFoundResponse()
+
+
+def test_probe_uses_filebase_fallback_for_gateway_replication_lag(monkeypatch):
+    content = json.dumps({"name": "n", "symbol": "s", "image": "ipfs://" + CID}, separators=(",", ":")).encode()
+    mh_hex = "1220" + hashlib.sha256(content).hexdigest()
+    raw_cid = observe_union_lead.cid_from_multihash_hex(mh_hex, 0x55)
+    calls = []
+
+    def fallback(cid, timeout=4):
+        calls.append(cid)
+        return 206, content, len(content), ""
+
+    monkeypatch.setattr(observe_union_lead, "fetch_filebase_prefix", fallback)
+    result = observe_union_lead.probe_entry_metadata(mh_hex, NotFoundConn())
+    assert calls == [raw_cid]
+    assert result["validated"] is True
+    assert result["kind"] == "raw_token_ipfs"
+    assert result["transport"] == "ipfs.filebase.io"
+    assert result["cid"] == raw_cid
