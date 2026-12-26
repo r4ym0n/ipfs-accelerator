@@ -88,6 +88,24 @@ def test_runtime_argv_is_explicit():
     assert disabled[disabled.index('--ipfs-fallback-gateways') + 1] == ''
 
 
+def test_upload_hint_settings_and_factory(configured, monkeypatch):
+    x = configured(INTAKE_UPLOAD_HINT_ENABLED='1')
+    assert 'upload-hint' in x['preheat']['sources']
+    monkeypatch.setenv('INTAKE_UPLOAD_HINT_ENABLED', '1')
+    src, = service.upload_hint_sources(None, None, None)
+    assert src.name == 'upload-hint'
+    assert src.chain == 'solana'
+    assert src.endpoint == 'http://127.0.0.1:16062/events'
+    assert (service.f.KIND_METADATA, service.f.TRUST_SPECULATIVE) in src.source_spec.signals
+    assert (service.f.KIND_UNKNOWN, service.f.TRUST_SPECULATIVE) not in src.source_spec.signals
+    with pytest.raises(settings.ConfigError) as err:
+        configured(INTAKE_UPLOAD_HINT_ENABLED='1', INTAKE_UPLOAD_HINT_ENDPOINT='http://192.0.2.1:16062/events')
+    assert err.value.issues[0]['field'] == 'INTAKE_UPLOAD_HINT_ENDPOINT'
+    x = configured(ENABLE_FEED='0', INTAKE_UPLOAD_HINT_ENABLED='1')
+    assert 'upload-hint' not in x['preheat']['sources']
+    assert x['inactive']['INTAKE_UPLOAD_HINT_ENABLED'] == 'feed_disabled'
+
+
 def test_multiple_solana_websockets(configured):
     x = configured(INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT='wss://one.example,wss://two.example')
     assert x['preheat']['sources'] == ['pumpdev', 'pumpdev_2']
@@ -137,7 +155,8 @@ def test_compose_template_coverage():
     assert not re.search(r'PREHEAT_[A-Z0-9]', '\n'.join(non_marker_lines))
     example_text = (root / '.env.example').read_text()
     for key in ('INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_BSC_NEWBLOCK_TARGET', 'INTAKE_WANTFEED_ENABLED',
-                'INTAKE_IPNI_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED'):
+                'INTAKE_IPNI_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED',
+                'INTAKE_UPLOAD_HINT_ENABLED', 'INTAKE_UPLOAD_HINT_ENDPOINT'):
         assert key in example_text
     assert not re.search(r'PREHEAT_[A-Z0-9]', example_text)
     assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.advanced.example').read_text())

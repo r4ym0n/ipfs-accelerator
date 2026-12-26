@@ -137,7 +137,7 @@ def int_row(row, name):
         return 0
 
 
-def stream_signal(row, default_chain="bsc"):
+def stream_signal(row, default_chain="bsc", default_source="newblock"):
     """Convert one trusted local NDJSON row to the first-layer Signal contract."""
     if not isinstance(row, dict) or row.get("type") != "signal":
         return None
@@ -151,17 +151,25 @@ def stream_signal(row, default_chain="bsc"):
     cid = row.get("cid") if isinstance(row.get("cid"), str) else ""
     if cid and not supported_root(cid):
         return None
-    key = row.get("key") or row.get("tx_hash") or row.get("request_id") or cid
+    image_ref = row.get("image_ref") if isinstance(row.get("image_ref"), str) else ""
+    metadata_ref = row.get("metadata_ref") if isinstance(row.get("metadata_ref"), str) else ""
+    ref_key = ""
+    for ref in (metadata_ref, image_ref):
+        ref_cid, _ = split_ipfs_ref(ref)
+        if ref_cid:
+            ref_key = ref_cid
+            break
+    key = row.get("key") or row.get("tx_hash") or row.get("request_id") or cid or ref_key
     if not isinstance(key, str) or not key or len(key) > 256:
         return None
     event_key = row.get("event_key") if isinstance(row.get("event_key"), str) and row.get("event_key") else key
     seen_ms = int_row(row, "seen_ms") or int_row(row, "observed_ms") or now_ms()
     return Signal(
-        source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else "newblock",
+        source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else default_source,
         chain=row.get("chain") if isinstance(row.get("chain"), str) and row.get("chain") else default_chain,
         key=key, event_key=event_key, seen_ms=seen_ms, received_ns=time.monotonic_ns(),
-        image_ref=row.get("image_ref") if isinstance(row.get("image_ref"), str) else "",
-        metadata_ref=row.get("metadata_ref") if isinstance(row.get("metadata_ref"), str) else "",
+        image_ref=image_ref,
+        metadata_ref=metadata_ref,
         upstream_gateway=row.get("upstream_gateway") if isinstance(row.get("upstream_gateway"), str) else "",
         event_ts=int_row(row, "event_ts"), kind=kind, trust=trust, cid=cid,
     )
@@ -191,15 +199,19 @@ class SignalStreamSource(threading.Thread):
     this class does not parse chain transactions or create token ownership.
     """
 
-    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc"):
+    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc", default_source="newblock",
+                 kinds=None, fixed_source=False):
         super().__init__(daemon=True, name=name)
         self.q = q
         self.store = store
         self.endpoint = url
         self.chain = chain
-        self.signal_sources = ("newblock",)
+        self.default_source = default_source
+        self.fixed_source = fixed_source
+        self.signal_sources = (default_source,)
+        kinds = tuple(kinds or SIGNAL_KINDS)
         self.source_spec = SourceSpec(chain, "ndjson_stream", tuple(
-            (kind, trust) for kind in SIGNAL_KINDS for trust in (TRUST_SPECULATIVE, TRUST_HINT)
+            (kind, trust) for kind in kinds for trust in (TRUST_SPECULATIVE, TRUST_HINT)
         ))
         self.last_error = ""
         loopback_http_parts(url)
@@ -213,6 +225,12 @@ class SignalStreamSource(threading.Thread):
         self.store.incr("feed_connections_" + self.chain + "_" + self.name)
         log.info("signal stream connected source=%s endpoint=%s", self.name,
                  endpoint_authority(self.endpoint))
+
+    def parse_signal(self, row):
+        signal = stream_signal(row, default_chain=self.chain, default_source=self.default_source)
+        if signal is not None and self.fixed_source:
+            signal = replace(signal, source=self.default_source)
+        return signal
 
     def listen(self):
         u, path = loopback_http_parts(self.endpoint)
@@ -233,7 +251,7 @@ class SignalStreamSource(threading.Thread):
                     raise ValueError("stream line too large")
                 try:
                     row = json.loads(line)
-                    signal = stream_signal(row, default_chain=self.chain)
+                    signal = self.parse_signal(row)
                 except (TypeError, ValueError, json.JSONDecodeError):
                     self.store.incr(self.name + "_bad_signal")
                     continue

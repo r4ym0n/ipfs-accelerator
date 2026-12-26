@@ -176,7 +176,7 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW', 'ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
-                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED'):
+                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED', 'INTAKE_UPLOAD_HINT_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
@@ -218,6 +218,22 @@ def config():
             if not token.strip() or any(ch.isspace() for ch in token):
                 issues.append(dict(field='INTAKE_SOLANA_GRPC_TOKEN', reason='missing_or_invalid_token',
                                    hint='set the provider x-token/API key without whitespace'))
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_UPLOAD_HINT_ENABLED') == '1':
+        from urllib.parse import urlsplit
+        value = os.getenv('INTAKE_UPLOAD_HINT_ENDPOINT', 'http://127.0.0.1:16062/events')
+        try:
+            u = urlsplit(value)
+            if (u.scheme != 'http' or not u.hostname or u.username is not None or u.password is not None
+                    or u.fragment or any(ch.isspace() for ch in value)):
+                raise ValueError
+            if u.hostname.lower() != 'localhost':
+                if not ipaddress.ip_address(u.hostname).is_loopback:
+                    raise ValueError
+            if u.port is not None and not 1 <= u.port <= 65535:
+                raise ValueError
+        except ValueError:
+            issues.append(dict(field='INTAKE_UPLOAD_HINT_ENDPOINT', reason='invalid_endpoint',
+                               hint='expected loopback http URL without credentials'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_BSC_ENABLED') == '1':
         if os.getenv('INTAKE_BSC_FLAP_ENABLED','1') == '1':
             from urllib.parse import urlsplit
@@ -315,6 +331,7 @@ def effective_features():
             sources.append('fourmeme')
         if on('INTAKE_BSC_NEWBLOCK_ENABLED'):
             sources.append('newblock')
+    upload_hint = feed and on('INTAKE_UPLOAD_HINT_ENABLED')
     want_have = feed and on('INTAKE_WANTFEED_ENABLED')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
     pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
@@ -337,11 +354,15 @@ def effective_features():
         inactive['ACQ_LOGO_PREWARM_ENABLED'] = 'no_event_source' if not sources else 'no_logo_target'
     if not feed and on('INTAKE_BSC_ENABLED'):
         inactive['INTAKE_BSC_ENABLED'] = 'feed_disabled'
+    if on('INTAKE_UPLOAD_HINT_ENABLED') and not feed:
+        inactive['INTAKE_UPLOAD_HINT_ENABLED'] = 'feed_disabled'
     if on('INTAKE_WANTFEED_ENABLED') and not feed:
         inactive['INTAKE_WANTFEED_ENABLED'] = 'feed_disabled'
     if on('INTAKE_BSC_NEWBLOCK_ENABLED') and not bsc:
         inactive['INTAKE_BSC_NEWBLOCK_ENABLED'] = 'feed_disabled' if not feed else 'bsc_disabled'
     preheat_sources = list(sources)
+    if upload_hint:
+        preheat_sources.append('upload-hint')
     if want_have:
         preheat_sources.append('want-have')
     return dict(

@@ -607,6 +607,25 @@ def test_unbound_upstream_hint_reaches_speculative_sink(tmp_path):
     assert sink.calls == [(CID, fetchd.FLAP_GATEWAY, True)]
 
 
+def test_upload_hint_stream_defaults_source_without_changing_newblock():
+    row = {"type": "signal", "chain": "solana", "kind": fetchd.KIND_METADATA,
+           "trust": fetchd.TRUST_SPECULATIVE, "cid": CID, "key": "upload-1"}
+    assert fetchd.stream_signal(dict(row)).source == "newblock"
+    assert fetchd.stream_signal(dict(row), default_source="upload-hint").source == "upload-hint"
+    src = fetchd.SignalStreamSource(None, None, "http://127.0.0.1:16062/events",
+                                    name="upload-hint", chain="solana", default_source="upload-hint",
+                                    kinds=(fetchd.KIND_METADATA, fetchd.KIND_IMAGE), fixed_source=True)
+    assert src.signal_sources == ("upload-hint",)
+    assert fetchd.describe_source(src)["chain"] == "solana"
+    assert (fetchd.KIND_UNKNOWN, fetchd.TRUST_SPECULATIVE) not in src.source_spec.signals
+    assert (fetchd.KIND_TOKEN_EVENT, fetchd.TRUST_HINT) not in src.source_spec.signals
+    fixed = dict(row, source="producer-controlled")
+    assert src.parse_signal(fixed).source == "upload-hint"
+    ref_only = {"type": "signal", "kind": fetchd.KIND_METADATA, "trust": fetchd.TRUST_SPECULATIVE,
+                "metadata_ref": "ipfs://" + CID}
+    assert fetchd.stream_signal(ref_only).key == CID
+
+
 def test_newblock_stream_input_validation():
     row = {"type": "signal", "chain": "bsc", "kind": fetchd.KIND_METADATA,
            "trust": fetchd.TRUST_SPECULATIVE, "cid": CID, "key": "0xabc"}
@@ -665,6 +684,44 @@ def test_signal_stream_source_consumes_chunked_ndjson(tmp_path):
             src.listen()
         assert store.speculative_hints.calls == [(CID, True)]
         assert store.snapshot()["counters"]["bsc-newblock_connected"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_upload_hint_stream_prewarms_metadata_and_image_without_binding(tmp_path):
+    import http.server
+    import queue
+    import threading
+    ref = "ipfs://" + CID
+    row = json.dumps({"type": "signal", "chain": "solana", "kind": fetchd.KIND_METADATA,
+                      "trust": fetchd.TRUST_SPECULATIVE, "cid": CID, "metadata_ref": ref,
+                      "image_ref": ref, "key": "upload-1", "seen_ms": 1}).encode() + b"\n"
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-ndjson")
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            self.wfile.write(b"%x\r\n" % len(row) + row + b"\r\n0\r\n\r\n")
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        store = fetchd.Store(str(tmp_path / "state.sqlite"))
+        store.speculative_hints = HintSink()
+        src = fetchd.SignalStreamSource(queue.Queue(), store,
+                                        f"http://127.0.0.1:{server.server_port}/events",
+                                        name="upload-hint", chain="solana", default_source="upload-hint")
+        fetchd.register_sources([src])
+        with pytest.raises(EOFError):
+            src.listen()
+        assert set(store.speculative_hints.calls) == {(ref, False), (ref, True)}
+        assert not store.snapshot()["candidates"]
     finally:
         server.shutdown()
         server.server_close()
