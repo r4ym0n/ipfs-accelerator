@@ -174,6 +174,12 @@ def test_ipni_tracker_dedupes_and_prefers_fresh_pages(monkeypatch):
     assert ads.stats['probe_enqueued'] == 2
 
 
+def test_ipni_backfill_tuning_does_not_shrink_steady_walk(monkeypatch):
+    monkeypatch.setenv('INTAKE_IPNI_BACKFILL_ADS', '3')
+    assert ads.watch.scan_limit(True) == 3
+    assert ads.watch.scan_limit(False) == 8
+
+
 def test_ipni_tracker_full_queue_drop_can_be_offered_again():
     ads.stats.clear()
     tracker = ads.CandidateTracker(maxsize=1, seen_entries=16)

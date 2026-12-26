@@ -36,6 +36,9 @@ def env_depth(name,default,low=1,high=64):
 def backfill_depth():
     return env_depth('INTAKE_IPNI_BACKFILL_ADS',24)
 
+def scan_limit(first):
+    return backfill_depth() if first else 8
+
 def entries(ad,key,depth=0):
     for page in range(8):
         try:
@@ -63,7 +66,7 @@ def run(sec):
                 key=doc['head']['/']
                 log('head',key=key,n=n)
                 first=not seen
-                limit=backfill_depth() if first else min(8,backfill_depth())
+                limit=scan_limit(first)
                 for depth in range(limit):
                     if not key or key in seen:break
                     a,n=get(key)
