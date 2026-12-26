@@ -137,7 +137,7 @@ def int_row(row, name):
         return 0
 
 
-def stream_signal(row, default_chain="bsc"):
+def stream_signal(row, default_chain="bsc", default_source="newblock"):
     """Convert one trusted local NDJSON row to the first-layer Signal contract."""
     if not isinstance(row, dict) or row.get("type") != "signal":
         return None
@@ -157,7 +157,7 @@ def stream_signal(row, default_chain="bsc"):
     event_key = row.get("event_key") if isinstance(row.get("event_key"), str) and row.get("event_key") else key
     seen_ms = int_row(row, "seen_ms") or int_row(row, "observed_ms") or now_ms()
     return Signal(
-        source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else "newblock",
+        source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else default_source,
         chain=row.get("chain") if isinstance(row.get("chain"), str) and row.get("chain") else default_chain,
         key=key, event_key=event_key, seen_ms=seen_ms, received_ns=time.monotonic_ns(),
         image_ref=row.get("image_ref") if isinstance(row.get("image_ref"), str) else "",
@@ -191,13 +191,14 @@ class SignalStreamSource(threading.Thread):
     this class does not parse chain transactions or create token ownership.
     """
 
-    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc"):
+    def __init__(self, q, store, url, name="bsc-newblock", chain="bsc", default_source="newblock"):
         super().__init__(daemon=True, name=name)
         self.q = q
         self.store = store
         self.endpoint = url
         self.chain = chain
-        self.signal_sources = ("newblock",)
+        self.default_source = default_source
+        self.signal_sources = (default_source,)
         self.source_spec = SourceSpec(chain, "ndjson_stream", tuple(
             (kind, trust) for kind in SIGNAL_KINDS for trust in (TRUST_SPECULATIVE, TRUST_HINT)
         ))
@@ -233,7 +234,7 @@ class SignalStreamSource(threading.Thread):
                     raise ValueError("stream line too large")
                 try:
                     row = json.loads(line)
-                    signal = stream_signal(row, default_chain=self.chain)
+                    signal = stream_signal(row, default_chain=self.chain, default_source=self.default_source)
                 except (TypeError, ValueError, json.JSONDecodeError):
                     self.store.incr(self.name + "_bad_signal")
                     continue

@@ -374,6 +374,14 @@ def want_sources(args, q, store):
     return [f.WantSignalSource(q, store, args.accelerator_socket)]
 
 
+def upload_hint_sources(args, q, store):
+    if os.getenv('ENABLE_FEED', '1') != '1' or os.getenv('INTAKE_UPLOAD_HINT_ENABLED') != '1':
+        return []
+    endpoint = os.getenv('INTAKE_UPLOAD_HINT_ENDPOINT', 'http://127.0.0.1:16062/events')
+    return [f.SignalStreamSource(q, store, endpoint, name='upload-hint', chain='solana',
+                                 default_source='upload-hint')]
+
+
 def runtime_argv(env):
     pump_ws = env.get('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT', 'wss://pumpdev.io/ws')
     argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
@@ -401,7 +409,7 @@ def main():
            processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
            solana_grpc_source_cls=SolanaGrpcSource, solana_preprocessed_source_cls=SolanaPreprocessedSource,
            heartbeat_func=heartbeat, startup_func=startup_sources,
-           extra_source_factories=(ipni_sources, want_sources))
+           extra_source_factories=(ipni_sources, want_sources, upload_hint_sources))
 
 
 if __name__ == '__main__':
