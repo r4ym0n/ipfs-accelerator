@@ -138,6 +138,24 @@ func TestWarmHTTPCarOutOfOrderChildWaitsForRoot(t *testing.T) {
 	}
 }
 
+func TestWarmHTTPCarRejectsDeclaredOversizeBeforePublish(t *testing.T) {
+	root := dag.NodeWithData(unixfs.FilePBData([]byte("tiny"), uint64(maxBytes+1)))
+	fixture := frame(t, root.Cid(), root)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car)
+	}))
+	defer srv.Close()
+	published := 0
+	bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(blocks.Block) error {
+		published++
+		return nil
+	})
+	if err == nil || len(bs) != 0 || published != 0 {
+		t.Fatalf("err=%v blocks=%d published=%d", err, len(bs), published)
+	}
+}
+
 func TestWarmHTTPReaddCandidate(t *testing.T) {
 	root, err := cid.Decode("QmY18i5AANrTbwnXtfJcAQJ5JA2rtFQN1qg9E9GMHYtTdc")
 	if err != nil {

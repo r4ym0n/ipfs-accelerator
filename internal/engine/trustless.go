@@ -267,6 +267,10 @@ func streamCarBlocks(reader io.Reader, root cid.Cid, limit int, publish func(blo
 			if err != nil {
 				return false, err
 			}
+			fs, err := unixfs.FSNodeFromBytes(nd.Data())
+			if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(limit) {
+				return false, errors.New("unsupported file")
+			}
 			if len(nd.Links()) > 64 {
 				return false, errors.New("too many links")
 			}
