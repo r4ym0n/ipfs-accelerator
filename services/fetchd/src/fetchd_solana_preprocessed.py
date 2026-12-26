@@ -51,7 +51,9 @@ def redacted_exception(exc, url):
             text = text.replace(parsed.query, "<redacted-query>")
         for _key, value in urllib.parse.parse_qsl(parsed.query):
             if value:
-                text = text.replace(value, "<redacted>")
+                for variant in {value, urllib.parse.quote(value, safe=""), urllib.parse.quote_plus(value, safe="")}:
+                    if variant:
+                        text = text.replace(variant, "<redacted>")
         text = text.replace(url, endpoint_authority(url) or "<endpoint>")
     except ValueError:
         text = "<invalid-endpoint-error>"

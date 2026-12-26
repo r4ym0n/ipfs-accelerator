@@ -160,6 +160,10 @@ def test_preprocessed_error_redacts_endpoint_query_secret():
         "wss://beta.example/?api-key=secret-value")
     assert "secret-value" not in text
     assert "<redacted>" in text or "<redacted-query>" in text
+    text = fetchd_solana_preprocessed.redacted_exception(
+        ValueError("bad api-key=abc%2Bxyz"),
+        "wss://beta.example/?api-key=abc%2Bxyz")
+    assert "abc%2Bxyz" not in text and "abc+xyz" not in text
 
 def test_cid_from_ref():
     assert fetchd.cid_from_ref("ipfs://" + CID) == CID
