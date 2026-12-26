@@ -300,6 +300,9 @@ def test_board_analysis_ends_overlap_when_polling_ends(tmp_path):
          "mono_ns": 70_000_000_000, "time_ms": 70000},
         {"type": "observation", "source": "pumpdev", "mint": "mint2", "uri": "ipfs://" + CID,
          "mono_ns": 90_000_000_000, "time_ms": 90000},
+        {"type": "image_cid", "arm": "accelerated", "mint": "mint1", "image": "ipfs://" + CID,
+         "validated": True, "validated_mono_ns": 95_000_000_000,
+         "mono_ns": 95_000_000_000, "time_ms": 95000},
         {"type": "source_event", "source": "run", "event": "end", "mono_ns": 100_000_000_000, "time_ms": 100000},
     ]
     board_path = tmp_path / "board.jsonl"
@@ -310,3 +313,5 @@ def test_board_analysis_ends_overlap_when_polling_ends(tmp_path):
     assert summary["board_coverage_of_pumpdev"]["denominator"] == 1
     assert len(rows) == 1
     assert rows[0]["mint"] == "mint1"
+    assert rows[0]["image_correct"] is True
+    assert summary["image_correct"]["count"] == 1
