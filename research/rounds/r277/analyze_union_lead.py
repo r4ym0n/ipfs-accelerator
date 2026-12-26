@@ -11,11 +11,18 @@ sys.path.insert(0, ROOT + "/research/rounds/r275")
 
 sys.path.insert(0, ROOT + "/services/fetchd/src")
 from fetchd_core import cid_identity_key, split_ipfs_ref  # noqa: E402
-from analyze_image_lead import dist, load  # noqa: E402
+from analyze_image_lead import dist, load, metadata_identity  # noqa: E402
 
 
 def valid_ns(row):
     return row.get("validated_mono_ns") if row.get("validated") and row.get("validated_mono_ns") else 0
+
+
+def root_image_identity(row):
+    image_cid, image_path = split_ipfs_ref(row.get("image") or "")
+    if not image_cid or image_path:
+        return ""
+    return cid_identity_key(image_cid)
 
 
 def analyze(path, warmup=10, target_ms=500):
@@ -30,6 +37,23 @@ def analyze(path, warmup=10, target_ms=500):
         old = ipni_images.get(identity)
         if old is None or row["mono_ns"] < old["mono_ns"]:
             ipni_images[identity] = row
+    first_pumpdev = {}
+    public_by_mint = {}
+    for row in rows:
+        if row.get("type") != "observation" or not row.get("mono_ns"):
+            continue
+        _, identity = metadata_identity(row.get("uri"))
+        if not identity:
+            continue
+        source = row.get("source") or ""
+        if source == "pumpdev":
+            old = first_pumpdev.get(identity)
+            if old is None or row["mono_ns"] < old["mono_ns"]:
+                first_pumpdev[identity] = row
+        elif source == "solana-logs-public":
+            key = (identity, row.get("mint") or "")
+            if row["mono_ns"] < public_by_mint.get(key, float("inf")):
+                public_by_mint[key] = row["mono_ns"]
     start_ns = start.get("mono_ns") or 0
     warm_ns = start_ns + warmup * 1e9 if start_ns else 0
     denominator = []
@@ -42,22 +66,27 @@ def analyze(path, warmup=10, target_ms=500):
     for item in sorted(denominator, key=lambda x: x["sources"]["pumpdev"]):
         identity = item["identity"]
         pump_t = item["sources"]["pumpdev"]
-        public_t = item["sources"].get("solana-logs-public") or 0
+        event_mint = (first_pumpdev.get(identity) or {}).get("mint") or ""
+        public_t = public_by_mint.get((identity, event_mint), 0)
         chain = images.get((identity, "accelerated"), {})
         ipni = images.get((identity, "ipni"), {})
-        image_identity = ""
-        for arm_row in (chain, ipni):
-            image_cid, image_path = split_ipfs_ref(arm_row.get("image") or "")
-            if image_cid and not image_path:
-                image_identity = cid_identity_key(image_cid)
-                if image_identity:
-                    break
+        pumpdev_image = images.get((identity, "pumpdev"), {})
+        public_image = images.get((identity, "public-ws"), {})
+        chain_image_identity = root_image_identity(chain)
+        ipni_image_identity = root_image_identity(ipni)
+        image_identity = chain_image_identity or ipni_image_identity
+        if not image_identity:
+            for oracle in (pumpdev_image, public_image):
+                if valid_ns(oracle):
+                    image_identity = root_image_identity(oracle)
+                    if image_identity:
+                        break
         ipni_image = ipni_images.get(image_identity, {}) if image_identity else {}
         candidates = []
         cid_candidates = []
-        for arm, row in (("chain", chain), ("ipni", ipni)):
+        for arm, row, image_id in (("chain", chain, chain_image_identity), ("ipni", ipni, ipni_image_identity)):
             ns = valid_ns(row)
-            if ns:
+            if ns and image_id:
                 candidates.append((ns, arm, row))
                 cid_candidates.append((ns, arm, row))
         ipni_image_ns = ipni_image.get("mono_ns") or 0
