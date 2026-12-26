@@ -193,6 +193,10 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 		result.blocks, result.err = streamCarBlocks(res.Body, root, limit, publish)
 		return result
 	}
+	if candidate.mode == "readd" && root.Version() == 1 {
+		result.blocks, result.err = r.streamReaddAndLoad(ctx, res.Body, root, limit, publish)
+		return result
+	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, int64(maxRead)))
 	if err != nil {
 		result.err = err
@@ -233,6 +237,141 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 // normal verified writeback remains the single authoritative write.
 
 const unixfsImportWorkers = 8
+
+type unixfsLeafResult struct {
+	node ipld.Node
+	err  error
+}
+
+type rawLeafJob struct {
+	index int
+	data  []byte
+}
+
+// rawLeafStream starts raw-leaf construction as soon as each deterministic
+// 256KiB chunk completes. The final chunk is held until another byte or EOF
+// proves the input is multi-chunk, so single-chunk inline files are never
+// speculatively published. Chunks are copied so retained blocks never pin the
+// separately buffered response body.
+type rawLeafStream struct {
+	prefix    cid.Prefix
+	chunkSize int
+	jobs      chan rawLeafJob
+	wg        sync.WaitGroup
+	resultMu  sync.Mutex
+	results   map[int]unixfsLeafResult
+	publish   func(blocks.Block) error
+	pending   []byte
+	chunks    int
+}
+
+func newRawLeafStream(prefix cid.Prefix, publish func(blocks.Block) error) *rawLeafStream {
+	s := &rawLeafStream{
+		prefix:    prefix,
+		chunkSize: int(chunker.DefaultBlockSize),
+		jobs:      make(chan rawLeafJob, 64),
+		results:   map[int]unixfsLeafResult{},
+		publish:   publish,
+	}
+	workers := unixfsImportWorkers
+	for range workers {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			for job := range s.jobs {
+				node, err := dag.NewRawNodeWPrefix(job.data, s.prefix)
+				if err == nil {
+					node.Cid()
+					node.RawData()
+					if s.publish != nil {
+						var b blocks.Block
+						b, err = blocks.NewBlockWithCid(node.RawData(), node.Cid())
+						if err == nil {
+							err = s.publish(b)
+						}
+					}
+				}
+				s.resultMu.Lock()
+				s.results[job.index] = unixfsLeafResult{node: node, err: err}
+				s.resultMu.Unlock()
+			}
+		}()
+	}
+	return s
+}
+
+func (s *rawLeafStream) write(p []byte) {
+	s.pending = append(s.pending, p...)
+	for len(s.pending) > s.chunkSize || (len(s.pending) == s.chunkSize && s.chunks != 0) {
+		chunk := append([]byte(nil), s.pending[:s.chunkSize]...)
+		s.pending = append([]byte(nil), s.pending[s.chunkSize:]...)
+		s.jobs <- rawLeafJob{index: s.chunks, data: chunk}
+		s.chunks++
+	}
+}
+
+func (s *rawLeafStream) finish() []unixfsLeafResult {
+	if len(s.pending) != 0 && s.chunks != 0 {
+		chunk := append([]byte(nil), s.pending...)
+		s.pending = nil
+		s.jobs <- rawLeafJob{index: s.chunks, data: chunk}
+		s.chunks++
+	}
+	close(s.jobs)
+	s.wg.Wait()
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
+	leaves := make([]unixfsLeafResult, s.chunks)
+	for index, leaf := range s.results {
+		leaves[index] = leaf
+	}
+	return leaves
+}
+
+func assembleStreamedRawUnixFS(total int, leaves []unixfsLeafResult, prefix cid.Prefix) (cid.Cid, map[cid.Cid]blocks.Block, bool, error) {
+	chunkSize := int(chunker.DefaultBlockSize)
+	if total <= chunkSize || len(leaves) != (total+chunkSize-1)/chunkSize || len(leaves) > imphelp.DefaultLinksPerBlock {
+		return cid.Undef, nil, false, nil
+	}
+	root := dag.NodeWithData(nil)
+	if err := root.SetCidBuilder(prefix); err != nil {
+		return cid.Undef, nil, true, err
+	}
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	found := map[cid.Cid]blocks.Block{}
+	sum := 0
+	for _, leaf := range leaves {
+		if leaf.err != nil {
+			return cid.Undef, nil, true, leaf.err
+		}
+		if err := root.AddNodeLink("", leaf.node); err != nil {
+			return cid.Undef, nil, true, err
+		}
+		size := len(leaf.node.RawData())
+		sum += size
+		fs.AddBlockSize(uint64(size))
+		b, err := blocks.NewBlockWithCid(leaf.node.RawData(), leaf.node.Cid())
+		if err != nil {
+			return cid.Undef, nil, true, err
+		}
+		found[leaf.node.Cid()] = b
+	}
+	if sum != total {
+		return cid.Undef, nil, true, errors.New("streamed chunk size")
+	}
+	fsData, err := fs.GetBytes()
+	if err != nil {
+		return cid.Undef, nil, true, err
+	}
+	root.SetData(fsData)
+	root.Cid()
+	rootBlock, err := blocks.NewBlockWithCid(root.RawData(), root.Cid())
+	if err != nil {
+		return cid.Undef, nil, true, err
+	}
+	found[root.Cid()] = rootBlock
+	return root.Cid(), found, true, nil
+}
 
 // streamCarBlocks validates and publishes a root-first CAR as blocks arrive.
 // A child is published only after a hash-verified parent chain from the exact
@@ -531,6 +670,62 @@ func importUnixFSBlocks(body []byte, version int, rawLeaves bool) (cid.Cid, map[
 		return cid.Undef, nil, err
 	}
 	return rootNode.Cid(), found, nil
+}
+
+// streamReaddAndLoad overlaps raw-leaf hashing and speculative writeback with
+// the response download for the common CIDv1 raw-leaves layout. Leaf blocks are
+// individually hash-verified before publication, but their target-DAG membership
+// is proven only when the final root is assembled; a mismatch can therefore
+// leave valid but unrelated leaf blocks in Kubo. The full body remains buffered
+// so a non-raw-leaf or otherwise non-matching input still uses the exact generic
+// importer fallback before validation.
+func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, error) {
+	prefix, err := dag.PrefixForCidVersion(1)
+	if err != nil {
+		return nil, err
+	}
+	stream := newRawLeafStream(prefix, publish)
+	finished := false
+	finish := func() []unixfsLeafResult {
+		if finished {
+			return nil
+		}
+		finished = true
+		return stream.finish()
+	}
+	maxRead := limit + 1
+	body := bytes.NewBuffer(make([]byte, 0, min(maxRead, 8<<20)))
+	buf := make([]byte, 64<<10)
+	for {
+		n, readErr := reader.Read(buf)
+		if n > 0 {
+			body.Write(buf[:n])
+			stream.write(buf[:n])
+			if body.Len() >= maxRead {
+				finish()
+				return nil, errors.New("response size")
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			finish()
+			return nil, readErr
+		}
+	}
+	leaves := finish()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	got, found, ok, err := assembleStreamedRawUnixFS(body.Len(), leaves, prefix)
+	if err != nil {
+		return nil, err
+	}
+	if ok && got.Equals(root) {
+		return validateLimit(root, found, limit)
+	}
+	return r.readdAndLoad(ctx, root, body.Bytes(), limit)
 }
 
 func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []byte, limit int) ([]blocks.Block, error) {

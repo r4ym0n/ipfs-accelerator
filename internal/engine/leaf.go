@@ -22,10 +22,17 @@ func (f *flight) lastLeaf(root cid.Cid) (cid.Cid, []blocks.Block) {
 	f.progressMu.Lock()
 	bs := append([]blocks.Block(nil), f.progress...)
 	f.progressMu.Unlock()
-	if len(bs) == 0 || !bs[0].Cid().Equals(root) {
+	var rootBlock blocks.Block
+	for _, b := range bs {
+		if b.Cid().Equals(root) {
+			rootBlock = b
+			break
+		}
+	}
+	if rootBlock == nil {
 		return cid.Undef, nil
 	}
-	nd, err := dag.DecodeProtobuf(bs[0].RawData())
+	nd, err := dag.DecodeProtobuf(rootBlock.RawData())
 	if err != nil {
 		return cid.Undef, nil
 	}

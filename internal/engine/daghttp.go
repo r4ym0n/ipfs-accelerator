@@ -2,8 +2,10 @@ package engine
 
 import (
 	"bytes"
+
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	"github.com/ipfs/boxo/ipld/unixfs"
+	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 )
 
@@ -20,13 +22,15 @@ func (f *flight) planFile(root cid.Cid, limit int) *flatPlan {
 		return nil
 	}
 	f.progressMu.Lock()
-	if len(f.progress) == 0 {
-		f.progressMu.Unlock()
-		return nil
+	var b blocks.Block
+	for _, x := range f.progress {
+		if x.Cid().Equals(root) {
+			b = x
+			break
+		}
 	}
-	b := f.progress[0]
 	f.progressMu.Unlock()
-	if !b.Cid().Equals(root) {
+	if b == nil {
 		return nil
 	}
 	got, e := root.Prefix().Sum(b.RawData())

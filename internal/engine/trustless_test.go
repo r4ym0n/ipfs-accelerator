@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,12 @@ import (
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 )
+
+func deterministicBody(size int, seed int64) []byte {
+	body := make([]byte, size)
+	rand.New(rand.NewSource(seed)).Read(body)
+	return body
+}
 
 func fileFixture(t *testing.T, payload string) (*dag.ProtoNode, blocks.Block) {
 	t.Helper()
@@ -172,8 +179,146 @@ func TestWarmHTTPReaddCandidate(t *testing.T) {
 	tr := testWarmHTTP(srv)
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
+	published := 0
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(blocks.Block) error {
+		published++
+		return nil
+	})
+	if err != nil || lane != "upstream-readd" || len(bs) != 1 || !bs[0].Cid().Equals(root) || published != 0 {
+		t.Fatalf("%v %s %d published=%d", err, lane, len(bs), published)
+	}
+}
+
+func TestWarmHTTPReaddDoesNotSpeculativelyPublishSingleChunk(t *testing.T) {
+	body := []byte("small-v1")
+	root, want, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	published := 0
+	bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(blocks.Block) error {
+		published++
+		return nil
+	})
+	if err != nil || len(bs) != len(want) || published != 0 {
+		t.Fatalf("%v blocks=%d published=%d", err, len(bs), published)
+	}
+}
+
+func TestRawLeafStreamMatchesFlatUnixFSImport(t *testing.T) {
+	body := deterministicBody(600000, 1)
+	prefix, err := dag.PrefixForCidVersion(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := newRawLeafStream(prefix, nil)
+	stream.write(body)
+	leaves := stream.finish()
+	got, found, ok, err := assembleStreamedRawUnixFS(len(body), leaves, prefix)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	want, wantFound, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equals(want) || len(found) != len(wantFound) {
+		t.Fatal(got, want, len(found), len(wantFound))
+	}
+}
+
+func TestWarmHTTPReaddStreamsMultiBlockRawLeaves(t *testing.T) {
+	body := deterministicBody(600000, 2)
+	root, want, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
 	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump")
-	if err != nil || lane != "upstream-readd" || len(bs) != 1 || !bs[0].Cid().Equals(root) {
+	if err != nil || lane != "upstream-readd" || len(bs) != len(want) || !bs[len(bs)-1].Cid().Equals(root) {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+}
+
+func TestWarmHTTPReaddPublishesLeavesBeforeBodyCompletes(t *testing.T) {
+	body := deterministicBody(600000, 4)
+	root, want, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		_, _ = w.Write(body[:300000])
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-release:
+		case <-time.After(time.Second):
+		}
+		_, _ = w.Write(body[300000:])
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	published := make(chan cid.Cid, 4)
+	type outcome struct {
+		bs  []blocks.Block
+		err error
+	}
+	answer := make(chan outcome, 1)
+	go func() {
+		bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(b blocks.Block) error {
+			published <- b.Cid()
+			return nil
+		})
+		answer <- outcome{bs: bs, err: err}
+	}()
+	select {
+	case got := <-published:
+		if got.Type() != cid.Raw {
+			t.Fatalf("first published non-leaf %s", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("leaf was not published before body completion")
+	}
+	close(release)
+	out := <-answer
+	if out.err != nil || len(out.bs) != len(want) {
+		t.Fatalf("%v %d", out.err, len(out.bs))
+	}
+}
+
+func TestWarmHTTPReaddFallsBackToNonRawLeaves(t *testing.T) {
+	body := deterministicBody(600000, 3)
+	root, want, err := importUnixFSBlocks(body, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump")
+	if err != nil || lane != "upstream-readd" || len(bs) != len(want) || !bs[len(bs)-1].Cid().Equals(root) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
 	}
 }
