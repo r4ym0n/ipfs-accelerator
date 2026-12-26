@@ -154,6 +154,15 @@ class CandidateTracker:
     def get(self, timeout):
         return self.jobs.get(timeout=timeout)[3]
 
+    def requeue(self, item):
+        with self.lock:
+            self.seq += 1
+            try:
+                self.jobs.put_nowait((item['depth'], -item['scan_t'], self.seq, item))
+                return True
+            except queue.Full:
+                return False
+
     def qsize(self):
         return self.jobs.qsize()
 
@@ -330,6 +339,11 @@ def probe_worker(index, tracker, intake, images, limiter, gate, fallback):
             limiter.acquire()
             if watch.halt.is_set():
                 return
+            if not gate.ready():
+                if not tracker.requeue(item):
+                    stats['probe_queue_drop'] += 1
+                    stats['queue_drop'] += 1
+                continue
             try:
                 row = one(h, item['mh'], intake, images, fallback=fallback)
                 if row.get('status') == 429:
