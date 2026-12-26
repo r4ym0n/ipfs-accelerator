@@ -837,3 +837,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R266 · 有界并行写回已验证块](rounds/R266.md)
 
 2026-12-26 UTC。VM 在 R265 local importer 基础上，把每个 flight 的 verified writeback 从 1 个顺序 writer 改为最多 4 个 writer；gateway 仍只消费 verified blocks，warm receipt 仍等待完整 drain，任一写回失败仍记 `writeErr`。loopback embedded Kubo 对照中，548,921-byte/4-block 图片 wall median 21.400→14.645 ms、paired median 快 5.325 ms、after-fetch median 15→8 ms；4,194,304-byte/17-block 本地对象 wall median 91.555→58.720 ms、paired median 快 36.680 ms、after-fetch median 67→27.5 ms，8/8 pair 同向改善。采纳为所有 transport 共用的本地写回提速；高并发下 Kubo 8 conn/host、CPU 和 blockstore lock 仍需生产观测。
+
+## [R267 · UnixFS leaf 并行构造](rounds/R267.md)
+
+2026-12-26 UTC。VM 在 R265 local importer 与 R266 并行写回之上，把 depth-1 balanced UnixFS 的 leaf hash/protobuf 构造改为最多 8 worker 并行，root 仍按 chunk 顺序串行组装；单块、空文件和超深度边界仍走 boxo importer。embedded Kubo anchored 的 CIDv0/CIDv1 non-raw 与 CIDv1 raw 600,000-byte 多块用例全部 exact match。4,194,304-byte/17-block loopback readd 8/8 pair 改善，wall median 48.870→36.130 ms、paired median 快 11.795 ms、fetch median 21→11 ms。采纳为有界 CPU 换速度；公网高 latency 下百分比收益较低，多 flight CPU 超订阅需生产观测。
