@@ -172,6 +172,19 @@ def test_ipni_unverified_image_prefix_enters_speculative_admission(monkeypatch,t
     assert ads.stats['image_candidate'] == 1
 
 
+def test_ipni_raw_candidate_still_admitted_when_writeback_enabled(monkeypatch,tmp_path):
+    ads.stats.clear()
+    key = '1220' + hashlib.sha256(b'image fixture').hexdigest()
+    cid = ads.probe.rawcid(key)
+    monkeypatch.setenv('IPFS_API', 'unix:///run/acc/kubo.sock')
+    monkeypatch.setattr(ads.probe, 'test', lambda *a, **kw: dict(kind='raw_image_candidate'))
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,key,src,images=object())
+    assert hints.calls == [('ipfs://'+cid,False)]
+    assert ads.stats['image_candidate'] == 1
+
+
 def test_probe_image_prefix_kind_handles_truncated_unixfs_data():
     png = b'\x89PNG\r\n\x1a\n' + b'x' * 32
     assert ads.probe.image_prefix_kind(png) == 'raw'
