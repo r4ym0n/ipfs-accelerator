@@ -50,7 +50,7 @@ def summarize(rows):
             for mh in row.get('mh') or []:
                 entries.setdefault(mh, row['t'])
         elif kind == 'probe_result' and row.get('mh'):
-            probes.setdefault(row['mh'], row)
+            probes[row['mh']] = row
         elif kind == 'baseline_metadata_result' and row.get('mh'):
             baseline.setdefault(row['mh'], row)
         elif kind == 'create':
