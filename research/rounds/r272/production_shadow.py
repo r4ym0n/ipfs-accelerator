@@ -1,4 +1,4 @@
-"""R271 production-shaped /head IPNI shadow measurement.
+"""R272 production-shaped /head IPNI shadow measurement.
 
 Reuses the R247/R248 isolated Kubo probe and PumpDev baseline harness, but replaces
 cid.contact scan-status input with the same direct public /head watcher used by
@@ -61,14 +61,14 @@ def main():
     shadow.State.probe_priority = production_probe_priority
     shadow.main(
         int(sys.argv[1]) if len(sys.argv) > 1 else 600,
-        sys.argv[2] if len(sys.argv) > 2 else 'runs/r271/production-shadow.jsonl',
+        sys.argv[2] if len(sys.argv) > 2 else 'runs/r272/production-shadow.jsonl',
         int(sys.argv[3]) if len(sys.argv) > 3 else 24,
         int(sys.argv[4]) if len(sys.argv) > 4 else 16,
         float(sys.argv[5]) if len(sys.argv) > 5 else 16.0,
         int(sys.argv[6]) if len(sys.argv) > 6 else 60,
         sys.argv[7] if len(sys.argv) > 7 else 'bitswap',
         int(sys.argv[8]) if len(sys.argv) > 8 else 4,
-        'r271',
+        'r272',
     )
 
 

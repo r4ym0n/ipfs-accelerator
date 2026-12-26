@@ -1,4 +1,4 @@
-"""Analyze R271 pre-chain image-CID discovery lead.
+"""Analyze R272 pre-chain image-CID discovery lead.
 
 T0 is the first PumpDev create event for each distinct metadata multihash.
 The accelerated timestamp is the first IPNI probe validation that parses an image CID.
