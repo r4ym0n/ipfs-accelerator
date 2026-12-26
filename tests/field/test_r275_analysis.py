@@ -51,3 +51,11 @@ def test_analyze_image_lead_tracks_event_and_net_targets(tmp_path):
     assert summary["accelerated_before_public_event"]["p50"] == 1050
     assert row_metrics["accelerated_image_cid_at_least_target_before_public_event"]["count"] == 1
     assert row_metrics["accelerated_image_cid_at_least_target_before_pumpdev_event"]["count"] == 0
+
+
+def test_observer_error_redacts_endpoint_secret_variants():
+    text = observe_image_lead.redacted_exception_text(
+        ValueError("bad wss://beta.example/?api-key=abc+xyz and abc%2Bxyz"), ("abc+xyz",))
+    assert "abc+xyz" not in text
+    assert "abc%2Bxyz" not in text
+    assert "<redacted>" in text
