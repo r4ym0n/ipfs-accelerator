@@ -84,13 +84,27 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	close(queue)
 	queueMu.Unlock()
 	drained.Wait()
+	written := f.bytes.Load()
+	// Streaming transports may publish individually valid blocks before target
+	// DAG membership is known. Once validation succeeds, receipts and copycat
+	// accounting must describe the exact retained DAG, not speculative waste.
+	if err == nil && f.writeErr == nil {
+		var verifiedBytes int64
+		for _, b := range bs {
+			verifiedBytes += int64(len(b.RawData()))
+		}
+		f.bytes.Store(verifiedBytes)
+		f.progressMu.Lock()
+		f.progress = append([]blocks.Block(nil), bs...)
+		f.progressMu.Unlock()
+	}
 	f.elapsed = time.Since(f.started)
 	transfers := map[string]retrieval.PeerTransfer{}
 	if f.transferStats != nil {
 		transfers = f.transferStats.Snapshot()
 	}
 	writeLog.Info("bitswap_writeback", "cid", c.String(), "origin", f.origin, "peer", peer,
-		"verified", err == nil, "result", directResult(err), "write_ok", f.writeErr == nil && err == nil, "written", f.bytes.Load(),
+		"verified", err == nil, "result", directResult(err), "write_ok", f.writeErr == nil && err == nil, "written", written, "verified_written", f.bytes.Load(),
 		"fetch_ms", f.fetchTime.Milliseconds(), "total_ms", f.elapsed.Milliseconds(),
 		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds(), "transfers", transfers)
 }

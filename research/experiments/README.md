@@ -248,3 +248,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R266](../../docs/rounds/R266.md) verified writeback 有界并行 benchmark，复用 research/rounds/r265/bench_readd.py 的 `--body-file` 大 DAG 对照。
 - [R267](../../docs/rounds/R267.md) depth-1 UnixFS leaf 并行构造 benchmark，复用 research/rounds/r265/bench_readd.py 与 R266 大 DAG 对照。
 - [R268](../../docs/rounds/R268.md) 流式 CAR 验证与写回重叠 benchmark，入口为 research/rounds/r268/bench_stream_car.py。
+- [R269](../../docs/rounds/R269.md) readd 流式 leaf 构造与 speculative 写回 benchmark，入口为 research/rounds/r269/bench_stream_readd.py。

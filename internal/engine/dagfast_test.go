@@ -72,6 +72,33 @@ func TestFlatHTTP(t *testing.T) {
 	}
 }
 
+func TestFlatPlanFindsRootAfterSpeculativeLeaves(t *testing.T) {
+	root := testDAG(t, []byte("ab"), []byte("cd"))
+	f := &flight{}
+	f.noteBlock(dag.NewRawNode([]byte("ab")))
+	f.noteBlock(root)
+	p := f.planFile(root.Cid(), 4)
+	if p == nil || !p.verify([]byte("abcd")) {
+		t.Fatal("missing plan")
+	}
+}
+
+func TestLastLeafFindsRootAfterSpeculativeLeaves(t *testing.T) {
+	root, fixture := fixtureDAG(t, []byte("ab"), []byte("cd"))
+	f := &flight{}
+	for _, b := range fixture.nodes {
+		if b.Cid().Type() == cid.Raw {
+			f.noteBlock(b)
+			break
+		}
+	}
+	f.noteBlock(root)
+	missing, _ := f.lastLeaf(root.Cid())
+	if !missing.Defined() || missing.Type() != cid.Raw {
+		t.Fatal(missing)
+	}
+}
+
 func TestWholeGatewayHedge(t *testing.T) {
 	root := testDAG(t, []byte("a"), []byte("b"))
 	f := &flight{started: time.Now(), done: make(chan struct{})}

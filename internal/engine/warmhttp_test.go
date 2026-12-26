@@ -2,6 +2,8 @@ package engine
 
 import (
 	"bytes"
+
+	dag "github.com/ipfs/boxo/ipld/merkledag"
 	blocks "github.com/ipfs/go-block-format"
 	"io"
 	"net/http"
@@ -11,6 +13,7 @@ import (
 func TestWarmFlatVerifiedOnly(t *testing.T) {
 	root, h := fixtureDAG(t, []byte("ab"), []byte("cd"), []byte("cd"))
 	f := new(flight)
+	f.noteBlock(dag.NewRawNode([]byte("unrelated")))
 	f.noteBlock(root)
 	f.noteBlock(h.nodes[root.Links()[0].Cid])
 	fb := newFallback()
