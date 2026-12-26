@@ -28,6 +28,10 @@ GATEWAYS = (
 )
 
 
+def cid_key(cid):
+    return f.cid_identity_key(cid)
+
+
 def image_cid(ref):
     if not isinstance(ref, str):
         return ""
@@ -68,6 +72,7 @@ def collect(inputs):
             continue
         codec, _mh, _digest = parsed
         item["codec"] = codec
+        item["identity"] = cid_key(item["cid"])
         item["metadata_count"] = len(item["metadata_cids"])
         item["arms"] = sorted(item["arms"])
         item["inputs"] = sorted(item["inputs"])
@@ -87,7 +92,9 @@ def collect_ipni_images(inputs):
                     continue
                 if row.get("type") != "ipni_image" or not row.get("image_cid"):
                     continue
-                cid = row["image_cid"]
+                cid = cid_key(row["image_cid"])
+                if not cid:
+                    continue
                 item = seen.setdefault(cid, {"count": 0, "kinds": set(), "inputs": set()})
                 item["count"] += 1
                 item["kinds"].add(row.get("image_block_kind") or "")
@@ -167,8 +174,8 @@ def main():
     rows = collect(args.inputs)
     ipni_seen = collect_ipni_images(args.inputs)
     for row in rows:
-        row["ipni_image_seen"] = row["cid"] in ipni_seen
-        row["ipni_image_count"] = ipni_seen.get(row["cid"], {}).get("count", 0)
+        row["ipni_image_seen"] = row["identity"] in ipni_seen
+        row["ipni_image_count"] = ipni_seen.get(row["identity"], {}).get("count", 0)
     grouped = {}
     for row in rows:
         grouped.setdefault(row["codec"], []).append(row)
@@ -264,6 +271,7 @@ def main():
         "download_failed": len(failures),
         "hashed": len(hash_rows),
         "precomputable": sum(1 for row in hash_rows if any(row.get("candidates", {}).values())),
+        "ipni_image_seen": sum(1 for row in hash_rows if source_by_cid.get(row["cid"], {}).get("ipni_image_seen")),
         "by_codec": by_codec,
         "layout_by_codec_reused": layout_reuse,
         "layout_by_codec_ipni_seen": layout_fresh,
