@@ -65,7 +65,10 @@ def test_union_analysis_uses_earliest_ipni_or_chain(tmp_path):
     assert summary["target_hits"]["union_before_pumpdev"]["count"] == 1
     assert summary["target_hits"]["chain_before_pumpdev"]["count"] == 1
     assert summary["target_hits"]["union_before_public"]["count"] == 1
-    assert summary["validated"] == {"chain": 1, "ipni": 1, "union": 1}
+    assert summary["validated"]["chain"] == 1
+    assert summary["validated"]["ipni"] == 1
+    assert summary["validated"]["union"] == 1
+    assert summary["validated"]["union_cid"] == 1
 
 
 def test_union_analysis_incremental_hit(tmp_path):
@@ -132,3 +135,82 @@ def test_probe_uses_filebase_fallback_for_gateway_replication_lag(monkeypatch):
     assert result["kind"] == "raw_token_ipfs"
     assert result["transport"] == "ipfs.filebase.io"
     assert result["cid"] == raw_cid
+
+
+def test_image_prefix_candidate_and_union_cid(tmp_path):
+    png = b"\x89PNG\r\n\x1a\n" + b"data"
+    assert observe_union_lead.image_prefix_kind(png) == 0x55
+    row = {}
+    mh_hex = "1220" + hashlib.sha256(png).hexdigest()
+    observe_union_lead.attach_image_candidate(row, mh_hex, png, False)
+    assert row["image_identity"] == cid_identity_key(row["image_cid"])
+    assert row["image_prefix_verified"] is False
+
+    start_ns = 1_000_000_000_000
+    pump_ns = start_ns + 20_000_000_000
+    public_ns = start_ns + 22_000_000_000
+    identity = cid_identity_key(CID)
+    rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": start_ns, "time_ms": 100000},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns, "time_ms": 120000},
+        {"type": "observation", "source": "solana-logs-public", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": public_ns, "time_ms": 122000},
+        {"type": "ipni_image", "image_identity": identity, "image_cid": CID,
+         "image_prefix_verified": False, "mono_ns": start_ns + 9_000_000_000,
+         "time_ms": 109000},
+        {"type": "image_cid", "arm": "accelerated", "metadata_identity": identity, "cid": CID,
+         "image": "ipfs://" + CID, "validated": True,
+         "validated_mono_ns": start_ns + 20_100_000_000,
+         "total_ms": 100, "transport": "ipfs.filebase.io"},
+        {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
+    ]
+    path = tmp_path / "rows.jsonl"
+    write_rows(path, rows)
+    summary, out_rows = analyze_union_lead.analyze(str(path), warmup=10, target_ms=500)
+    row = out_rows[0]
+    assert row["ipni_image_candidate"] is True
+    assert row["union_cid_arm"] == "ipni-image"
+    assert row["union_cid_before_pumpdev_ms"] == 11000.0
+    assert summary["target_hits"]["union_before_pumpdev"]["count"] == 0
+    assert summary["target_hits"]["union_cid_before_pumpdev"]["count"] == 1
+    assert summary["union_incremental_target_hits"]["union_cid_over_validated_union_before_pumpdev"] == 1
+
+
+class PrefixConn:
+    def __init__(self, body):
+        self.body = body
+        self.requests = []
+
+    def request(self, *args, **kwargs):
+        self.requests.append((args, kwargs))
+
+    def getresponse(self):
+        conn = self
+
+        class Response:
+            status = 206
+
+            def read(self, limit=-1):
+                return conn.body
+
+        return Response()
+
+
+def test_linked_unixfs_image_root_candidate():
+    child_digest = hashlib.sha256(b"child").digest()
+    child_cid_bytes = bytes([1, 0x55, 0x12, 0x20]) + child_digest
+    link = b"\x0a" + r275.pb_varint(len(child_cid_bytes)) + child_cid_bytes
+    link += b"\x18" + r275.pb_varint(16)
+    unixfs = b"\x08\x02\x18" + r275.pb_varint(16) + b"\x20" + r275.pb_varint(16)
+    root = b"\x0a" + r275.pb_varint(len(unixfs)) + unixfs
+    root += b"\x12" + r275.pb_varint(len(link)) + link
+    child_cid = observe_union_lead.linked_unixfs_child(root)
+    assert child_cid.startswith("bafk")
+    mh_hex = "1220" + hashlib.sha256(root).hexdigest()
+    row = {}
+    conn = PrefixConn(b"\x89PNG\r\n\x1a\n" + b"data")
+    observe_union_lead.attach_linked_image_candidate(row, mh_hex, root, conn)
+    assert row["image_block_kind"] == "pb_linked_image"
+    assert row["image_child_cid"] == child_cid
+    assert row["image_identity"] == cid_identity_key(row["image_cid"])
