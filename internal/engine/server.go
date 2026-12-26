@@ -153,11 +153,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					}
 					return publish(b)
 				}
-				transportRace := warmRace
-				if f.origin == "demand" {
-					transportRace = nil
-				}
-				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, c, limit,
+				bs, who, fetchErr := raceTransports(ctx, warmRace, upstream, f.origin == "demand" && upstream == "", c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
 					}, observe)

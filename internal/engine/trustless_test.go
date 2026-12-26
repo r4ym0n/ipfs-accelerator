@@ -54,7 +54,7 @@ func TestWarmHTTPRawCandidate(t *testing.T) {
 		_, _ = w.Write(b.RawData())
 	}))
 	defer srv.Close()
-	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), b.Cid(), len(b.RawData()), "")
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), b.Cid(), len(b.RawData()), "", false)
 	if err != nil || lane != "fallback-0-raw" || len(bs) != 1 || !bs[0].Cid().Equals(b.Cid()) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
 	}
@@ -71,7 +71,7 @@ func TestWarmHTTPCarCandidate(t *testing.T) {
 		_, _ = w.Write(fixture.Car)
 	}))
 	defer srv.Close()
-	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "")
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false)
 	if err != nil || lane != "fallback-0-car" || len(bs) != 2 {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
 	}
@@ -103,7 +103,7 @@ func TestWarmHTTPCarPublishesBeforeBodyCompletes(t *testing.T) {
 	}
 	answer := make(chan outcome, 1)
 	go func() {
-		bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(b blocks.Block) error {
+		bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false, func(b blocks.Block) error {
 			published <- b.Cid()
 			return nil
 		})
@@ -133,7 +133,7 @@ func TestWarmHTTPCarOutOfOrderChildWaitsForRoot(t *testing.T) {
 	}))
 	defer srv.Close()
 	var published []cid.Cid
-	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(b blocks.Block) error {
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false, func(b blocks.Block) error {
 		published = append(published, b.Cid())
 		return nil
 	})
@@ -154,7 +154,7 @@ func TestWarmHTTPCarRejectsDeclaredOversizeBeforePublish(t *testing.T) {
 	}))
 	defer srv.Close()
 	published := 0
-	bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(blocks.Block) error {
+	bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false, func(blocks.Block) error {
 		published++
 		return nil
 	})
@@ -180,7 +180,7 @@ func TestWarmHTTPReaddCandidate(t *testing.T) {
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
 	published := 0
-	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(blocks.Block) error {
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", false, func(blocks.Block) error {
 		published++
 		return nil
 	})
@@ -203,7 +203,7 @@ func TestWarmHTTPReaddDoesNotSpeculativelyPublishSingleChunk(t *testing.T) {
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
 	published := 0
-	bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(blocks.Block) error {
+	bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", false, func(blocks.Block) error {
 		published++
 		return nil
 	})
@@ -247,7 +247,7 @@ func TestWarmHTTPReaddStreamsMultiBlockRawLeaves(t *testing.T) {
 	tr := testWarmHTTP(srv)
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
-	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump")
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", false)
 	if err != nil || lane != "upstream-readd" || len(bs) != len(want) || !bs[len(bs)-1].Cid().Equals(root) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
 	}
@@ -283,7 +283,7 @@ func TestWarmHTTPReaddPublishesLeavesBeforeBodyCompletes(t *testing.T) {
 	}
 	answer := make(chan outcome, 1)
 	go func() {
-		bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", func(b blocks.Block) error {
+		bs, _, err := tr.fetch(context.Background(), root, maxBytes, "pump", false, func(b blocks.Block) error {
 			published <- b.Cid()
 			return nil
 		})
@@ -319,7 +319,7 @@ func TestPipelineAccountsVerifiedDAGAfterReaddFallback(t *testing.T) {
 	tr.fallbacks = nil
 	f := &flight{ready: make(chan struct{}), started: time.Now()}
 	f.pipeline(context.Background(), root, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
-		bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", publish)
+		bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", false, publish)
 		if err == nil {
 			for _, b := range bs {
 				if err = publish(b); err != nil {
@@ -361,7 +361,7 @@ func TestWarmHTTPReaddDoesNotPublishPastLimit(t *testing.T) {
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
 	publishedBytes := 0
-	_, _, err = tr.fetch(context.Background(), root, limit, "pump", func(b blocks.Block) error {
+	_, _, err = tr.fetch(context.Background(), root, limit, "pump", false, func(b blocks.Block) error {
 		publishedBytes += len(b.RawData())
 		return nil
 	})
@@ -383,7 +383,7 @@ func TestWarmHTTPReaddFallsBackToNonRawLeaves(t *testing.T) {
 	tr := testWarmHTTP(srv)
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
-	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump")
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", false)
 	if err != nil || lane != "upstream-readd" || len(bs) != len(want) || !bs[len(bs)-1].Cid().Equals(root) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
 	}
@@ -488,7 +488,7 @@ func TestRaceTransportsUsesHTTPWhenBitswapStalls(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv), "", b.Cid(), len(b.RawData()), bit,
+	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv), "", false, b.Cid(), len(b.RawData()), bit,
 		func(blocks.Block) error { published++; return nil })
 	if err != nil || peer != "http:fallback-0-raw" || len(bs) != 1 || published != 1 {
 		t.Fatalf("%v %s %d published=%d", err, peer, len(bs), published)
@@ -499,7 +499,7 @@ func TestWarmHTTPRejectsBadHash(t *testing.T) {
 	b := dag.NewRawNode([]byte("expected"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("wrong")) }))
 	defer srv.Close()
-	if bs, _, err := testWarmHTTP(srv).fetch(context.Background(), b.Cid(), len(b.RawData()), ""); err == nil || len(bs) != 0 {
+	if bs, _, err := testWarmHTTP(srv).fetch(context.Background(), b.Cid(), len(b.RawData()), "", false); err == nil || len(bs) != 0 {
 		t.Fatal("accepted wrong bytes")
 	}
 }
@@ -563,13 +563,26 @@ func TestWarmHTTPRaceConfigFromEnv(t *testing.T) {
 func TestWarmHTTPCandidateModes(t *testing.T) {
 	root, _ := fileFixture(t, "modes")
 	raw := dag.NewRawNode([]byte("raw"))
-	tr := &warmHTTPRace{upstreams: map[string]string{"pump": "https://pump.example"}, fallbacks: []string{"https://fallback.example"}}
-	got := tr.candidates(root.Cid(), "pump")
-	if len(got) != 2 || got[0].mode != "readd" || got[1].mode != "car" {
+	tr := &warmHTTPRace{upstreams: map[string]string{"pump": "https://pump.example", "flap": "https://flap.example"}, fallbacks: []string{"https://fallback.example"}}
+	got := tr.candidates(root.Cid(), "pump", false)
+	if len(got) != 2 || got[0].name != "upstream" || got[0].mode != "readd" || got[1].mode != "car" {
 		t.Fatal(got)
 	}
-	got = tr.candidates(raw.Cid(), "pump")
+	got = tr.candidates(raw.Cid(), "pump", false)
 	if len(got) != 2 || got[0].mode != "raw" || got[1].mode != "raw" {
 		t.Fatal(got)
+	}
+	got = tr.candidates(root.Cid(), "", false)
+	if len(got) != 1 || got[0].name != "fallback-0" {
+		t.Fatal(got)
+	}
+	got = tr.candidates(root.Cid(), "", true)
+	if len(got) != 3 || got[0].name != "upstream-pump" || got[1].name != "upstream-flap" || got[2].name != "fallback-0" {
+		t.Fatal(got)
+	}
+	for _, candidate := range got[:2] {
+		if candidate.mode != "readd" {
+			t.Fatal(got)
+		}
 	}
 }
