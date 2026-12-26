@@ -87,3 +87,49 @@ func TestIncompleteFlightNeverServed(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestPipelineWritesBlocksConcurrently(t *testing.T) {
+	leafs := make([]blocks.Block, 4)
+	for i := range leafs {
+		leafs[i] = dag.NewRawNode([]byte{byte(i), byte(i + 1)})
+	}
+	f := &flight{ready: make(chan struct{}), started: time.Now()}
+	entered := make(chan struct{}, len(leafs))
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f.pipeline(context.Background(), leafs[0].Cid(), func(push func(blocks.Block) error) ([]blocks.Block, string, error) {
+			for _, b := range leafs {
+				if err := push(b); err != nil {
+					return nil, "", err
+				}
+			}
+			return leafs, "peer", nil
+		}, func(ctx context.Context, block blocks.Block) error {
+			entered <- struct{}{}
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+	}()
+	for i := 0; i < len(leafs); i++ {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatalf("only %d writes entered", i)
+		}
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("drain timeout")
+	}
+	if f.writeErr != nil || f.bytes.Load() == 0 {
+		t.Fatal(f.writeErr, f.bytes.Load())
+	}
+}

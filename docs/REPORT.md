@@ -833,3 +833,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R265 · warm HTTP readd 本地 UnixFS importer](rounds/R265.md)
 
 2026-12-26 UTC。VM 用 fresh embedded Kubo、loopback upstream 和交替 old/new 二进制测量 dag-pb upstream readd。新实现在 accelerator 内按 Kubo 单文件默认 balanced UnixFS 规则本地构造并校验 DAG，去掉关键路径上的 2 次完整文件 multipart add 和逐块 block/get；正确性用 CIDv0 小文件 `QmWwi4LHcyayfnNUNYvLt4fe8K4cz5FUu6X2q3afdV9Rwd` 与 600,000-byte CIDv1/raw-leaves `bafybeifg4wgkr7kd6ukff3ubap4nhf72ofajjpqjs45tqtlyn2vhmd55da` 对齐 embedded Kubo。548,921-byte/4-block Pump 图片 10/10 有效 pair 中，wall median 24.605→15.570 ms，paired median 快 9.085 ms，fetch median 18→4 ms；真实 gateway 顺序对照因外部噪声不作为结论。采纳为确定性小提速和 Kubo RPC/lock 降载；下一步瓶颈变为逐块顺序 writeback。
+
+## [R266 · 有界并行写回已验证块](rounds/R266.md)
+
+2026-12-26 UTC。VM 在 R265 local importer 基础上，把每个 flight 的 verified writeback 从 1 个顺序 writer 改为最多 4 个 writer；gateway 仍只消费 verified blocks，warm receipt 仍等待完整 drain，任一写回失败仍记 `writeErr`。loopback embedded Kubo 对照中，548,921-byte/4-block 图片 wall median 21.400→14.645 ms、paired median 快 5.325 ms、after-fetch median 15→8 ms；4,194,304-byte/17-block 本地对象 wall median 91.555→58.720 ms、paired median 快 36.680 ms、after-fetch median 67→27.5 ms，8/8 pair 同向改善。采纳为所有 transport 共用的本地写回提速；高并发下 Kubo 8 conn/host、CPU 和 blockstore lock 仍需生产观测。

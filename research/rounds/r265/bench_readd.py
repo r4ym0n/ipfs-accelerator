@@ -183,12 +183,16 @@ def main():
     ap.add_argument("--old", default=str(ROOT / "runs/r265/acceleratord-old"))
     ap.add_argument("--new", default=str(ROOT / "runs/r265/acceleratord-new"))
     ap.add_argument("--cid", default="bafybeigasbo54cubhpnps4cip7mzkmvwvuwsq7eft4xibl2viwwh2xmj4y")
+    ap.add_argument("--body-file")
     ap.add_argument("--pairs", type=int, default=6)
     ap.add_argument("--out", default=str(ROOT / "runs/r265/readd-bench.json"))
     args = ap.parse_args()
-    req = urllib.request.Request("https://pump.mypinata.cloud/ipfs/" + args.cid, headers={"User-Agent": "ipfs-accelerator-lab/1"})
-    with urllib.request.urlopen(req, timeout=20) as res:
-        body = res.read(9 << 20)
+    if args.body_file:
+        body = pathlib.Path(args.body_file).read_bytes()
+    else:
+        req = urllib.request.Request("https://pump.mypinata.cloud/ipfs/" + args.cid, headers={"User-Agent": "ipfs-accelerator-lab/1"})
+        with urllib.request.urlopen(req, timeout=20) as res:
+            body = res.read(9 << 20)
     upstream = UpstreamServer(args.cid, body)
     gateway = f"http://127.0.0.1:{upstream.port}"
     rows = []

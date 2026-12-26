@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	blocks "github.com/ipfs/go-block-format"
@@ -17,29 +18,47 @@ var writeLog = slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 var errNoBlock = retrieval.ErrNoBlock
 
-// One writer per admitted flight, bounded by the existing six-flight pool.
+const writebackWorkers = 4
+
+// Four writers per admitted flight, bounded by the existing flight pool.
 // Queue references only. Fetch already limits the DAG to 65 distinct blocks.
 // A gateway reader waits for verified data. Warm callers wait for persistence.
 func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks.Block) error) ([]blocks.Block, string, error), store func(context.Context, blocks.Block) error) {
 	queue := make(chan blocks.Block, 65)
-	drained := make(chan struct{})
-	go func() {
-		defer close(drained)
-		for b := range queue {
-			if f.writeErr != nil {
-				continue
-			}
-			if ctx.Err() != nil {
-				f.writeErr = ctx.Err()
-				continue
-			}
-			if err := store(ctx, b); err != nil {
-				f.writeErr = err
-				continue
-			}
-			f.bytes.Add(int64(len(b.RawData())))
+	var drained sync.WaitGroup
+	var writeMu sync.Mutex
+	writeFailed := func() bool {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		return f.writeErr != nil
+	}
+	setWriteErr := func(err error) {
+		writeMu.Lock()
+		if f.writeErr == nil {
+			f.writeErr = err
 		}
-	}()
+		writeMu.Unlock()
+	}
+	for range writebackWorkers {
+		drained.Add(1)
+		go func() {
+			defer drained.Done()
+			for b := range queue {
+				if writeFailed() {
+					continue
+				}
+				if err := ctx.Err(); err != nil {
+					setWriteErr(err)
+					continue
+				}
+				if err := store(ctx, b); err != nil {
+					setWriteErr(err)
+					continue
+				}
+				f.bytes.Add(int64(len(b.RawData())))
+			}
+		}()
+	}
 	bs, peer, err := fetch(func(b blocks.Block) error {
 		select {
 		case queue <- b:
@@ -53,7 +72,7 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	f.readyAt.Store(time.Now().UnixNano())
 	close(f.ready)
 	close(queue)
-	<-drained
+	drained.Wait()
 	f.elapsed = time.Since(f.started)
 	transfers := map[string]retrieval.PeerTransfer{}
 	if f.transferStats != nil {
