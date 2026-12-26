@@ -148,6 +148,7 @@ class CandidateTracker:
                 stats['probe_enqueued'] += 1
             except queue.Full:
                 stats['probe_queue_drop'] += 1
+                stats['queue_drop'] += 1
 
     def get(self, timeout):
         return self.jobs.get(timeout=timeout)[3]
