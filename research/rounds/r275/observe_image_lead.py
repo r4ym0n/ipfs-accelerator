@@ -134,6 +134,34 @@ def small_unixfs_node(content):
     return b"\x0a" + pb_varint(len(unixfs)) + unixfs
 
 
+def single_block_unixfs_content(block):
+    """Return inline UnixFS file data only for a linkless single DAG-PB block."""
+    node_data = None
+    try:
+        for field, wire, value in pb_fields(block):
+            if field == 2:
+                return None
+            if field == 1 and wire == 2:
+                node_data = value
+    except ValueError:
+        return None
+    if not node_data:
+        return None
+    file_type = None
+    chunks = []
+    try:
+        for field, wire, value in pb_fields(node_data):
+            if field == 1 and wire == 0:
+                file_type = value
+            elif field == 2 and wire == 2:
+                chunks.append(value)
+    except ValueError:
+        return None
+    if file_type not in (0, 2) or len(chunks) != 1:
+        return None
+    return chunks[0]
+
+
 def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
     """Fetch and validate a small metadata object without writing it to IPFS."""
     parsed = decode_cid(cid)
@@ -143,16 +171,24 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
     codec = parsed[0]
     if codec not in (CODEC_RAW, CODEC_DAG_PB):
         return {"error": "unsupported_codec", "codec": codec}
-    hosts = ("https://pump.mypinata.cloud/ipfs/", "https://ipfs.filebase.io/ipfs/", "https://gateway.pinata.cloud/ipfs/")
+    endpoints = (
+        ("https://gateway-v3.pinata.cloud/ipfs/", True),
+        ("https://pump.mypinata.cloud/ipfs/", False),
+        ("https://ipfs.filebase.io/ipfs/", False),
+        ("https://gateway.pinata.cloud/ipfs/", False),
+    )
     results = queue.Queue()
 
-    def one(host):
-        url = host + cid
+    def one(host, raw_block):
+        url = host + cid + ("?format=raw" if raw_block else "")
         status = 0
         transport_error = ""
         body = b""
+        headers = {"User-Agent": "ipfs-accelerator-r275/2"}
+        if raw_block:
+            headers["Accept"] = "application/vnd.ipld.raw"
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "ipfs-accelerator-r275/1"})
+            req = urllib.request.Request(url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as response:
                 status = response.status
                 body = response.read(max_bytes + 256 * 1024 + 1)
@@ -161,16 +197,16 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
             status = getattr(exc, "code", 0) or 0
         results.put({
             "host": urllib.parse.urlsplit(host).hostname or host, "status": status,
-            "transport_error": transport_error, "body": body,
+            "transport_error": transport_error, "body": body, "raw_block": raw_block,
             "elapsed_ms": (time.monotonic_ns() - start_ns) / 1e6,
         })
 
-    for host in hosts:
-        threading.Thread(target=one, args=(host,), daemon=True).start()
+    for host, raw_block in endpoints:
+        threading.Thread(target=one, args=(host, raw_block), daemon=True).start()
     selected = None
     failures = []
     deadline = time.monotonic() + timeout + 1
-    while len(failures) < len(hosts) and time.monotonic() < deadline:
+    while len(failures) < len(endpoints) and time.monotonic() < deadline:
         try:
             item = results.get(timeout=0.05)
         except queue.Empty:
@@ -196,14 +232,27 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
         row["error"] = transport_error or "http_status"
         return row
     try:
-        if len(body) > max_bytes:
+        if len(body) > max_bytes + 1024:
             raise ValueError("metadata_too_large")
-        if codec == CODEC_RAW:
+        if selected.get("raw_block"):
             if not verify_block(parsed, body):
                 raise ValueError("hash_mismatch")
-        elif not verify_block(parsed, small_unixfs_node(body)):
-            raise ValueError("unsupported_multiblock_or_layout")
-        content = body
+            if codec == CODEC_RAW:
+                content = body
+            else:
+                content = single_block_unixfs_content(body)
+                if content is None:
+                    raise ValueError("unsupported_multiblock_or_layout")
+        elif codec == CODEC_RAW:
+            if not verify_block(parsed, body):
+                raise ValueError("hash_mismatch")
+            content = body
+        else:
+            if not verify_block(parsed, small_unixfs_node(body)):
+                raise ValueError("unsupported_multiblock_or_layout")
+            content = body
+        if len(content) > max_bytes:
+            raise ValueError("metadata_too_large")
         metadata = json.loads(content.decode("utf-8", "strict"))
         image = metadata.get("image", "") if isinstance(metadata, dict) else ""
         if not isinstance(image, str) or not image.strip():

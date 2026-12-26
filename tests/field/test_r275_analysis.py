@@ -17,7 +17,9 @@ BODY = base64.b64decode(
 
 
 def test_small_unixfs_node_matches_real_cidv0_metadata():
-    assert verify_block(decode_cid(CID), observe_image_lead.small_unixfs_node(BODY))
+    block = observe_image_lead.small_unixfs_node(BODY)
+    assert verify_block(decode_cid(CID), block)
+    assert observe_image_lead.single_block_unixfs_content(block) == BODY
     assert "helius-grpc" in analyze_source_race.REFERENCE_SOURCES
 
 
