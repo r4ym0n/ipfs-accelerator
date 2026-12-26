@@ -123,6 +123,15 @@ def analyze(path, warmup=10, target_ms=500):
         return {"count": hits(name), "denominator": n, "ratio": round(hits(name) / n, 4) if n else None}
 
     probe_rows = [r for r in rows if r.get("type") == "ipni_probe"]
+    entry_first = {}
+    for row in rows:
+        if row.get("type") == "ipni_entry" and row.get("mh") and row.get("mono_ns"):
+            entry_first.setdefault(row["mh"], row["mono_ns"])
+    scan_to_probe = []
+    for row in probe_rows:
+        scan_ns = entry_first.get(row.get("mh") or "")
+        if scan_ns and row.get("mono_ns"):
+            scan_to_probe.append((row["mono_ns"] - scan_ns) / 1e6)
     probe_end = next((r for r in reversed(rows) if r.get("type") == "ipni_event" and r.get("event") == "probe_end"), {})
     scanner_end = next((r for r in reversed(rows) if r.get("type") == "ipni_event" and r.get("event") == "scanner_end"), {})
     union_cid_chain_miss_public = sum(
@@ -202,6 +211,10 @@ def analyze(path, warmup=10, target_ms=500):
             "status": dict(Counter(str(r.get("status") or 0) for r in probe_rows)),
             "errors": dict(Counter(r.get("error") or "none" for r in probe_rows)),
             "image_candidates": sum(1 for r in probe_rows if r.get("image_cid")),
+            "image_candidate_kinds": dict(Counter(r.get("image_block_kind") or "none" for r in probe_rows if r.get("image_cid"))),
+            "fallback_rows": sum(1 for r in probe_rows if r.get("fallback_status")),
+            "fallback_validated": sum(1 for r in probe_rows if r.get("fallback_status") and r.get("validated")),
+            "scan_to_probe_ms": dist(scan_to_probe),
             "end": probe_end,
         },
         "scanner_end": scanner_end,
