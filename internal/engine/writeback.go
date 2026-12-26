@@ -55,10 +55,14 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	close(queue)
 	<-drained
 	f.elapsed = time.Since(f.started)
+	transfers := map[string]retrieval.PeerTransfer{}
+	if f.transferStats != nil {
+		transfers = f.transferStats.Snapshot()
+	}
 	writeLog.Info("bitswap_writeback", "cid", c.String(), "origin", f.origin, "peer", peer,
 		"verified", err == nil, "result", directResult(err), "write_ok", f.writeErr == nil && err == nil, "written", f.bytes.Load(),
 		"fetch_ms", f.fetchTime.Milliseconds(), "total_ms", f.elapsed.Milliseconds(),
-		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds())
+		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds(), "transfers", transfers)
 }
 
 func directResult(err error) string {

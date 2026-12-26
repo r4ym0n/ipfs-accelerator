@@ -37,9 +37,10 @@ type source struct {
 	addr                   peer.AddrInfo
 	observeOnly            bool
 	wins, misses, attempts atomic.Uint64
-	wants                  atomic.Uint64
+	wants, cancelsSent     atomic.Uint64
 	mu                     sync.Mutex
-	waiting                map[cid.Cid]map[chan blocks.Block]bool
+	waiting                map[cid.Cid]map[chan blocks.Block]*TransferStats
+	wantRefs               map[cid.Cid]int
 }
 type Network struct {
 	adaptive bool
@@ -99,7 +100,7 @@ func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
 	bw := metrics.NewBandwidthCounter()
 	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("INTAKE_WANTFEED_ENABLED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}, bw: bw}
 	for _, a := range infos {
-		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
+		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}
 	}
 	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay(), libp2p.BandwidthReporter(bw))
 	if err != nil {
@@ -135,30 +136,94 @@ func (n *Network) receive(s network.Stream) {
 		}
 	}
 }
+func (s *source) addWant(c cid.Cid) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wantRefs == nil {
+		s.wantRefs = map[cid.Cid]int{}
+	}
+	s.wantRefs[c]++
+}
+
+func (s *source) dropWant(c cid.Cid) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wantRefs[c] <= 1 {
+		delete(s.wantRefs, c)
+		return true
+	}
+	s.wantRefs[c]--
+	return false
+}
+
 func (s *source) deliver(c cid.Cid, b blocks.Block) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch := range s.waiting[c] {
+	for ch, stats := range s.waiting[c] {
+		if b != nil {
+			stats.add(s.addr.ID, len(b.RawData()))
+		}
 		select {
 		case ch <- b:
 		default:
 		}
 	}
 }
+
+// sendCancel is best-effort and uses a fresh short-lived stream because the
+// original request stream is half-closed after its wantlist is sent.
+func (n *Network) sendCancel(s *source, ids ...cid.Cid) {
+	if len(ids) == 0 || os.Getenv("ENGINE_PROVIDER_CANCEL") == "0" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if n.h.Connect(ctx, s.addr) != nil {
+		return
+	}
+	st, err := n.h.NewStream(ctx, s.addr.ID, protocolID)
+	if err != nil {
+		return
+	}
+	defer st.Close()
+	st.SetWriteDeadline(time.Now().Add(250 * time.Millisecond))
+	m := msg.New(false)
+	for _, c := range ids {
+		m.Cancel(c)
+	}
+	if m.ToNetV1(st) == nil {
+		s.cancelsSent.Add(uint64(len(ids)))
+		st.CloseWrite()
+	}
+}
 func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 	ch := make(chan blocks.Block, 1)
 	s.mu.Lock()
 	if s.waiting[c] == nil {
-		s.waiting[c] = make(map[chan blocks.Block]bool)
+		s.waiting[c] = make(map[chan blocks.Block]*TransferStats)
 	}
-	s.waiting[c][ch] = true
+	s.waiting[c][ch] = transferStatsFrom(ctx)
 	s.mu.Unlock()
-	defer func() {
+	s.addWant(c)
+	canceled := false
+	terminal := false
+	wantSent := false
+	cleanup := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		delete(s.waiting[c], ch)
 		if len(s.waiting[c]) == 0 {
 			delete(s.waiting, c)
+		}
+	}
+	defer func() {
+		if s.dropWant(c) && wantSent && !terminal {
+			n.sendCancel(s, c)
+		}
+		if canceled {
+			time.AfterFunc(150*time.Millisecond, cleanup)
+		} else {
+			cleanup()
 		}
 	}()
 	if n.h.Connect(ctx, s.addr) != nil {
@@ -177,11 +242,15 @@ func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 	if m.ToNetV1(st) != nil {
 		return nil
 	}
+	wantSent = true
 	st.CloseWrite()
 	select {
 	case <-ctx.Done():
+		canceled = true
+		st.Reset()
 		return nil
 	case b := <-ch:
+		terminal = true
 		return b
 	}
 }

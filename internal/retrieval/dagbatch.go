@@ -27,13 +27,16 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 		ch := make(chan blocks.Block, 1)
 		chans[i] = ch
 		if s.waiting[c] == nil {
-			s.waiting[c] = make(map[chan blocks.Block]bool)
+			s.waiting[c] = make(map[chan blocks.Block]*TransferStats)
 		}
-		s.waiting[c][ch] = true
+		s.waiting[c][ch] = transferStatsFrom(ctx)
 		m.AddEntry(c, 1, pb.Message_Wantlist_Block, true)
 	}
 	s.mu.Unlock()
-	defer func() {
+	for _, c := range ids {
+		s.addWant(c)
+	}
+	cleanup := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for i, c := range ids {
@@ -42,6 +45,13 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 				delete(s.waiting, c)
 			}
 		}
+	}
+	defer func() {
+		if ctx.Err() != nil {
+			time.AfterFunc(150*time.Millisecond, cleanup)
+		} else {
+			cleanup()
+		}
 	}()
 	sent := false
 	if n.h.Connect(ctx, s.addr) == nil {
@@ -49,25 +59,30 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 			if d, ok := ctx.Deadline(); ok {
 				st.SetWriteDeadline(d)
 			}
-			stop := context.AfterFunc(ctx, func() { st.Reset() })
 			sent = m.ToNetV1(st) == nil
 			if sent {
 				st.CloseWrite()
 			}
 			defer st.Close()
-			defer stop()
 		}
 	}
 	done := make(chan struct{}, len(ids))
 	for i, c := range ids {
 		go func() {
-			defer func() { done <- struct{}{} }()
+			terminal := false
+			defer func() {
+				if s.dropWant(c) && sent && !terminal {
+					n.sendCancel(s, c)
+				}
+				done <- struct{}{}
+			}()
 			var b blocks.Block
 			if sent {
 				select {
 				case <-ctx.Done():
 					return
 				case b = <-chans[i]:
+					terminal = true
 				}
 			}
 			select {

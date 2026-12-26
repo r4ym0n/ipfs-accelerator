@@ -368,6 +368,9 @@ def cost_delta(before, after, log_text=""):
         }
         if arm == "B":
             row.update(fallback_stats(log_text))
+            peer_before = before.get("engine", {}).get("peers") or []
+            peer_after = after.get("engine", {}).get("peers") or []
+            row["provider_cancels_sent"] = sum(int(peer.get("cancels_sent") or 0) for peer in peer_after) - sum(int(peer.get("cancels_sent") or 0) for peer in peer_before)
         out[arm] = row
     writes = []
     for line in log_text.splitlines():
@@ -380,10 +383,40 @@ def cost_delta(before, after, log_text=""):
     ok = [row for row in writes if row.get("write_ok") is True]
     residual = sorted(float(row.get("after_fetch_ms") or 0) for row in writes)
     totals = sorted(float(row.get("total_ms") or 0) for row in writes)
+    transfer_bytes = 0
+    transfer_blocks = 0
+    transfer_ratios = []
+    provider_bytes = Counter()
+    provider_blocks = Counter()
+    for row in writes:
+        if "transfers" not in row:
+            continue
+        flight_bytes = 0
+        for peer, transfer in (row.get("transfers") or {}).items():
+            if not isinstance(transfer, dict):
+                continue
+            peer_bytes = int(transfer.get("bytes") or 0)
+            peer_blocks = int(transfer.get("blocks") or 0)
+            flight_bytes += peer_bytes
+            transfer_blocks += peer_blocks
+            provider_bytes[str(peer)] += peer_bytes
+            provider_blocks[str(peer)] += peer_blocks
+        transfer_bytes += flight_bytes
+        written = int(row.get("written") or 0)
+        if written > 0:
+            transfer_ratios.append(flight_bytes / written)
     out["B"].update({
         "writebacks": len(writes),
         "writeback_write_ok": len(ok),
         "writeback_written_bytes": sum(int(row.get("written") or 0) for row in writes),
+        "flight_transfer_bytes": transfer_bytes,
+        "flight_transfer_blocks": transfer_blocks,
+        "flight_transfer_per_written_p50": round(median(transfer_ratios), 3) if transfer_ratios else None,
+        "flight_transfer_per_written_p95": round(percentile(transfer_ratios, .95), 3) if transfer_ratios else None,
+        "flight_transfer_per_written_mean": round(sum(transfer_ratios) / len(transfer_ratios), 3) if transfer_ratios else None,
+        "flight_transfer_per_written_max": round(max(transfer_ratios), 3) if transfer_ratios else None,
+        "flight_provider_bytes": dict(provider_bytes),
+        "flight_provider_blocks": dict(provider_blocks),
         "writeback_after_fetch_p50_ms": round(median(residual), 2) if residual else None,
         "writeback_after_fetch_p95_ms": round(percentile(residual, .95), 2) if residual else None,
         "writeback_total_p50_ms": round(median(totals), 2) if totals else None,
