@@ -131,6 +131,11 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 			f.transferStats = transfer
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 				observe := func(b blocks.Block) error {
+					select {
+					case <-f.ready:
+						return errWritebackClosed
+					default:
+					}
 					if (gateway != "" || warmDAGHTTP) && c.Type() == cid.DagProtobuf {
 						f.noteBlock(b)
 					}

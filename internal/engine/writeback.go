@@ -94,6 +94,9 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 			verifiedBytes += int64(len(b.RawData()))
 		}
 		f.bytes.Store(verifiedBytes)
+		f.progressMu.Lock()
+		f.progress = append([]blocks.Block(nil), bs...)
+		f.progressMu.Unlock()
 	}
 	f.elapsed = time.Since(f.started)
 	transfers := map[string]retrieval.PeerTransfer{}

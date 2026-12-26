@@ -336,6 +336,14 @@ func TestPipelineAccountsVerifiedDAGAfterReaddFallback(t *testing.T) {
 	if f.err != nil || f.writeErr != nil || f.bytes.Load() != verifiedBytes {
 		t.Fatalf("%v/%v bytes=%d want=%d", f.err, f.writeErr, f.bytes.Load(), verifiedBytes)
 	}
+	if len(f.progress) != len(want) {
+		t.Fatalf("progress=%d want=%d", len(f.progress), len(want))
+	}
+	for _, b := range f.progress {
+		if want[b.Cid()] == nil {
+			t.Fatalf("speculative block retained %s", b.Cid())
+		}
+	}
 }
 
 func TestWarmHTTPReaddDoesNotPublishPastLimit(t *testing.T) {
