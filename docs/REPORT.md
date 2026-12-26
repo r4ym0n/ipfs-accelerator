@@ -858,6 +858,11 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 
 2026-12-26 UTC。VM 用 262 个实时 PumpDev 事件、两个隔离 accelerator+fake Kubo，在 warm HTTP race 全开下复测 exact-want dynamic provider，并为 `bitswap_writeback` 增加按 HTTP lane 的 `http_transfers` request/payload 记账。baseline ready 240/262，dynamic 249/262，但严格 winner 归因后只有 1/262 是由 WPt 直接救回 metadata；共同成功 paired P50 反而 +8.32ms，activation race +49.93ms，Bitswap ingress +4.93%。HTTP 两臂合计 54.07MB response payload 对 87.99MB verified DAG bytes，其中 loser payload 8.32MB，约为 verified 的 9.5%；32.5% 请求取消前零 payload。结论是保留 HTTP 成本记账，dynamic 继续默认关闭，WPt-only 只作显式高级长尾选项；后续优先优化 HTTP winner 路径和 fallback CAR loser，而不是扩大 Bitswap fanout。
 
+## [R272 · 生产形 IPNI entries fresh-first shadow 实测](rounds/R272.md)
+
+2026-12-26 UTC。VM 用实时 PumpDev 事件、公开 Pinata `/head`+`PreviousID` 扫描和隔离 embedded Kubo 复测生产形 intake shadow：默认 16 worker/16 次每秒下，warm 217 个唯一 metadata 中 62 个 entries scan 早于事件，42/217（19.35%）在事件前验证出 image CID，命中样本领先 P50 112.95 秒、P90 308.96 秒；47 个全体命中经链上复核 mint/CID exact match，45 个也早于 confirmed blockTime。baseline 事件后 image CID 验证 warm P50 125.28ms，因此命中子集净领先约 113 秒；但 entries 输入约 22.33/s 高于 probe 16/s，scan→probe P90 155.43s，96.87% probe 是噪声，不能宣称整体中位或聚合 ready 改善。采纳为 speculative intake 补充，生产需按外部请求成本调 rate 或关闭。
+
 ## [R273 · gateway 旧 Filebase fallback 硬切收口](rounds/R273.md)
 
 2026-12-26 UTC。VM 在 R271 后硬切删除 gateway 旧 Filebase raw/leaf/DAG fallback 与 `ENGINE_WARM_DAG_HTTP` recovery，只保留下载层 trustless HTTP race、独立专属 Pinata raw hedge 和 Kubo 读取。`GATEWAY_FILEBASE_FALLBACK` 语义收窄为 demand 冷读是否允许公共 Filebase lane；`GATEWAY_FILEBASE_FALLBACK_MS`、`GATEWAY_LEAF_FALLBACK`、`GATEWAY_DAG_HTTP`、`ENGINE_WARM_DAG_HTTP` 不再消费。engine 单测/race、43 项 field 配置测试和 diff 检查通过；新增 winner 映射测试，HTTP fallback/upstream 不再误标为 Bitswap。接受 engine busy 时不再有旧公共 Filebase 二级 fallback 的边缘变化，换取无重复竞速的简单 serving 状态机。
+
