@@ -40,6 +40,7 @@ type source struct {
 	wants, cancelsSent     atomic.Uint64
 	mu                     sync.Mutex
 	waiting                map[cid.Cid]map[chan blocks.Block]*TransferStats
+	wantRefs               map[cid.Cid]int
 }
 type Network struct {
 	adaptive bool
@@ -135,6 +136,26 @@ func (n *Network) receive(s network.Stream) {
 		}
 	}
 }
+func (s *source) addWant(c cid.Cid) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wantRefs == nil {
+		s.wantRefs = map[cid.Cid]int{}
+	}
+	s.wantRefs[c]++
+}
+
+func (s *source) dropWant(c cid.Cid) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.wantRefs[c] <= 1 {
+		delete(s.wantRefs, c)
+		return true
+	}
+	s.wantRefs[c]--
+	return false
+}
+
 func (s *source) deliver(c cid.Cid, b blocks.Block) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -183,7 +204,10 @@ func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 	}
 	s.waiting[c][ch] = transferStatsFrom(ctx)
 	s.mu.Unlock()
+	s.addWant(c)
 	canceled := false
+	terminal := false
+	wantSent := false
 	cleanup := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -193,6 +217,9 @@ func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 		}
 	}
 	defer func() {
+		if s.dropWant(c) && wantSent && !terminal {
+			n.sendCancel(s, c)
+		}
 		if canceled {
 			time.AfterFunc(150*time.Millisecond, cleanup)
 		} else {
@@ -215,14 +242,15 @@ func (n *Network) ask(ctx context.Context, s *source, c cid.Cid) blocks.Block {
 	if m.ToNetV1(st) != nil {
 		return nil
 	}
+	wantSent = true
 	st.CloseWrite()
 	select {
 	case <-ctx.Done():
 		canceled = true
-		n.sendCancel(s, c)
 		st.Reset()
 		return nil
 	case b := <-ch:
+		terminal = true
 		return b
 	}
 }

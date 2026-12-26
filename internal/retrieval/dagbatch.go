@@ -33,6 +33,9 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 		m.AddEntry(c, 1, pb.Message_Wantlist_Block, true)
 	}
 	s.mu.Unlock()
+	for _, c := range ids {
+		s.addWant(c)
+	}
 	cleanup := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -66,14 +69,20 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 	done := make(chan struct{}, len(ids))
 	for i, c := range ids {
 		go func() {
-			defer func() { done <- struct{}{} }()
+			terminal := false
+			defer func() {
+				if s.dropWant(c) && sent && !terminal {
+					n.sendCancel(s, c)
+				}
+				done <- struct{}{}
+			}()
 			var b blocks.Block
 			if sent {
 				select {
 				case <-ctx.Done():
-					n.sendCancel(s, c)
 					return
 				case b = <-chans[i]:
+					terminal = true
 				}
 			}
 			select {

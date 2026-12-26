@@ -288,6 +288,57 @@ func TestTransferStatsAndWireCancel(t *testing.T) {
 	}
 }
 
+func TestWireCancelWaitsForSharedWant(t *testing.T) {
+	root, h := fixtureDAG(t, []byte("shared"))
+	h.noDeliver = true
+	var target cid.Cid
+	for c := range h.nodes {
+		if !c.Equals(root.Cid()) {
+			target = c
+		}
+	}
+	n := &Network{h: h, sources: map[peer.ID]*source{"one": h.s}}
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done1 := make(chan blocks.Block, 1)
+	done2 := make(chan blocks.Block, 1)
+	go func() { done1 <- n.ask(ctx1, h.s, target) }()
+	go func() { done2 <- n.ask(ctx2, h.s, target) }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		ready := len(h.counts) >= 2
+		h.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("shared wants not sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel1()
+	if b := <-done1; b != nil {
+		t.Fatal("first canceled ask returned a block")
+	}
+	h.mu.Lock()
+	cancels := h.cancels
+	h.mu.Unlock()
+	if cancels != 0 {
+		t.Fatal("cancel dropped a shared want")
+	}
+	cancel2()
+	if b := <-done2; b != nil {
+		t.Fatal("second canceled ask returned a block")
+	}
+	h.mu.Lock()
+	cancels = h.cancels
+	h.mu.Unlock()
+	if cancels != 1 {
+		t.Fatalf("last shared want should send one cancel, got %d", cancels)
+	}
+}
+
 func TestBatchSelective(t *testing.T) {
 	a, b, c := dag.NewRawNode([]byte("a")), dag.NewRawNode([]byte("b")), dag.NewRawNode([]byte("c"))
 	n := &Network{sources: map[peer.ID]*source{"a": {addr: peer.AddrInfo{ID: "a"}}, "b": {addr: peer.AddrInfo{ID: "b"}}}}
