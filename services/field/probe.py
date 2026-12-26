@@ -22,6 +22,33 @@ def inline(b):
     props=dict(fields(data))
     if props.get(1) not in (0,2):raise ValueError()
     return props.get(2)
+def unixfs_data_prefix(b):
+    try:
+        tag,pos=f.read_varint(b,0)
+        if tag>>3!=1 or tag&7!=2:return b''
+        size,pos=f.read_varint(b,pos)
+        data=b[pos:pos+size]
+        tag,pos=f.read_varint(data,0)
+        while pos<len(data):
+            field,wire=tag>>3,tag&7
+            if wire==0:_,pos=f.read_varint(data,pos)
+            elif wire==2:
+                size,pos=f.read_varint(data,pos)
+                if field==2:return data[pos:pos+size]
+                pos+=size
+            else:return b''
+            if pos>=len(data):break
+            tag,pos=f.read_varint(data,pos)
+    except (ValueError,IndexError,OverflowError):
+        return b''
+    return b''
+def image_prefix_kind(b):
+    if f.looks_like_image(b):return 'raw'
+    try:data=inline(b)
+    except (TypeError,ValueError,IndexError,OverflowError):data=None
+    if data and f.looks_like_image(data):return 'pb'
+    data=unixfs_data_prefix(b)
+    return 'pb' if data and f.looks_like_image(data) else ''
 def classify(b):
     pb=False
     if not b.lstrip().startswith(b'{') and not f.looks_like_image(b):
@@ -80,7 +107,9 @@ def test(h,key,group,ts,images=None,metadata=None,fallback=None):
             if im:x['image']=im
             if metadata is not None and x['kind'] in ('raw_token_ipfs','pb_token_ipfs'):
                 metadata.offer(x['kind'],bytes.fromhex(key),b)
-        else:x['kind']='unverified_prefix_image' if f.looks_like_image(b) else 'unverified'
+        else:
+            image_kind=image_prefix_kind(b)
+            x['kind']=image_kind+'_image_candidate' if image_kind else 'unverified'
     except Exception as e:
         h.close()
         x['error']=type(e).__name__

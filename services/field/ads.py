@@ -189,9 +189,9 @@ def image_result(state, _mh, size):
 
 
 def advertised_cid(kind, key):
-    if kind in ('raw_token_ipfs', 'raw_image'):
+    if kind in ('raw_token_ipfs', 'raw_image', 'raw_image_candidate'):
         return probe.rawcid(key)
-    if kind in ('pb_token_ipfs', 'pb_image'):
+    if kind in ('pb_token_ipfs', 'pb_image', 'pb_image_candidate'):
         return 'b' + base64.b32encode(bytes([1, 112]) + bytes.fromhex(key)).decode().lower().rstrip('=')
     raise ValueError('kind')
 
@@ -301,6 +301,11 @@ def one(h, key, intake, images=None, fallback=None):
         return x
     if x.get('status') == 429:
         stats['rate_limited'] += 1
+        return x
+    if x.get('kind') in ('raw_image_candidate', 'pb_image_candidate'):
+        if x['kind'] == 'pb_image_candidate' or images is None:
+            stats['image_candidate'] += 1
+            intake.admit(service.f.KIND_IMAGE, advertised_cid(x['kind'], key))
         return x
     if not x.get('verified'):
         return x
