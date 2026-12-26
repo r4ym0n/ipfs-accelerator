@@ -182,7 +182,7 @@ def test_ad_fetch_failure_is_retried_independently_of_seen_head():
     scanner.objects.get = get
     pool = Pool()
     scanner.scan_ad_chain(pool, "bad-ad", 2, 5)
-    assert scanner.retry_ads == [("bad-ad", 2)]
+    assert scanner.retry_ads == [("bad-ad", 2, 5)]
     scanner.submit_ad_retries(pool)
     assert scanner.retry_ads == []
     assert "bad-ad" in scanner.seen_ads
