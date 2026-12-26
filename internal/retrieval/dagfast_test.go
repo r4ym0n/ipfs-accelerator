@@ -21,6 +21,8 @@ type fixtureHost struct {
 	host.Host
 	mu        sync.Mutex
 	counts    []int
+	active    int
+	maxActive int
 	nodes     map[cid.Cid]blocks.Block
 	delay     map[cid.Cid]time.Duration
 	s         *source
@@ -47,8 +49,13 @@ func (s *fixtureStream) CloseWrite() error {
 		return e
 	}
 	h := s.h
+	type job struct {
+		c     cid.Cid
+		b     blocks.Block
+		delay time.Duration
+	}
+	var jobs []job
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.counts = append(h.counts, len(m.Wantlist()))
 	for _, x := range m.Wantlist() {
 		if x.Cancel {
@@ -58,10 +65,25 @@ func (s *fixtureStream) CloseWrite() error {
 		if h.noDeliver {
 			continue
 		}
-		if d := h.delay[x.Cid]; d > 0 {
-			time.Sleep(d)
+		jobs = append(jobs, job{x.Cid, h.nodes[x.Cid], h.delay[x.Cid]})
+	}
+	if len(jobs) > 0 {
+		h.active++
+		if h.active > h.maxActive {
+			h.maxActive = h.active
 		}
-		h.s.deliver(x.Cid, h.nodes[x.Cid])
+	}
+	h.mu.Unlock()
+	for _, j := range jobs {
+		if j.delay > 0 {
+			time.Sleep(j.delay)
+		}
+		h.s.deliver(j.c, j.b)
+	}
+	if len(jobs) > 0 {
+		h.mu.Lock()
+		h.active--
+		h.mu.Unlock()
 	}
 	return nil
 }
@@ -480,5 +502,43 @@ func TestBatchDynamicRequestsOnlyExactWantedLeaves(t *testing.T) {
 	}
 	if !seenWanted {
 		t.Fatal("exact wanted leaf was not retrieved")
+	}
+}
+
+func TestSlidingWindowReplacesCompletedWants(t *testing.T) {
+	var parts [][]byte
+	for i := range 19 {
+		parts = append(parts, bytes.Repeat([]byte{byte(i)}, 256<<10))
+	}
+	root, h := fixtureDAG(t, parts...)
+	links := root.Links()
+	if len(links) != 19 {
+		t.Fatal(len(links))
+	}
+	for i, link := range links {
+		if i == 0 || i == 8 {
+			h.delay[link.Cid] = 200 * time.Millisecond
+		} else {
+			h.delay[link.Cid] = 20 * time.Millisecond
+		}
+	}
+	n := &Network{h: h, sources: map[peer.ID]*source{"one": h.s}}
+	t.Setenv("ENABLE_DAG_BATCH", "0")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	if _, _, err := n.fetch(ctx, root.Cid(), 8<<20, false, func(blocks.Block) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(started)
+	t.Log("elapsed", elapsed)
+	h.mu.Lock()
+	maxActive := h.maxActive
+	h.mu.Unlock()
+	if maxActive != 8 {
+		t.Fatal("max concurrent wants", maxActive)
+	}
+	if elapsed > 300*time.Millisecond {
+		t.Fatal("sliding window kept wave boundary", elapsed)
 	}
 }
