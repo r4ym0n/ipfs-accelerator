@@ -169,6 +169,8 @@ def analyze(path, warmup=10, target_ms=500):
             "preprocessed_before_pumpdev_ms": dist(vals("preprocessed_before_pumpdev_ms")),
             "earliest_signal_before_pumpdev_ms": dist(vals("earliest_signal_before_pumpdev_ms")),
             "scan_before_pumpdev_ms": dist(vals("scan_before_pumpdev_ms")),
+            "scan_before_pumpdev_positive_ms": dist([v for v in vals("scan_before_pumpdev_ms") if v > 0]),
+            "scan_after_pumpdev_lateness_ms": dist([-v for v in vals("scan_before_pumpdev_ms") if v < 0]),
             "scan_before_preprocessed_ms": dist(vals("scan_before_preprocessed_ms")),
             "object_modified_before_pumpdev_ms": dist(vals("object_modified_before_pumpdev_ms")),
             "ad_modified_before_pumpdev_ms": dist(vals("ad_modified_before_pumpdev_ms")),
@@ -179,6 +181,10 @@ def analyze(path, warmup=10, target_ms=500):
 
     scan_lags = [r.get("scan_time_ms", 0) - r.get("object_last_modified_ms", 0)
                  for r in scan_rows if r.get("scan_time_ms") and r.get("object_last_modified_ms")]
+    scan_after_ad_lags = [r.get("scan_time_ms", 0) - r.get("ad_last_modified_ms", 0)
+                          for r in scan_rows if r.get("scan_time_ms") and r.get("ad_last_modified_ms")]
+    entry_to_ad_lags = [r.get("ad_last_modified_ms", 0) - r.get("object_last_modified_ms", 0)
+                        for r in scan_rows if r.get("ad_last_modified_ms") and r.get("object_last_modified_ms")]
     summary = {
         "input": os.path.abspath(path),
         "warmup_seconds": warmup,
@@ -196,6 +202,8 @@ def analyze(path, warmup=10, target_ms=500):
             "page": dict(Counter(str(r.get("ipni_page")) for r in out_rows if r.get("ipni_matched"))),
         },
         "scanner_visibility_lag_ms": dist(scan_lags),
+        "entry_object_to_ad_publish_ms_all_entries": dist(entry_to_ad_lags),
+        "scanner_after_ad_object_ms_all_entries": dist(scan_after_ad_lags),
         "negative_lag_note": "negative leads mean the transaction/source arrived before local IPNI visibility",
     }
     return summary, out_rows
