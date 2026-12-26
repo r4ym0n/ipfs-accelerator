@@ -34,6 +34,7 @@
 | PumpDev/PumpPortal 兼容 WSS | 开 | `INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT`，默认 `wss://pumpdev.io/ws` | `token_event/confirmed` | 是 | 当前默认主路径；可英文逗号配置多个兼容端点，按 token 竞速去重 |
 | 标准 Solana `logsSubscribe` WSS | 关 | `INTAKE_SOLANA_LOGS_WSS_ENDPOINT` | `token_event/confirmed` | 是 | 按 pump.fun mint-authority PDA 过滤 create/create_v2 processed logs；可填 Helius LaserStream WSS |
 | Yellowstone/LaserStream gRPC | 关 | `INTAKE_SOLANA_GRPC_ENDPOINT` + `INTAKE_SOLANA_GRPC_TOKEN` | `token_event/confirmed` | 是 | 服务端按 pump program + mint-authority PDA 过滤，和 WSS 双订阅竞速；endpoint 由 env 显式配置，不做地域自动选择 |
+| Helius `preprocessedSubscribe` WSS | 关 | `INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT` | `metadata/speculative` | 否 | 付费 pre-execution wire-transaction 源；只提前预热 metadata，token ownership 仍等 confirmed source |
 
 ### BSC
 
@@ -62,7 +63,7 @@ fetchd standalone 仍保留 Solana Chord 轮询和 Robinhood Chord 轮询 adapte
 
 admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私有 source。所有 source 必须注册 `SourceSpec`，只能发送声明过的 kind/trust 组合；未声明形状会被拒绝并计数。confirmed token event 按 `chain:token` 竞速：第一路建立 ownership 和持久处理队列，后续来源只记录重复和落后时间；失败 token 可由其他来源接管。
 
-非 confirmed 输入不进入 token ownership 或持久处理队列，但其中的 CID 引用可以立即 speculative prewarm。为避免开放输入放大垃圾流量，未绑定引用统一经过：
+非 confirmed 输入不进入 token ownership 或持久处理队列，但其中的 CID 引用可以立即 speculative prewarm。metadata root 验证写入后会本地解析 `image` 字段，并把 image CID 继续交给同一个有界 direct warm；这只是内容预热和 immutable metadata→image 缓存，不建立 mint/token 绑定。为避免开放输入放大垃圾流量，未绑定引用统一经过：
 
 - 短 TTL 内容去重：默认 60 秒、最多 10000 个 key；
 - source+trust 令牌桶：默认 8 个/秒、burst 16；
@@ -74,6 +75,7 @@ admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私�
 
 - Solana 不应依赖单一源。[R256](https://github.com/r4ym0n/ipfs-accelerator/pull/59) 实测中，过滤后的 Helius `logsSubscribe` 覆盖 422/422 个 IPFS 创建事件，PumpDev 421/422；Helius logs 比 PumpDev 早 P50 约 61 ms，比公共 Solana logs 早 P50 约 294 ms。
 - gRPC 是 region-sensitive fast path，不是天然更快。[R257](https://github.com/r4ym0n/ipfs-accelerator/pull/60) 中 nearest-region LAX 对照 127/127 全部先于 PumpDev，P50 约快 48 ms；跨区 TYO 反而 P50 约慢 27 ms。因此生产用 env 配最近 endpoint，并与 WSS 竞速。
+- Helius `preprocessedSubscribe` 是当前实测最早的链侧 source。[R275](rounds/R275.md) 同窗覆盖 confirmed/processed reference 414/430（96.28%），对 PumpDev 408/408 更早但 P50 只有 61.575 ms；即使假设 metadata 获取零耗时，首次使用 image CID 领先 PumpDev 500ms 也只有 1/307。公共 Solana `logsSubscribe` 比 PumpDev 慢 P50 约 1.2 秒，不能与 PumpDev 混作 baseline。
 - BSC 的权威路径仍是 confirmed WSS logs。[R255](https://github.com/r4ym0n/ipfs-accelerator/pull/41) 中 fast NewBlock/calldata 只有几十毫秒级 P50 提前量，适合作为 speculative 增强；mempool calldata 虽有更大提前量但覆盖不完整、成本高，未接入生产默认路径。
 - 固定公共 Pinata advertisement 采样能发现部分 pre-chain CID，但覆盖不完整，适合低优先级 speculative prefill，不是主触发源，也不是通用 IPNI 接入。
 - wantfeed 是高精度需求信号，但只代表有人想要 CID；覆盖取决于连接 peer，不应用作权威创建发现。
@@ -88,6 +90,7 @@ admission 是 Intake 与 Acquisition 之间的统一边界，不属于任何私�
 INTAKE_SOLANA_LOGS_WSS_ENDPOINT=wss://mainnet.helius-rpc.com/?api-key=<API_KEY>
 INTAKE_SOLANA_GRPC_ENDPOINT=https://laserstream-mainnet-tyo.helius-rpc.com
 INTAKE_SOLANA_GRPC_TOKEN=<provider-x-token>
+INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT=wss://beta.helius-rpc.com/?api-key=<API_KEY>
 ```
 
 BSC NewBlock speculative intake：
@@ -108,7 +111,7 @@ ENGINE_DYNAMIC_PEERS=/ip4/<host>/tcp/<port>/p2p/<peer-id>
 
 ## 当前边界
 
-- 尚未接入 production `transactionSubscribe`、preconf、preprocessed 或 deshred adapter。
+- 尚未接入 production `transactionSubscribe`、preconf 或 deshred adapter；`preprocessedSubscribe` 是显式付费 speculative source。
 - Solana gRPC/WSS 的 `confirmed` 是产品绑定信任级别；当前为速度使用 processed 证据，不是 finalized 语义。
 - 第一层可横向扩展，但不是零代码动态插件系统；新增 source 仍需 adapter、`SourceSpec`、测试和统一 admission。
 - 不主动给 peer 推送 block/content；want/have 当前只作为需求观测。

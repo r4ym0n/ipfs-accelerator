@@ -444,9 +444,9 @@ def worker(q, args, store, processor_cls=Processor):
 
 class EarlyRoots:
     """Optional speculative work, independent of the persistent worker queue."""
-    def __init__(self, path, api, send=direct_warm, source=None):
+    def __init__(self, path, api, send=direct_warm, source=None, store=None):
         self.source = source
-        self.path, self.api, self.send = path, api, send
+        self.path, self.api, self.send, self.store = path, api, send, store
         self.lock = threading.Lock()
         self.active = set()
         self.recent = {}
@@ -476,6 +476,21 @@ class EarlyRoots:
                     kwargs["kind"] = kind
                 ack = self.send(self.path, self.api, target, MAX_META_BYTES if meta else MAX_IMAGE_BYTES,
                                 6.5, **kwargs)
+                if ack.status == 200 and meta:
+                    try:
+                        body = ipfs_cat(self.api, target, MAX_META_BYTES, timeout=3)
+                        metadata = json.loads(body.decode("utf-8", "replace"))
+                        image = (metadata.get("image") or "").strip() if isinstance(metadata, dict) else ""
+                        if self.store is not None:
+                            cache_key = cid_identity_key(target)
+                            if image and cache_key:
+                                self.store.metadata_cached(cache_key, target, image)
+                            self.store.incr("early_metadata_image_ok" if image else "early_metadata_image_missing")
+                        if image:
+                            self.offer(image, meta=False, upstream=upstream)
+                    except Exception:
+                        if self.store is not None:
+                            self.store.incr("early_metadata_parse_failed")
                 if not meta and ack.status == 200:
                     with self.lock:
                         if len(self.recent) >= 512:
