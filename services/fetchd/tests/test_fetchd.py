@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import fetchd
+import fetchd_control
 import fetchd_ingest
 import fetchd_processor
 import fetchd_transport
@@ -1286,6 +1287,10 @@ def test_python_module_ownership():
     assert fetchd.PumpPortalWSSource.__module__.endswith("fetchd_ingest")
     assert fetchd.Processor.__module__.endswith("fetchd_processor")
     assert fetchd.main.__module__.endswith("fetchd_control")
+
+
+def test_control_default_processor_class_is_imported():
+    assert fetchd_control.Processor is fetchd_processor.Processor
 
 
 def test_direct_task_sends_symbolic_upstream(monkeypatch):

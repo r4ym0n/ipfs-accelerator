@@ -14,7 +14,7 @@ if __package__:
     from .fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                 RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
                                 SolanaLogsWSSource, register_sources)
-    from .fetchd_processor import EarlyRoots, worker
+    from .fetchd_processor import EarlyRoots, Processor, worker
     from .fetchd_solana_grpc import SolanaGrpcSource
     from .fetchd_store import Store
     from .fetchd_transport import wait_ipfs
@@ -23,7 +23,7 @@ else:
     from fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
                                SolanaLogsWSSource, register_sources)
-    from fetchd_processor import EarlyRoots, worker
+    from fetchd_processor import EarlyRoots, Processor, worker
     from fetchd_solana_grpc import SolanaGrpcSource
     from fetchd_store import Store
     from fetchd_transport import wait_ipfs
