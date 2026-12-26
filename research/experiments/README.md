@@ -246,3 +246,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R264](../../docs/rounds/R264.md) exact-want 动态 provider 延迟激活实时原型；入口为 research/rounds/r264/live_dynamic.py 和 analyze.py。
 - [R265](../../docs/rounds/R265.md) warm HTTP readd 本地 UnixFS importer benchmark，research/rounds/r265/bench_readd.py；依赖 LAB_PREHEAT_RPC=1 的隔离 embedded Kubo。
 - [R266](../../docs/rounds/R266.md) verified writeback 有界并行 benchmark，复用 research/rounds/r265/bench_readd.py 的 `--body-file` 大 DAG 对照。
+- [R267](../../docs/rounds/R267.md) depth-1 UnixFS leaf 并行构造 benchmark，复用 research/rounds/r265/bench_readd.py 与 R266 大 DAG 对照。

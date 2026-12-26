@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
@@ -124,6 +126,53 @@ func TestImportUnixFSMatchesKuboMultiBlockV1RawLeaves(t *testing.T) {
 	ordered, err := validateLimit(want, found, maxBytes)
 	if err != nil || len(ordered) != 4 || !ordered[len(ordered)-1].Cid().Equals(want) {
 		t.Fatal(err, len(ordered))
+	}
+}
+
+func TestImportUnixFSMatchesKuboMultiBlockNonRawLeaves(t *testing.T) {
+	body := make([]byte, 600000)
+	for i := range body {
+		body[i] = byte((i*31 + i/17) % 256)
+	}
+	for _, test := range []struct {
+		name    string
+		version int
+		want    string
+	}{
+		{name: "v0", version: 0, want: "QmWMnXN5JujfVznc2Z2JAY29X9F1beidocb6oy3Ldp4gwE"},
+		{name: "v1", version: 1, want: "bafybeibj5w2cofj2c5hg4e7zhk276jv2qu6cmgfafmu7hzqefk7mfpxzsm"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want, err := cid.Decode(test.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := importUnixFSBlocks(body, test.version, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equals(want) || len(found) != 4 {
+				t.Fatal(got, len(found))
+			}
+		})
+	}
+}
+
+func TestImportUnixFSCopiesRepeatedRawLeaves(t *testing.T) {
+	chunkA := bytes.Repeat([]byte{7}, int(chunker.DefaultBlockSize))
+	chunkB := bytes.Repeat([]byte{9}, 1024)
+	body := append(append(append([]byte(nil), chunkA...), chunkA...), chunkB...)
+	_, found, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 3 {
+		t.Fatalf("expected root plus two distinct leaves, got %d", len(found))
+	}
+	for c, b := range found {
+		if c.Type() == cid.Raw && cap(b.RawData()) != len(b.RawData()) {
+			t.Fatalf("raw leaf retains original body backing array: len=%d cap=%d", len(b.RawData()), cap(b.RawData()))
+		}
 	}
 }
 
