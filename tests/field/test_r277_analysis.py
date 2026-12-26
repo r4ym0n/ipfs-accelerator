@@ -49,10 +49,10 @@ def test_union_analysis_uses_earliest_ipni_or_chain(tmp_path):
          "mono_ns": public_ns, "time_ms": 122000},
         {"type": "image_cid", "arm": "ipni", "metadata_identity": identity, "cid": CID,
          "validated": True, "validated_mono_ns": start_ns + 10_000_000_000,
-         "total_ms": 100, "transport": "gateway-v3"},
+         "image": "ipfs://" + CID, "total_ms": 100, "transport": "gateway-v3"},
         {"type": "image_cid", "arm": "accelerated", "metadata_identity": identity, "cid": CID,
          "validated": True, "validated_mono_ns": start_ns + 19_500_000_000,
-         "total_ms": 100, "transport": "ipfs.filebase.io"},
+         "image": "ipfs://" + CID, "total_ms": 100, "transport": "ipfs.filebase.io"},
         {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
     ]
     path = tmp_path / "rows.jsonl"
@@ -84,10 +84,10 @@ def test_union_analysis_incremental_hit(tmp_path):
          "mono_ns": public_ns, "time_ms": 120600},
         {"type": "image_cid", "arm": "ipni", "metadata_identity": identity, "cid": CID,
          "validated": True, "validated_mono_ns": start_ns + 19_800_000_000,
-         "total_ms": 100, "transport": "gateway-v3"},
+         "image": "ipfs://" + CID, "total_ms": 100, "transport": "gateway-v3"},
         {"type": "image_cid", "arm": "accelerated", "metadata_identity": identity, "cid": CID,
          "validated": True, "validated_mono_ns": start_ns + 20_200_000_000,
-         "total_ms": 100, "transport": "ipfs.filebase.io"},
+         "image": "ipfs://" + CID, "total_ms": 100, "transport": "ipfs.filebase.io"},
         {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
     ]
     path = tmp_path / "rows.jsonl"
@@ -214,3 +214,72 @@ def test_linked_unixfs_image_root_candidate():
     assert row["image_block_kind"] == "pb_linked_image"
     assert row["image_child_cid"] == child_cid
     assert row["image_identity"] == cid_identity_key(row["image_cid"])
+
+
+def test_union_analysis_excludes_non_ipfs_image(tmp_path):
+    start_ns = 1_000_000_000_000
+    pump_ns = start_ns + 20_000_000_000
+    identity = cid_identity_key(CID)
+    rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": start_ns, "time_ms": 100000},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns, "time_ms": 120000},
+        {"type": "image_cid", "arm": "accelerated", "metadata_identity": identity, "cid": CID,
+         "validated": True, "validated_mono_ns": start_ns + 10_000_000_000,
+         "image": "https://example.com/image.png", "total_ms": 100},
+        {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
+    ]
+    path = tmp_path / "rows.jsonl"
+    write_rows(path, rows)
+    summary, out_rows = analyze_union_lead.analyze(str(path), warmup=10, target_ms=500)
+    assert out_rows[0]["union_validated"] is False
+    assert out_rows[0]["union_cid"] is False
+    assert summary["target_hits"]["union_before_pumpdev"]["count"] == 0
+
+
+def test_union_analysis_uses_baseline_image_as_candidate_oracle(tmp_path):
+    image_cid = "QmZg9jBiceyo7Mhy3EmpqvVczQCFGhBJXYagxFQtWdroHN"
+    image_identity = cid_identity_key(image_cid)
+    metadata_identity = cid_identity_key(CID)
+    start_ns = 1_000_000_000_000
+    pump_ns = start_ns + 20_000_000_000
+    rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": start_ns, "time_ms": 100000},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns, "time_ms": 120000},
+        {"type": "ipni_image", "image_identity": image_identity, "image_cid": image_cid,
+         "image_prefix_verified": False, "mono_ns": start_ns + 9_000_000_000, "time_ms": 109000},
+        {"type": "image_cid", "arm": "pumpdev", "metadata_identity": metadata_identity, "cid": CID,
+         "validated": True, "validated_mono_ns": pump_ns + 500_000_000,
+         "image": "ipfs://" + image_cid, "total_ms": 500},
+        {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
+    ]
+    path = tmp_path / "rows.jsonl"
+    write_rows(path, rows)
+    summary, out_rows = analyze_union_lead.analyze(str(path), warmup=10, target_ms=500)
+    assert out_rows[0]["union_cid_arm"] == "ipni-image"
+    assert summary["target_hits"]["union_cid_before_pumpdev"]["count"] == 1
+    assert summary["target_hits"]["union_before_pumpdev"]["count"] == 0
+
+
+def test_union_analysis_public_baseline_stays_on_first_use_mint(tmp_path):
+    start_ns = 1_000_000_000_000
+    pump_ns = start_ns + 20_000_000_000
+    identity = cid_identity_key(CID)
+    rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": start_ns, "time_ms": 100000},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns, "time_ms": 120000},
+        {"type": "observation", "source": "solana-logs-public", "mint": "copycat", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns + 10_000_000_000, "time_ms": 130000},
+        {"type": "image_cid", "arm": "accelerated", "metadata_identity": identity, "cid": CID,
+         "validated": True, "validated_mono_ns": start_ns + 20_100_000_000,
+         "image": "ipfs://" + CID, "total_ms": 100},
+        {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
+    ]
+    path = tmp_path / "rows.jsonl"
+    write_rows(path, rows)
+    summary, out_rows = analyze_union_lead.analyze(str(path), warmup=10, target_ms=500)
+    assert out_rows[0]["public_mono_ns"] == 0
+    assert "union_before_public_ms" not in out_rows[0]
+    assert summary["target_hits"]["union_before_public"]["count"] == 0
