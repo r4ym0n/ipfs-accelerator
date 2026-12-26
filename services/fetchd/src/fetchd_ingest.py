@@ -151,7 +151,15 @@ def stream_signal(row, default_chain="bsc", default_source="newblock"):
     cid = row.get("cid") if isinstance(row.get("cid"), str) else ""
     if cid and not supported_root(cid):
         return None
-    key = row.get("key") or row.get("tx_hash") or row.get("request_id") or cid
+    image_ref = row.get("image_ref") if isinstance(row.get("image_ref"), str) else ""
+    metadata_ref = row.get("metadata_ref") if isinstance(row.get("metadata_ref"), str) else ""
+    ref_key = ""
+    for ref in (metadata_ref, image_ref):
+        ref_cid, _ = split_ipfs_ref(ref)
+        if ref_cid:
+            ref_key = ref_cid
+            break
+    key = row.get("key") or row.get("tx_hash") or row.get("request_id") or cid or ref_key
     if not isinstance(key, str) or not key or len(key) > 256:
         return None
     event_key = row.get("event_key") if isinstance(row.get("event_key"), str) and row.get("event_key") else key
@@ -160,8 +168,8 @@ def stream_signal(row, default_chain="bsc", default_source="newblock"):
         source=row.get("source") if isinstance(row.get("source"), str) and row.get("source") else default_source,
         chain=row.get("chain") if isinstance(row.get("chain"), str) and row.get("chain") else default_chain,
         key=key, event_key=event_key, seen_ms=seen_ms, received_ns=time.monotonic_ns(),
-        image_ref=row.get("image_ref") if isinstance(row.get("image_ref"), str) else "",
-        metadata_ref=row.get("metadata_ref") if isinstance(row.get("metadata_ref"), str) else "",
+        image_ref=image_ref,
+        metadata_ref=metadata_ref,
         upstream_gateway=row.get("upstream_gateway") if isinstance(row.get("upstream_gateway"), str) else "",
         event_ts=int_row(row, "event_ts"), kind=kind, trust=trust, cid=cid,
     )
