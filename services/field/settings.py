@@ -183,7 +183,7 @@ def config():
         issues.append(dict(field='ENABLE_DAG_BATCH', reason='invalid_flag', hint='use 0, 1 or auto'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_SOLANA_ENABLED','1') == '1':
         from urllib.parse import urlsplit
-        for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT'):
+        for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT','INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT'):
             value = os.getenv(name, '')
             if not value:
                 continue
@@ -300,6 +300,10 @@ def effective_features():
         if grpc_urls:
             sources.append('solana_grpc')
             sources.extend('solana_grpc_' + str(i) for i in range(2, len(grpc_urls) + 1))
+        preprocessed_urls = [x.strip() for x in os.getenv('INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT', '').split(',') if x.strip()]
+        if preprocessed_urls:
+            sources.append('solana_preprocessed')
+            sources.extend('solana_preprocessed_' + str(i) for i in range(2, len(preprocessed_urls) + 1))
     if bsc:
         if on('INTAKE_BSC_FLAP_ENABLED', '1'):
             raw_ws = os.getenv('INTAKE_BSC_FLAP_WSS_ENDPOINT', 'default')

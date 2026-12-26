@@ -314,6 +314,14 @@ def ipfs_add(api_base, body, filename="image", pin=True, only_hash=False, cid_ve
     last = raw.decode("utf-8", "replace").strip().splitlines()[-1]
     return json.loads(last)["Hash"]
 
+def ipfs_cat(api_base, cid, max_bytes=MAX_META_BYTES, timeout=10):
+    """Read a small object from the local Kubo API after it has been verified/writebacked."""
+    raw = ipfs_api(api_base, "cat?" + urllib.parse.urlencode({"arg": cid}), data=b"", timeout=timeout)
+    if len(raw) > max_bytes:
+        raise ValueError("cat_too_large")
+    return raw
+
+
 def ipfs_block_put(api_base, body, codec="raw"):
     data, headers = multipart_file(body, "block")
     raw = ipfs_api(api_base, "block/put?" + urllib.parse.urlencode({"cid-codec": codec, "mhtype": "sha2-256"}),
