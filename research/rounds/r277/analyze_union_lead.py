@@ -125,8 +125,8 @@ def analyze(path, warmup=10, target_ms=500):
     probe_rows = [r for r in rows if r.get("type") == "ipni_probe"]
     entry_first = {}
     for row in rows:
-        if row.get("type") == "ipni_entry" and row.get("mh") and row.get("mono_ns"):
-            entry_first.setdefault(row["mh"], row["mono_ns"])
+        if row.get("type") == "ipni_entry" and row.get("mh") and row.get("scan_mono_ns"):
+            entry_first.setdefault(row["mh"], row["scan_mono_ns"])
     scan_to_probe = []
     for row in probe_rows:
         scan_ns = entry_first.get(row.get("mh") or "")
