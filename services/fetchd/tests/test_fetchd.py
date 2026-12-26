@@ -57,6 +57,8 @@ def test_cid_from_ref():
 
 
 def test_looks_like_image():
+    assert fetchd.MAX_IMAGE_BYTES == 8 * 1024 * 1024
+    assert fetchd.looks_like_image(b"\xff\xd8\xff\xe0" + b"0" * (6 * 1024 * 1024))
     assert fetchd.looks_like_image(b"\xff\xd8\xff\xe0" + b"0" * 100)
     assert fetchd.looks_like_image(b"\x89PNG\r\n\x1a\n" + b"0" * 100)
     assert fetchd.looks_like_image(b"not really", "image/png")
