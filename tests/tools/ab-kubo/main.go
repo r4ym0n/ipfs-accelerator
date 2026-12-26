@@ -32,6 +32,18 @@ func must(e error) {
 	}
 }
 
+func loopbackListen(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		log.Fatal("lab listeners must use a loopback IP")
+	}
+	return addr
+}
+
 func main() {
 	syscall.Umask(0077)
 	raw, err := exec.Command("openssl", "genrsa", "-traditional", "2048").Output()
@@ -44,6 +56,7 @@ func main() {
 	must(err)
 	id, err := peer.IDFromPrivateKey(key)
 	must(err)
+	must(os.WriteFile("peer-id", []byte(id.String()), 0600))
 	data, err := crypto.MarshalPrivateKey(key)
 	must(err)
 	cfg, err := config.InitWithIdentity(config.Identity{PeerID: id.String(), PrivKey: base64.StdEncoding.EncodeToString(data)})
@@ -58,6 +71,12 @@ func main() {
 	bind, socket := "127.0.0.1:30880", "127.0.0.1:30501"
 	if len(os.Args) == 2 && os.Args[1] == "control" {
 		bind, socket = "127.0.0.1:30881", "127.0.0.1:30502"
+	}
+	if addr := os.Getenv("LAB_GATEWAY_LISTEN"); addr != "" {
+		bind = loopbackListen(addr)
+	}
+	if addr := os.Getenv("LAB_RPC_LISTEN"); addr != "" {
+		socket = loopbackListen(addr)
 	}
 	n, err := core.NewNode(context.Background(), &core.BuildCfg{Online: true, Repo: r, Routing: libp2p.DHTClientOption})
 	must(err)
@@ -102,7 +121,7 @@ func main() {
 		writeOps := []string{"block/put"}
 		// Disposable local integration fixture only. Keep the control arm read-only.
 		if os.Getenv("LAB_PREHEAT_RPC") == "1" {
-			writeOps = append(writeOps, "pin/add", "pin/ls", "dag/import", "add", "cat")
+			writeOps = append(writeOps, "pin/add", "pin/ls", "dag/import", "add", "cat", "block/get")
 		}
 		for _, op := range writeOps {
 			mux.Handle("POST /api/v0/"+op, http.MaxBytesHandler(rpc, 12<<20))

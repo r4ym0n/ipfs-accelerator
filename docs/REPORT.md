@@ -829,3 +829,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R264 · exact-want 动态 provider 延迟激活实时原型](rounds/R264.md)
 
 2026-12-26 UTC。VM 用 PumpDev 实时事件和两个隔离 accelerator+fake Kubo 对照，实现 `ENGINE_DYNAMIC_PEERS`：热点 peer 平时只观察，只有 1 秒内 want 过同一 exact CID 才作为延迟约 250 ms 的 CID-scoped hedge 加入 outbound race。立即激活版本 229 个事件虽有 2 个 WPt 因果 rescue，但 334 次激活只换 7 个 verified winner、155 个 dont-have，Bitswap ingress +11.74%，且固定提交顺序污染速度结论；延迟激活 203 个事件中 dynamic 完整图片 ready 182/203 对 baseline 176/203，metadata failed 27→21，dynamic-only 6/0，6 个全部由 WPt metadata root 明确促成。WPt-only 复核 184 个事件中 ready 163/184 对 161/184，dynamic-only 3/1，3 个 rescue 仍全部由 WPt 明确促成；45 次激活产生 8 个 verified winner，Bitswap ingress 只增约 0.83%。因无激活 race 也受外部污染，不宣称 P50 改善；可信结论是低成本长尾 rescue。采纳为默认关闭的高级传输功能，生产先只配置 WPt，WMW/WPW 仍为实验候选；下一步需 warm HTTP race 全开的 production-shaped 对照。
+
+## [R265 · warm HTTP readd 本地 UnixFS importer](rounds/R265.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo、loopback upstream 和交替 old/new 二进制测量 dag-pb upstream readd。新实现在 accelerator 内按 Kubo 单文件默认 balanced UnixFS 规则本地构造并校验 DAG，去掉关键路径上的 2 次完整文件 multipart add 和逐块 block/get；正确性用 CIDv0 小文件 `QmWwi4LHcyayfnNUNYvLt4fe8K4cz5FUu6X2q3afdV9Rwd` 与 600,000-byte CIDv1/raw-leaves `bafybeifg4wgkr7kd6ukff3ubap4nhf72ofajjpqjs45tqtlyn2vhmd55da` 对齐 embedded Kubo。548,921-byte/4-block Pump 图片 10/10 有效 pair 中，wall median 24.605→15.570 ms，paired median 快 9.085 ms，fetch median 18→4 ms；真实 gateway 顺序对照因外部噪声不作为结论。采纳为确定性小提速和 Kubo RPC/lock 降载；下一步瓶颈变为逐块顺序 writeback。
