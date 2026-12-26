@@ -160,7 +160,6 @@ def config():
             ('ENGINE_COPYCAT_MAX_MB', 1, 1024, 64),
             ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
-            ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
             ('GATEWAY_READ_DEADLINE_MS', 500, 10000, 5000),
             ('INTAKE_BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000),
@@ -176,14 +175,12 @@ def config():
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
-    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
+    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW', 'ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
                  'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
         issues.append(dict(field='ENABLE_DAG_BATCH', reason='invalid_flag', hint='use 0, 1 or auto'))
-    if os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')!='1':
-        issues.append(dict(field='ENABLE_LEAF_FALLBACK',reason='missing_filebase',hint='enable Filebase or disable leaf fallback'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_SOLANA_ENABLED','1') == '1':
         from urllib.parse import urlsplit
         for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT'):
@@ -336,9 +333,6 @@ def effective_features():
             inactive['IPFS_ACCELERATION_MODE'] = 'gateway_disabled'
     elif on('ENABLE_PINATA') and not pinata:
         inactive['ENABLE_PINATA'] = 'zero_budget' if os.getenv('PINATA_HOST') else 'missing_pinata_host'
-    for key in ('ENABLE_DAG_HTTP', 'ENABLE_LEAF_FALLBACK'):
-        if on(key) and not filebase:
-            inactive[key] = 'requires_gateway_and_filebase'
     if on('ACQ_LOGO_PREWARM_ENABLED') and logo == 'off':
         inactive['ACQ_LOGO_PREWARM_ENABLED'] = 'no_event_source' if not sources else 'no_logo_target'
     if not feed and on('INTAKE_BSC_ENABLED'):
@@ -354,10 +348,7 @@ def effective_features():
         app_mode=os.getenv('APP_MODE', 'auto'),
         gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
                      ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
-                     filebase_delay_ms=int(os.getenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')) if filebase else None,
-                     read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None,
-                     leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
-                     dag_http=filebase and on('ENABLE_DAG_HTTP')),
+                     read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None),
         preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED'), logo_target=logo),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", provider_cancel=os.getenv("ENGINE_PROVIDER_CANCEL","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '8'))),

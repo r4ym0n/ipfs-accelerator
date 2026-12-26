@@ -39,7 +39,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空
 |METADATA_CACHE_ENTRIES|不影响按需网关|fetchd exact metadata 解析缓存，命中后直接复用 image 绑定|
 |ENGINE_UNIXFS_PATHS|/ipfs/ 精确子路径，始终原字节|按原路径解析、写块并固定，网关关闭也可用|
 |GATEWAY_MAX_FILE_MB|Go 按需加速阈值，超限回退 Kubo|不调整普通预热上限|
-|GATEWAY_FILEBASE_FALLBACK、GATEWAY_LEAF_FALLBACK、GATEWAY_DAG_HTTP|Go 网关外部兜底，后两项依赖第一项|增强预热经过网关引擎时可受益。原图预热默认由同一 Go 引擎执行可校验 HTTP 竞速|
+|GATEWAY_FILEBASE_FALLBACK|demand 冷读是否允许使用公共 Filebase fallback；下载层从任务开始即竞速 trustless HTTP|原图预热默认由同一 Go 引擎执行可校验 HTTP 竞速|
 |INTAKE_SOLANA_ENABLED、INTAKE_BSC_ENABLED 和子源|不影响用户按需读取|决定订阅来源和原图预热|
 |INTAKE_IPNI_ENABLED|不参与前台竞速|IPNI 采样、统一 speculative admission 和候选预热|
 |ACQ_LOGO_PREWARM_ENABLED|关闭时仍会在增强读取 metadata 后提前取图|开启后将入队事件的根 CID 投递到增强缓存，需要事件源和目标|
@@ -93,11 +93,11 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空
 
 先复用 TTL 内已完成校验并成功写回的引擎任务，确认、需求与链上重试任务默认热缓存 300 秒，speculative 默认低优先缓存 30 秒，两层预算隔离。未命中时，每个新的共享读取任务向本机 Kubo 发起 GET，已有同 CID 的下载任务则同步加入。若 5 ms 后仍未读完，或 Kubo 先返回读取错误，尝试启动有并发上限的定向下载。先拿到的完整结果返回。定向路径逐块校验并写入原节点，按链接顺序组装文件，按需写入不自动永久 pin。预热走原有 pin 流程。客户端断开不取消共享任务。独立读取任务最多 min(24, floor(96 / 阈值 MiB)) 个，4 MiB 时 24 个，16 MiB 时 6 个，新 CID 可在另外 96 个名额中排队最多 150 ms，含在取数预算中。共享同一在途 CID 的附加等待者全进程最多 128 个，分别计数，超过相应上限时返回 503。共享取数预算从任务启动计 GATEWAY_READ_DEADLINE_MS（默认 5000 ms，500–10000），后来加入的读者继承剩余时间。全部等待者退出后取消 Kubo 和 HTTP 读取，已准入的独立 Bitswap 任务最多运行 6 秒。阈值内完整缓冲文件。超限时信任配置的 Kubo，普通 GET 直接复用上游响应，未知长度需先读到阈值加一字节。并发跟随者和带条件、Range、HEAD 的读取可能重新请求 Kubo。识别超限后使用 30 秒空闲保护，客户端总超时仍由调用方设置。若内部 deadline 内还无法判断文件大小，仍可能 504；实际预算见响应头 X-Accelerator-Deadline-Ms 与 gateway_read.deadline_ms。启动日志 gateway_enabled.max_file_mib 可核对生效值。流式响应请看 sent 和 write_failed，bytes 只计缓冲结果。
 
-新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1。若要禁止 Go 网关访问 Filebase，显式把两项都设为 0。允许时，Kubo 和定向分支均未成功且达到 GATEWAY_FILEBASE_FALLBACK_MS（默认 1500 ms，0–4000），或两者提前失败，将向 ipfs.filebase.io 披露所请求的 CID。已写入根的定向任务不再重复请求根块。最多两个并发槽，网关在原有预算内最多等候 350 ms，禁止跳转，401、403、429 停用至重启。仅使用完整验证的 raw 或内联 UnixFS 单块文件，异步尝试写入 Kubo。单叶补取未指定时跟随 Filebase 开关。要求同时开启 GATEWAY_FILEBASE_FALLBACK，在已验证的平面 UnixFS 文件仅缺一个不同 raw 子块时允许向 Filebase 发送子块 CID，校验并重组整个文件。另开 GATEWAY_DAG_HTTP=1 时支持逐块验证平面文件，详见下文。目录、查询参数和超限文件不使用此 HTTP 兜底。HEAD 与 Range 同样可能触发整文件读取。不得用于私有内容。
+新部署默认启用 GATEWAY_FILEBASE_FALLBACK=1。它只表示 demand 冷读允许把 CID 披露给公共 Filebase fallback；允许时下载层从任务开始就把 Filebase CAR/raw 与 Bitswap、pump/flap upstream 一起竞速，不再存在 1.5 秒后的旧 raw、单叶或整文件 fallback。设为 0 时 demand 不使用公共 Filebase，但仍可竞速 pump/flap；confirmed/speculative 预热任务的公共 fallback 由 IPFS_FALLBACK_GATEWAYS 独立控制。所有 HTTP 内容都必须通过 CID/UnixFS 校验后才交付或写回。目录、查询参数和超限文件不使用此兜底，不得用于私有内容。
 
 同一 CID 在相邻失败间隔不超过 30 秒的情况下连续失败两次后，依次退避 250、500、1000、2000 ms，最多 2 秒，成功即清除。只计 404、410、429、502 和 504，最多 1024 项。等待期间快速返回 503，gateway_reject.reason 为 retry_later。等待机会上限内的恢复探测由下一次真实请求触发，不会自动反复发请求。503 仍是失败。代理不要无限重试。
 
-同一 CID 并发读取共用上游，gateway_read 的 shared 表示加入共享任务，gateway_cancel 记录客户端取消，gateway_fallback 记录兜底结果。busy、root_present 和 disabled 均未向外请求。单个客户端主动取消不等于网关返回 504。X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo、bitswap、filebase、pinata 或 cache 提供。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。X-Accelerator-Deadline-Ms 是共享读取实际内部预算，X-Accelerator-Queue-Ms 是读槽排队耗时。gateway_read 中 queue_ms 记录共享任务排队，warm_lead_ms 在 join/recent 复用任务已 ready 或 direct join 完成后给出，并同时作为 X-Accelerator-Warm-Lead-Ms 返回；正数表示任务在请求前已 ready，负数表示请求先到达。fetch_ms 统计当前请求等待结果的时间。status、sent、write_failed、canceled 和 total_ms 记录服务端响应情况，不能证明客户端实际收到全部内容。
+同一 CID 并发读取共用上游，gateway_read 的 shared 表示加入共享任务，gateway_cancel 记录客户端取消。busy 表示竞速槽满，未向外请求。单个客户端主动取消不等于网关返回 504。X-Accelerator-Flight 的 kubo_first 表示未启动额外取块，start 表示新任务，join_warm、join_early 和 join_demand 表示复用已有任务，busy 表示竞速槽满，仍保留 Kubo 读取。X-Accelerator-Winner 标注返回字节由 kubo、bitswap、upstream、filebase、pinata 或 cache 提供；filebase 表示公共 fallback trustless lane，upstream 表示符号化发射台上游。Kubo 也可能读到竞速时写入的块。X-Accelerator-Written 和 X-Accelerator-Age 分别是加入时已写入的块字节数和任务年龄毫秒。X-Accelerator-Deadline-Ms 是共享读取实际内部预算，X-Accelerator-Queue-Ms 是读槽排队耗时。gateway_read 中 queue_ms 记录共享任务排队，warm_lead_ms 在 join/recent 复用任务已 ready 或 direct join 完成后给出，并同时作为 X-Accelerator-Warm-Lead-Ms 返回；正数表示任务在请求前已 ready，负数表示请求先到达。fetch_ms 统计当前请求等待结果的时间。status、sent、write_failed、canceled 和 total_ms 记录服务端响应情况，不能证明客户端实际收到全部内容。
 
 ## IPNI 广告预热
 
@@ -335,8 +335,7 @@ GATEWAY_PINATA_RPM=60
 
 - ENGINE_IMAGE_PREFETCH_MB 默认 8，允许 1–16，影响解析 metadata 自动触发的图片预取和 /v1/tasks 的 image 任务。网关按需读取独立使用 GATEWAY_MAX_FILE_MB=8。普通 warm RPC 上限不变。共用在途任务时沿用首个任务的预算。
 - ENGINE_DAG_BATCH 默认 auto：root 响应已达到 100 ms 后，才对第一层扁平 raw 子块启用批量请求及多 peer 补取；root 很快的任务继续使用更低延迟的逐块竞速。设为 1 强制批量，0 关闭。网关与大图预取遇到超过 4 MiB 的文件继续使用原四路并发。ab-isolated 可传入此开关，仍关闭外部网关兜底。
-- GATEWAY_DAG_HTTP=1 需要 APP_MODE=full 或 gateway，并开启 GATEWAY_FILEBASE_FALLBACK=1。已获得根时也可能向 ipfs.filebase.io 披露根 CID 并下载完整文件，上限由 GATEWAY_MAX_FILE_MB 决定。若同时启用 GATEWAY_LEAF_FALLBACK 且只缺一个唯一叶子则优先补块。日志 file_verified 表示整文件通过校验，file_invalid 表示内容未通过校验。此路径不使用 Pinata。
-- 回退时将两个 ENABLE_DAG 开关均设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 8，其他开关及网关限额恢复试验前的值。
+- 回退时将 ENABLE_DAG_BATCH 设为 0，ENGINE_IMAGE_PREFETCH_MB 设为 8，其他开关及网关限额恢复试验前的值。
 
 ## 原路径图片预热
 
@@ -384,8 +383,6 @@ GATEWAY_PINATA_RPM=60
 |ENABLE_DAG_BATCH|ENGINE_DAG_BATCH|
 |ENABLE_UNIXFS_PATHS|ENGINE_UNIXFS_PATHS|
 |ENABLE_FILEBASE_FALLBACK|GATEWAY_FILEBASE_FALLBACK|
-|ENABLE_LEAF_FALLBACK|GATEWAY_LEAF_FALLBACK|
-|ENABLE_DAG_HTTP|GATEWAY_DAG_HTTP|
 |PREHEAT_ADS / ENABLE_ADS|INTAKE_IPNI_ENABLED|
 |PREHEAT_AD_IMAGES|ACQ_IPNI_IMAGE_WRITEBACK_ENABLED|
 |PREHEAT_WANT_FEED / ENABLE_WANT_FEED|INTAKE_WANTFEED_ENABLED|
@@ -399,11 +396,9 @@ GATEWAY_PINATA_RPM=60
 
 ENGINE_WARM_HTTP_RACE=1 是预热和 demand gateway 冷读的默认传输路径。Go 引擎在同一个下载任务内并发执行定向 Bitswap 与可校验 HTTP 候选：raw CID 直接按 hash 校验后写块；dag-pb 对发射台上游走 Kubo add --only-hash 参数重算匹配后写回，对 fallback gateway 使用 ?format=car&dag-scope=all 逐块校验。/v1/tasks 只接受符号化 upstream（pump/flap），实际 URL 只来自 ENGINE_PUMP_GATEWAY、ENGINE_FLAP_GATEWAY 和 IPFS_FALLBACK_GATEWAYS，调用方不能传任意网关。confirmed/speculative 任务携带 upstream key 时只打对应发射台；demand 任务不知道链来源，会同时竞速 pump/flap 两个符号化 upstream；已配置公共 fallback 只在 GATEWAY_FILEBASE_FALLBACK=1 明确允许网关访问 Filebase 时参与 demand race；其他无 key 后台/speculative 任务只使用公共 fallback，不额外放大发射台请求。fetchd 只提交 CID/kind/source/priority/upstream key；Go PinManager 统一执行 pin/add、去重、写回后的补 pin 和后台重试，receipt 返回 pin_state/pin_pending。带 path 的根 CID 通过私有 /v1/pin 表达 pin intent。连接旧引擎或引擎不可用时才走 legacy Python race/pin。直接返回 direct miss 时不重复同一路径。field 默认只使用 Filebase 公共兜底；需要其他公共 gateway 时显式配置 IPFS_FALLBACK_GATEWAYS，同一值也传给 legacy Python race。
 
-ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍有时间时尝试 Filebase，按已验证的平面 UnixFS 根校验整文件，只写缺失的 raw 叶块。仅用于允许披露 CID 的内容，不要求开启业务网关。与 GATEWAY_DAG_HTTP 共享两个并发名额及限流熔断状态，两个开关均默认关闭。直连耗尽 6 秒预算时不追加等待。查看 warm_dag_http 和 bitswap_writeback。开启目录支持会增加按路径固定的磁盘用量。不猜文件名，增强子路径由客户端请求触发。
-
 ## 引擎指标
 
-管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。copycat 容量看 ipfs_accelerator_copycat_entries 与 ipfs_accelerator_copycat_bytes（tier 为 hot、speculative、gateway）。pin 生命周期看 ipfs_accelerator_pin_events_total（start/ok/error/refresh/background_failed）。外部 HTTP 兜底看 ipfs_accelerator_fallback_triggered_total、fallback_won_total 与 fallback_results_total；内部 deadline 截止看 ipfs_accelerator_deadline_504_total，label 记录当时 flight、direct、filebase 和 pinata 状态。共享读取排队看 ipfs_accelerator_gateway_read_admissions_total、gateway_readers 与 gateway_read_queue_seconds；join/recent 是否真提前看 ipfs_accelerator_warm_joins_total 的 readiness，精确 warm_lead_ms 见 gateway_read 日志。同一端点还追加低基数 fetchd 指标：ipfs_fetchd_feed_events_total 按 chain/source 计有效输入事件，ipfs_fetchd_feed_connections_total 计连接或重连次数，ipfs_fetchd_preheat_total 按 chain/source/ok 计完成的预热尝试，另有 metadata parse cache、image 去重、本地命中和队列丢弃计数。site/地区不要写入实例 label，应由 Prometheus scrape target 或外部标签注入。
+管理端口 GET /metrics/prometheus 返回 Prometheus 文本。GET /metrics 仍返回 JSON。两个接口都只用于回环查询。ipfs_accelerator_promotions_total 表示在途优先级提升，ipfs_accelerator_gateway_deliveries_total 可按 winner 和 flight 区分实际回包的来源和加入状态。copycat 容量看 ipfs_accelerator_copycat_entries 与 ipfs_accelerator_copycat_bytes（tier 为 hot、speculative、gateway）。pin 生命周期看 ipfs_accelerator_pin_events_total（start/ok/error/refresh/background_failed）。外部 HTTP 兜底看 ipfs_accelerator_fallback_triggered_total、fallback_won_total 与 fallback_results_total；内部 deadline 截止看 ipfs_accelerator_deadline_504_total，label 记录当时 flight、direct 和 pinata 状态。共享读取排队看 ipfs_accelerator_gateway_read_admissions_total、gateway_readers 与 gateway_read_queue_seconds；join/recent 是否真提前看 ipfs_accelerator_warm_joins_total 的 readiness，精确 warm_lead_ms 见 gateway_read 日志。同一端点还追加低基数 fetchd 指标：ipfs_fetchd_feed_events_total 按 chain/source 计有效输入事件，ipfs_fetchd_feed_connections_total 计连接或重连次数，ipfs_fetchd_preheat_total 按 chain/source/ok 计完成的预热尝试，另有 metadata parse cache、image 去重、本地命中和队列丢弃计数。site/地区不要写入实例 label，应由 Prometheus scrape target 或外部标签注入。
 
 第一层端到端观测使用两组低基数指标，均不带 CID、token 或 URL label：ipfs_fetchd_intake_admissions_total 按 chain/source/kind/trust/reason 记录统一 admission 输入和结果，重复、限速、队列满和未声明形状分别看 duplicate_*、unbound_duplicate、unbound_rate_limited、unbound_no_ref、queue_full、undeclared_source_shape；ipfs_fetchd_intake_lag_ms_sum/count 按 basis=token/image/metadata 统计同一 token 或内容首次出现后，后续来源落后的总毫秒和次数。GET /metrics 的 intake.result_stats、lag_stats 暴露同一组 JSON 明细。
 
@@ -418,7 +413,6 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 - 预热任务从低到高依次为重试、候选、链上确认、用户请求。同一 CID 可以在途升级。原始 Gateway 的 winner=pinata 指专属原始块校验成功，增强路径可能是经过转换的图片。
 - 给 ab 容器传入 -e AB_DECODE=1 可附加完整图片首帧解码检查，默认关闭。仅支持 JPEG/PNG/WebP/GIF，最多 1600 万像素。
 
-- GATEWAY_DAG_HTTP 默认 0。与 GATEWAY_FILEBASE_FALLBACK=1 同开允许验证平面 UnixFS 文件。若也开启 GATEWAY_PINATA_RAW 且专属网关可用，Pinata 同样可用该策略。已有根时按原始链接逐块验证文件。没有根时先取 raw 根，再取原文件，后者占用第二次 RPM。两次共用一个并发槽。整文件响应不会以根 CID 保存，后台共享下载可继续写回。嵌套目录与无法按标准编码还原的子块不适用。
 - recent 表示复用之前的成功任务。copycat 热缓存默认 300 秒、512 条、64 MiB；speculative 低优先缓存默认 30 秒、128 条、16 MiB，均可分别配置。缓存按已写回块的字节数计量，单任务最多 4 MiB。不缓存失败或未写回任务；网关模式下也不缓存超出 GATEWAY_MAX_FILE_MB 解码文件预算的任务，preheat-only 模式按引擎 4 MiB 上限。热缓存被 confirmed/demand/链上重试命中后续期并移到最近使用位置，speculative 低优先缓存仍固定 TTL；低优先结果被非 speculative 命中会晋升热缓存。命中只复用 immutable 已验证内容，不改变原始 receipt，也不证明当前仍被 pin。该策略只覆盖 Go 引擎，不会取消独立 Kubo pin 或已在进行的竞速；无引擎/旧引擎兼容路径仍可能使用 fetchd 的 legacy HTTP 竞速。
 - recent_http 表示复用经过验证的 Pinata 或 Filebase 原图，默认 300 秒、256 个文件、48 MiB。三层引擎/HTTP 内容预算合计默认不超过 128 MiB，不含服务开销。该命中只表示网关可读，不代表 Kubo 已写回或完成 pin。
 

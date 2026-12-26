@@ -247,10 +247,13 @@ func TestJoinedFlightHedge(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		g.fallback = newFallback()
+		g.pinata = newFallback()
+		g.pinata.host = "test.mypinata.cloud"
+		g.pinata.reserve = func(context.Context) bool { return true }
+		g.pinata.delay = 1500 * time.Millisecond
 		g.obs = newObservations()
 		var calls atomic.Int32
-		g.fallback.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		g.pinata.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
 			calls.Add(1)
 			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("waiting"))}, nil
 		})
@@ -264,16 +267,16 @@ func TestJoinedFlightHedge(t *testing.T) {
 		if ready && (calls.Load() != 0 || result.winner != "bitswap") {
 			t.Fatal("redundant hedge")
 		}
-		if !ready && (calls.Load() != 1 || result.winner != "filebase") {
+		if !ready && (calls.Load() != 1 || result.winner != "pinata") {
 			t.Fatal("missed hedge")
 		}
 		w := httptest.NewRecorder()
 		g.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
 		metrics := w.Body.String()
-		if ready && strings.Contains(metrics, `fallback_triggered_total{peer="filebase"}`) {
+		if ready && strings.Contains(metrics, `fallback_triggered_total{peer="pinata"}`) {
 			t.Fatal("counted redundant hedge")
 		}
-		if !ready && (!strings.Contains(metrics, `fallback_triggered_total{peer="filebase"} 1`) || !strings.Contains(metrics, `fallback_won_total{peer="filebase"} 1`)) {
+		if !ready && (!strings.Contains(metrics, `fallback_triggered_total{peer="pinata"} 1`) || !strings.Contains(metrics, `fallback_won_total{peer="pinata"} 1`)) {
 			t.Fatal(metrics)
 		}
 	}

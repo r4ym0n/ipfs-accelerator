@@ -190,7 +190,7 @@ func TestGatewayDeadline504Metric(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	g.obs.handler.ServeHTTP(recorder, httptest.NewRequest("GET", "/v1/metrics", nil))
-	if !strings.Contains(recorder.Body.String(), `deadline_504_total{direct="busy",fallback="false",flight="busy",pinata="false"} 1`) {
+	if !strings.Contains(recorder.Body.String(), `deadline_504_total{direct="busy",flight="busy",pinata="false"} 1`) {
 		t.Fatal(recorder.Body.String())
 	}
 }
@@ -377,5 +377,26 @@ func TestGatewayLargeDAG(t *testing.T) {
 	}
 	if _, e := fileBytesLimit(root.Cid(), bs, (16<<20)-1); e == nil {
 		t.Fatal("exceeded threshold")
+	}
+}
+
+func TestGatewayWinnerReflectsTrustlessHTTPLane(t *testing.T) {
+	for peer, want := range map[string]string{
+		"http:fallback-0-car": "filebase",
+		"http:upstream-readd": "upstream",
+	} {
+		b := dag.NewRawNode([]byte("lane"))
+		up := httptest.NewServer(http.NotFoundHandler())
+		f := &flight{origin: "demand", started: time.Now(), ready: make(chan struct{}), peer: peer, blocks: []blocks.Block{b}}
+		close(f.ready)
+		g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_demand" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		result := g.fetch(t.Context(), b.Cid())
+		up.Close()
+		if result.status != 200 || result.winner != want {
+			t.Fatalf("%s winner=%s status=%d", peer, result.winner, result.status)
+		}
 	}
 }

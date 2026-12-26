@@ -32,7 +32,6 @@ type gatewayReader struct {
 	slots           chan struct{}
 	failures        map[cid.Cid]recentFailure
 	pinata          *rawFallback
-	fallback        *rawFallback
 	base            string
 	client          *http.Client
 	acquire         acquire
@@ -420,8 +419,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	}
 	var peer <-chan struct{}
 	var f *flight
-	var grace, delay <-chan time.Time
-	var fallback <-chan []byte
+	var grace <-chan time.Time
 	warmCounted := false
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
@@ -468,8 +466,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if e == nil {
 				out.gatewayReply = gatewayReply{data: body, status: 200}
 				out.winner = "bitswap"
-				if f.peer == "filebase_http" {
+				if strings.HasPrefix(f.peer, "http:fallback-") {
 					out.winner = "filebase"
+				} else if strings.HasPrefix(f.peer, "http:upstream") {
+					out.winner = "upstream"
 				}
 				if out.state == "recent" {
 					out.winner = "cache"
@@ -496,7 +496,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	}()
 	var pinDelay <-chan time.Time
 	var pinResult <-chan []byte
-	fallbackStarted, pinStarted := false, false
+	pinStarted := false
 	if g.pinata != nil && !g.pinata.stopped.Load() && ctx.Value(previewRequest{}) != true {
 		pinDelay = time.After(remainingHedge(g.pinata.delay, f, time.Now()))
 	}
@@ -508,12 +508,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		if g.obs != nil {
 			g.obs.fallbackTriggered.WithLabelValues("pinata").Inc()
 		}
-		var pinPlan *flatPlan
-		if f != nil && g.pinata.whole {
-			pinPlan = f.planFile(c, g.limit)
-		}
 		go func() {
-			data, reason := g.pinata.read(ctx, c, pinPlan)
+			data, reason := g.pinata.get(ctx, c)
 			if g.obs != nil {
 				g.obs.fallbackResults.WithLabelValues("pinata", reason).Inc()
 			}
@@ -521,74 +517,19 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			ch <- data
 		}()
 	}
-	if g.fallback != nil && !g.fallback.stopped.Load() {
-		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
-	}
-	hedge := func() {
-		delay = nil
-		target := c
-		var partial []blocks.Block
-		var plan *flatPlan
-		if f != nil && g.fallback.whole {
-			plan = f.planFile(c, g.limit)
-		}
-		rootKnown := f != nil && f.bytes.Load() > 0
-		if f != nil && c.Type() == cid.DagProtobuf {
-			rootKnown = f.hasBlock(c)
-		}
-		if f != nil && (rootKnown || plan != nil) {
-			if g.fallback.leaf {
-				target, partial = f.lastLeaf(c)
-			}
-			if partial != nil && target.Defined() {
-				plan = nil
-			} else if plan != nil {
-				target = c
-				partial = nil
-			} else {
-				g.log.Info("gateway_fallback", "cid", c.String(), "result", "root_present")
-				return
-			}
-		}
-		ch := make(chan []byte, 1)
-		fallback = ch
-		fallbackStarted = true
-		if g.obs != nil {
-			g.obs.fallbackTriggered.WithLabelValues("filebase").Inc()
-		}
-		go func() {
-			t := time.Now()
-			data, reason := g.fallback.readQueued(ctx, target, plan, 350*time.Millisecond)
-			received := len(data)
-			if data != nil && partial != nil {
-				data = assembleLeafLimit(c, target, partial, data, g.limit)
-				if data == nil {
-					reason = "assembly_failed"
-				}
-			}
-			if g.obs != nil {
-				g.obs.fallbackResults.WithLabelValues("filebase", reason).Inc()
-			}
-			g.log.Info("gateway_fallback", "cid", c.String(), "result", reason, "leaf", partial != nil, "received", received, "start_ms", t.Sub(started).Milliseconds(), "elapsed_ms", time.Since(t).Milliseconds(), "bytes", len(data))
-			ch <- data
-		}()
-	}
 	for {
 		if native == nil && peer == nil && grace == nil {
-			if delay != nil && ctx.Err() == nil {
-				hedge()
-			}
 			if pinDelay != nil && ctx.Err() == nil {
 				startPin()
 			}
-			if fallback == nil && pinResult == nil {
+			if pinResult == nil {
 				return
 			}
 		}
 		select {
 		case <-ctx.Done():
 			if g.obs != nil {
-				g.obs.deadline504.WithLabelValues(out.state, out.direct, strconv.FormatBool(fallbackStarted), strconv.FormatBool(pinStarted)).Inc()
+				g.obs.deadline504.WithLabelValues(out.state, out.direct, strconv.FormatBool(pinStarted)).Inc()
 			}
 			out.gatewayReply = gatewayReply{status: 504}
 			return
@@ -614,16 +555,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if directReady() {
 				return
 			}
-		case <-delay:
-			// A warm task may have verified data while the writer drains.
-			select {
-			case <-peer:
-				if directReady() {
-					return
-				}
-			default:
-			}
-			hedge()
 		case <-pinDelay:
 			select {
 			case <-peer:
@@ -641,16 +572,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				}
 				out.gatewayReply = gatewayReply{data: data, status: 200}
 				out.winner = "pinata"
-				return
-			}
-		case data := <-fallback:
-			fallback = nil
-			if data != nil && len(data) <= g.limit {
-				if g.obs != nil {
-					g.obs.fallbackWon.WithLabelValues("filebase").Inc()
-				}
-				out.gatewayReply = gatewayReply{data: data, status: 200}
-				out.winner = "filebase"
 				return
 			}
 		}

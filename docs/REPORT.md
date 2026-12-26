@@ -857,3 +857,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R271 · warm HTTP production-shaped 对照与流量记账](rounds/R271.md)
 
 2026-12-26 UTC。VM 用 262 个实时 PumpDev 事件、两个隔离 accelerator+fake Kubo，在 warm HTTP race 全开下复测 exact-want dynamic provider，并为 `bitswap_writeback` 增加按 HTTP lane 的 `http_transfers` request/payload 记账。baseline ready 240/262，dynamic 249/262，但严格 winner 归因后只有 1/262 是由 WPt 直接救回 metadata；共同成功 paired P50 反而 +8.32ms，activation race +49.93ms，Bitswap ingress +4.93%。HTTP 两臂合计 54.07MB response payload 对 87.99MB verified DAG bytes，其中 loser payload 8.32MB，约为 verified 的 9.5%；32.5% 请求取消前零 payload。结论是保留 HTTP 成本记账，dynamic 继续默认关闭，WPt-only 只作显式高级长尾选项；后续优先优化 HTTP winner 路径和 fallback CAR loser，而不是扩大 Bitswap fanout。
+
+## [R273 · gateway 旧 Filebase fallback 硬切收口](rounds/R273.md)
+
+2026-12-26 UTC。VM 在 R271 后硬切删除 gateway 旧 Filebase raw/leaf/DAG fallback 与 `ENGINE_WARM_DAG_HTTP` recovery，只保留下载层 trustless HTTP race、独立专属 Pinata raw hedge 和 Kubo 读取。`GATEWAY_FILEBASE_FALLBACK` 语义收窄为 demand 冷读是否允许公共 Filebase lane；`GATEWAY_FILEBASE_FALLBACK_MS`、`GATEWAY_LEAF_FALLBACK`、`GATEWAY_DAG_HTTP`、`ENGINE_WARM_DAG_HTTP` 不再消费。engine 单测/race、43 项 field 配置测试和 diff 检查通过；新增 winner 映射测试，HTTP fallback/upstream 不再误标为 Bitswap。接受 engine busy 时不再有旧公共 Filebase 二级 fallback 的边缘变化，换取无重复竞速的简单 serving 状态机。
