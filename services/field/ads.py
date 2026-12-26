@@ -125,6 +125,14 @@ class CandidateTracker:
             if len(mh) != 68 or not mh.startswith('1220'):
                 stats['ineligible_mh'] += 1
                 continue
+            item = {
+                'mh': mh,
+                'ad': row.get('ad', ''),
+                'page': row.get('page', 0),
+                'depth': row.get('depth', 0),
+                'index': index,
+                'scan_t': scan_t,
+            }
             with self.lock:
                 if mh in self.seen:
                     stats['entry_duplicates'] += 1
@@ -135,20 +143,13 @@ class CandidateTracker:
                     self.seen.popitem(last=False)
                 self.seq += 1
                 seq = self.seq
-            item = {
-                'mh': mh,
-                'ad': row.get('ad', ''),
-                'page': row.get('page', 0),
-                'depth': row.get('depth', 0),
-                'index': index,
-                'scan_t': scan_t,
-            }
-            try:
-                self.jobs.put_nowait((item['depth'], -scan_t, seq, item))
-                stats['probe_enqueued'] += 1
-            except queue.Full:
-                stats['probe_queue_drop'] += 1
-                stats['queue_drop'] += 1
+                try:
+                    self.jobs.put_nowait((item['depth'], -scan_t, seq, item))
+                    stats['probe_enqueued'] += 1
+                except queue.Full:
+                    self.seen.pop(mh, None)
+                    stats['probe_queue_drop'] += 1
+                    stats['queue_drop'] += 1
 
     def get(self, timeout):
         return self.jobs.get(timeout=timeout)[3]

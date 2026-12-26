@@ -174,6 +174,20 @@ def test_ipni_tracker_dedupes_and_prefers_fresh_pages(monkeypatch):
     assert ads.stats['probe_enqueued'] == 2
 
 
+def test_ipni_tracker_full_queue_drop_can_be_offered_again():
+    ads.stats.clear()
+    tracker = ads.CandidateTracker(maxsize=1, seen_entries=16)
+    first = '1220' + ('%064x' % 5)
+    retry = '1220' + ('%064x' % 6)
+    tracker.offer_page({'mh': [first], 'ad': 'a', 'page': 0})
+    tracker.offer_page({'mh': [retry], 'ad': 'a', 'page': 0})
+    assert ads.stats['probe_queue_drop'] == 1
+    assert retry not in tracker.seen
+    assert tracker.get(0)['mh'] == first
+    tracker.offer_page({'mh': [retry], 'ad': 'a', 'page': 0})
+    assert tracker.get(0)['mh'] == retry
+
+
 def test_ipni_tracker_prefers_shallower_ad_over_scan_order(monkeypatch):
     tracker = ads.CandidateTracker(maxsize=8, seen_entries=16)
     times = iter((100.0, 200.0))
