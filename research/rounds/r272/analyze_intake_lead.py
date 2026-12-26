@@ -72,10 +72,12 @@ def summarize(rows):
         for event in events:
             probe = probes.get(event['mh'])
             base = baseline.get(event['mh'])
-            row = {'mint': event.get('mint'), 'mh': event['mh'], 'event_t': event['t']}
+            row = {'mint': event.get('mint'), 'cid': event.get('cid'), 'signature': event.get('signature'),
+                   't': event['t'], 'mh': event['mh'], 'event_t': event['t']}
             scan_t = entries.get(event['mh'])
             if scan_t:
                 row['entry_scan_before_event'] = scan_t < event['t']
+                row['entry_before_scan'] = row['entry_scan_before_event']
                 row['entry_scan_delta_ms'] = round((scan_t - event['t']) * 1000, 2)
                 if row['entry_scan_before_event']:
                     row['entry_scan_lead_ms'] = round((event['t'] - scan_t) * 1000, 2)
