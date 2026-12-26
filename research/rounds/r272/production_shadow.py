@@ -37,7 +37,7 @@ def production_scan_loop(seconds, state, probeq, stop):
         hashes = row.get('mh') or []
         shadow.emit({
             'kind': 'scan_page', 't': now, 'ad': row.get('ad'), 'entries': row.get('key'),
-            'page': row.get('page', 0), 'n': row.get('n', len(hashes)), 'mh': hashes,
+            'page': row.get('page', 0), 'n': len(hashes), 'object_bytes': row.get('n'), 'mh': hashes,
             'last_modified': '', 'depth': row.get('depth', 0),
         })
         for mh in hashes:
@@ -52,7 +52,8 @@ def production_scan_loop(seconds, state, probeq, stop):
 
 
 def production_probe_priority(self, info):
-    return (info.get('depth', 0), -info.get('t', 0))
+    # full_shadow drains with a float('inf') sentinel, so keep priorities numeric.
+    return info.get('depth', 0) * 1e12 - info.get('t', 0)
 
 
 def main():
