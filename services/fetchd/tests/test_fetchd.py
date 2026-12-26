@@ -109,6 +109,26 @@ def test_preprocessed_source_declares_only_speculative_metadata(tmp_path):
     assert store.validate_source_shape(sig)
 
 
+
+def test_ipfs_cat_bounds_http_response_read(monkeypatch):
+    reads = []
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, n=-1):
+            reads.append(n)
+            return b"x" * n
+
+    monkeypatch.setattr(fetchd_transport.urllib.request, "urlopen", lambda *args, **kwargs: Response())
+    with pytest.raises(ValueError, match="cat_too_large"):
+        fetchd.ipfs_cat("http://kubo.example", CID, max_bytes=16)
+    assert reads == [17]
+
 def test_preprocessed_frame_emits_speculative_metadata_to_prewarmer(tmp_path):
     import queue
 
