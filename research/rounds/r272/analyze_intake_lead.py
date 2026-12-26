@@ -42,10 +42,14 @@ def summarize(rows):
     start = next((r for r in rows if r.get('kind') == 'start'), {})
     probes = {}
     baseline = {}
+    entries = {}
     creates = []
     for row in rows:
         kind = row.get('kind')
-        if kind == 'probe_result' and row.get('mh'):
+        if kind == 'scan_page':
+            for mh in row.get('mh') or []:
+                entries.setdefault(mh, row['t'])
+        elif kind == 'probe_result' and row.get('mh'):
             probes.setdefault(row['mh'], row)
         elif kind == 'baseline_metadata_result' and row.get('mh'):
             baseline.setdefault(row['mh'], row)
@@ -69,6 +73,12 @@ def summarize(rows):
             probe = probes.get(event['mh'])
             base = baseline.get(event['mh'])
             row = {'mint': event.get('mint'), 'mh': event['mh'], 'event_t': event['t']}
+            scan_t = entries.get(event['mh'])
+            if scan_t:
+                row['entry_scan_before_event'] = scan_t < event['t']
+                row['entry_scan_delta_ms'] = round((scan_t - event['t']) * 1000, 2)
+                if row['entry_scan_before_event']:
+                    row['entry_scan_lead_ms'] = round((event['t'] - scan_t) * 1000, 2)
             if image_probe(probe):
                 row['accelerated_image_cid_t'] = probe['validated_t']
                 row['accelerated_before_event'] = probe['validated_t'] < event['t']
@@ -92,8 +102,18 @@ def summarize(rows):
         paired = [r for r in selected if isinstance(r.get('paired_net_lead_ms'), (int, float))]
         paired_ms = [r['paired_net_lead_ms'] for r in paired]
         positive = [x for x in paired_ms if x > 0]
+        hit_paired_ms = [r['paired_net_lead_ms'] for r in accel_hits
+                         if isinstance(r.get('paired_net_lead_ms'), (int, float))]
+        scan_before = [r for r in selected if r.get('entry_scan_before_event')]
+        scan_leads = [r['entry_scan_lead_ms'] for r in scan_before]
+        scan_converted = [r for r in scan_before if r.get('accelerated_before_event')]
         return {
             name + '_events': denom,
+            name + '_entry_scan_before_event': len(scan_before),
+            name + '_entry_scan_before_event_pct': round(len(scan_before) / denom * 100, 2) if denom else None,
+            name + '_entry_scan_lead_ms_p50': median(scan_leads),
+            name + '_scan_before_converted_to_image_cid': len(scan_converted),
+            name + '_scan_before_conversion_pct': round(len(scan_converted) / len(scan_before) * 100, 2) if scan_before else None,
             name + '_image_cid_before_event': len(accel_hits),
             name + '_image_cid_before_event_pct': round(len(accel_hits) / denom * 100, 2) if denom else None,
             name + '_accelerated_lead_ms_p50': median(leads),
@@ -106,6 +126,9 @@ def summarize(rows):
             name + '_paired_net_positive': len(positive),
             name + '_paired_net_lead_ms_p50': median(paired_ms),
             name + '_paired_net_lead_ms_p90': pct(paired_ms, .9),
+            name + '_hit_paired_n': len(hit_paired_ms),
+            name + '_hit_net_lead_ms_p50': median(hit_paired_ms),
+            name + '_hit_net_lead_ms_p90': pct(hit_paired_ms, .9),
         }
 
     all_rows = rows_for(events)
