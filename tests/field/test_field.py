@@ -200,6 +200,42 @@ def test_ipni_tracker_prefers_shallower_ad_over_scan_order(monkeypatch):
     assert tracker.get(0)['mh'] == backlog
 
 
+def test_ipni_probe_rechecks_idle_gate_after_rate_limiter(monkeypatch):
+    tracker = ads.CandidateTracker(maxsize=4, seen_entries=16)
+    mh = '1220' + ('%064x' % 7)
+    tracker.offer_page({'mh': [mh], 'ad': 'a', 'page': 0})
+    calls = []
+    acquired = threading.Event()
+
+    class Gate:
+        ok = True
+        def ready(self):
+            return self.ok
+
+    class Limiter:
+        def __init__(self, gate):
+            self.gate = gate
+        def acquire(self):
+            self.gate.ok = False
+            acquired.set()
+
+    gate = Gate()
+    monkeypatch.setattr(ads, 'one', lambda *args, **kwargs: calls.append(args))
+    ads.watch.halt.clear()
+    worker = threading.Thread(
+        target=ads.probe_worker,
+        args=(0, tracker, None, None, Limiter(gate), gate, None),
+        daemon=True,
+    )
+    worker.start()
+    assert acquired.wait(1)
+    ads.watch.halt.set()
+    worker.join(1)
+    ads.watch.halt.clear()
+    assert not calls
+    assert tracker.qsize() == 1
+
+
 def test_ipni_probe_uses_bitswap_fallback_for_gateway_404():
     block, mh, cid = metadata_fixture()
     key = mh.hex()
