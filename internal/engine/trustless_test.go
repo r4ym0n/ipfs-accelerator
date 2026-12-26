@@ -127,6 +127,35 @@ func TestImportUnixFSMatchesKuboMultiBlockV1RawLeaves(t *testing.T) {
 	}
 }
 
+func TestImportUnixFSMatchesKuboMultiBlockNonRawLeaves(t *testing.T) {
+	body := make([]byte, 600000)
+	for i := range body {
+		body[i] = byte((i*31 + i/17) % 256)
+	}
+	for _, test := range []struct {
+		name    string
+		version int
+		want    string
+	}{
+		{name: "v0", version: 0, want: "QmWMnXN5JujfVznc2Z2JAY29X9F1beidocb6oy3Ldp4gwE"},
+		{name: "v1", version: 1, want: "bafybeibj5w2cofj2c5hg4e7zhk276jv2qu6cmgfafmu7hzqefk7mfpxzsm"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			want, err := cid.Decode(test.want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, found, err := importUnixFSBlocks(body, test.version, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !got.Equals(want) || len(found) != 4 {
+				t.Fatal(got, len(found))
+			}
+		})
+	}
+}
+
 func TestRaceTransportsUsesHTTPWhenBitswapStalls(t *testing.T) {
 	b := dag.NewRawNode([]byte("fast-http"))
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(b.RawData()) }))

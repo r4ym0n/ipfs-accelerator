@@ -16,6 +16,7 @@ import (
 	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	dagutils "github.com/ipfs/boxo/ipld/merkledag/dagutils"
+	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	balanced "github.com/ipfs/boxo/ipld/unixfs/importer/balanced"
 	imphelp "github.com/ipfs/boxo/ipld/unixfs/importer/helpers"
 	blocks "github.com/ipfs/go-block-format"
@@ -218,12 +219,120 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 // for single-file add. Building the DAG in memory avoids two multipart add
 // round trips plus one block/get per node on the warm HTTP winner path; the
 // normal verified writeback remains the single authoritative write.
+
+const unixfsImportWorkers = 8
+
+// importFlatUnixFSBlocks is the exact depth-1 balanced layout used for every
+// file small enough to fit this pipeline's 64-block validation bound. Leaf
+// hashing/encoding is CPU-bound and independent, so compute chunks in parallel
+// while preserving chunk order in the root links. Larger or empty inputs use
+// the generic boxo importer below as the reference implementation.
+func importFlatUnixFSBlocks(body []byte, prefix cid.Prefix, rawLeaves bool) (cid.Cid, map[cid.Cid]blocks.Block, bool, error) {
+	chunkSize := int(chunker.DefaultBlockSize)
+	if len(body) <= chunkSize {
+		return cid.Undef, nil, false, nil
+	}
+	chunks := (len(body) + chunkSize - 1) / chunkSize
+	if chunks == 1 || chunks > imphelp.DefaultLinksPerBlock {
+		return cid.Undef, nil, false, nil
+	}
+	type leafResult struct {
+		node ipld.Node
+		err  error
+	}
+	leaves := make([]leafResult, chunks)
+	workers := min(unixfsImportWorkers, chunks)
+	jobs := make(chan int, chunks)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range jobs {
+				start := index * chunkSize
+				end := min(start+chunkSize, len(body))
+				data := body[start:end]
+				var node ipld.Node
+				var err error
+				if rawLeaves {
+					node, err = dag.NewRawNodeWPrefix(data, prefix)
+				} else {
+					node, err = unixFSFileLeaf(data, prefix)
+				}
+				if err == nil {
+					// Encode and hash non-raw leaves inside the worker. Otherwise their
+					// protobuf encoding would be deferred back to the serial root pass.
+					node.Cid()
+					node.RawData()
+				}
+				leaves[index] = leafResult{node: node, err: err}
+			}
+		}()
+	}
+	for index := range chunks {
+		jobs <- index
+	}
+	close(jobs)
+	wg.Wait()
+	root := dag.NodeWithData(nil)
+	if err := root.SetCidBuilder(prefix); err != nil {
+		return cid.Undef, nil, true, err
+	}
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	found := map[cid.Cid]blocks.Block{}
+	for index, leaf := range leaves {
+		if leaf.err != nil {
+			return cid.Undef, nil, true, leaf.err
+		}
+		start := index * chunkSize
+		end := min(start+chunkSize, len(body))
+		if err := root.AddNodeLink("", leaf.node); err != nil {
+			return cid.Undef, nil, true, err
+		}
+		fs.AddBlockSize(uint64(end - start))
+		b, err := blocks.NewBlockWithCid(leaf.node.RawData(), leaf.node.Cid())
+		if err != nil {
+			return cid.Undef, nil, true, err
+		}
+		found[leaf.node.Cid()] = b
+	}
+	fsData, err := fs.GetBytes()
+	if err != nil {
+		return cid.Undef, nil, true, err
+	}
+	root.SetData(fsData)
+	root.Cid()
+	rootBlock, err := blocks.NewBlockWithCid(root.RawData(), root.Cid())
+	if err != nil {
+		return cid.Undef, nil, true, err
+	}
+	found[root.Cid()] = rootBlock
+	return root.Cid(), found, true, nil
+}
+
+func unixFSFileLeaf(data []byte, prefix cid.Prefix) (ipld.Node, error) {
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	fs.SetData(data)
+	encoded, err := fs.GetBytes()
+	if err != nil {
+		return nil, err
+	}
+	node := dag.NodeWithData(encoded)
+	if err := node.SetCidBuilder(prefix); err != nil {
+		return nil, err
+	}
+	return node, nil
+}
+
 func importUnixFSBlocks(body []byte, version int, rawLeaves bool) (cid.Cid, map[cid.Cid]blocks.Block, error) {
-	ds := dagutils.NewMemoryDagService()
 	prefix, err := dag.PrefixForCidVersion(version)
 	if err != nil {
 		return cid.Undef, nil, err
 	}
+	if root, found, ok, err := importFlatUnixFSBlocks(body, prefix, rawLeaves); ok || err != nil {
+		return root, found, err
+	}
+	ds := dagutils.NewMemoryDagService()
 	params := imphelp.DagBuilderParams{
 		Dagserv:    ds,
 		Maxlinks:   imphelp.DefaultLinksPerBlock,
