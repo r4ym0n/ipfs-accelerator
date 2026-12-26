@@ -59,3 +59,8 @@ def test_observer_error_redacts_endpoint_secret_variants():
     assert "abc+xyz" not in text
     assert "abc%2Bxyz" not in text
     assert "<redacted>" in text
+
+
+def test_endpoint_with_key_preserves_fragment_position():
+    url = observe_image_lead.endpoint_with_key("wss://example.test/path?x=1#frag", "key")
+    assert url == "wss://example.test/path?x=1&api-key=key#frag"
