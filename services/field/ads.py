@@ -303,9 +303,8 @@ def one(h, key, intake, images=None, fallback=None):
         stats['rate_limited'] += 1
         return x
     if x.get('kind') in ('raw_image_candidate', 'pb_image_candidate'):
-        if x['kind'] == 'pb_image_candidate' or images is None:
-            stats['image_candidate'] += 1
-            intake.admit(service.f.KIND_IMAGE, advertised_cid(x['kind'], key))
+        stats['image_candidate'] += 1
+        intake.admit(service.f.KIND_IMAGE, advertised_cid(x['kind'], key))
         return x
     if not x.get('verified'):
         return x
