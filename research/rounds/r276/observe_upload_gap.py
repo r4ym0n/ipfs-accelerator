@@ -106,9 +106,12 @@ class IPNIScanner(threading.Thread):
         self.seen_ads = set()
         self.seen_mh = set()
         self.lock = threading.Lock()
+        self.retry_entries = []
+        self.retry_ads = []
+        self.retry_ad_keys = set()
         self.stats = {
             "heads": 0, "ads": 0, "entry_hashes": 0, "new_entry_hashes": 0,
-            "duplicate_entry_hashes": 0, "pages": 0, "errors": 0,
+            "duplicate_entry_hashes": 0, "pages": 0, "errors": 0, "entry_retries": 0,
         }
 
     def stop(self):
@@ -118,6 +121,37 @@ class IPNIScanner(threading.Thread):
         time_ms, mono_ns = now_row_time()
         self.recorder.emit({"type": "ipni_event", "event": event,
                             "time_ms": time_ms, "mono_ns": mono_ns, **extra})
+
+    def queue_entries_retry(self, ad_key, entries_key, depth, ad_modified_ms):
+        with self.lock:
+            self.retry_entries.append((ad_key, entries_key, depth, ad_modified_ms))
+            self.stats["entry_retries"] += 1
+        self.emit_event("entries_retry", ad=ad_key, key=entries_key, depth=depth)
+
+    def submit_entry_retries(self, pool):
+        with self.lock:
+            jobs = list(self.retry_entries)
+            self.retry_entries.clear()
+        for job in jobs:
+            if not self.stop_event.is_set():
+                pool.submit(self.scan_entries, *job)
+
+    def queue_ad_retry(self, key, depth):
+        with self.lock:
+            if key in self.retry_ad_keys:
+                return
+            self.retry_ad_keys.add(key)
+            self.retry_ads.append((key, depth))
+        self.emit_event("ad_retry", key=key, depth=depth)
+
+    def submit_ad_retries(self, pool):
+        with self.lock:
+            jobs = list(self.retry_ads)
+            self.retry_ads.clear()
+            self.retry_ad_keys.clear()
+        for key, depth in jobs:
+            if not self.stop_event.is_set():
+                self.scan_ad_chain(pool, key, depth, depth + self.steady_depth)
 
     def scan_entries(self, ad_key, entries_key, depth, ad_modified_ms=0):
         key = entries_key
@@ -134,6 +168,7 @@ class IPNIScanner(threading.Thread):
                         self.stats["errors"] += 1
                         self.emit_event("page_error", ad=ad_key, key=key, depth=depth, page=page,
                                         reason=safe_error(exc))
+                        self.queue_entries_retry(ad_key, entries_key, depth, ad_modified_ms)
                         return
                     self.stop_event.wait(0.2)
             scan_time_ms, scan_mono_ns = now_row_time()
@@ -146,18 +181,21 @@ class IPNIScanner(threading.Thread):
                     except Exception:  # noqa: BLE001
                         continue
                     self.stats["entry_hashes"] += 1
-                    if mh in self.seen_mh:
-                        duplicates += 1
-                        continue
-                    self.seen_mh.add(mh)
-                    rows.append({
+                    row = {
                         "type": "ipni_entry", "mh": mh, "scan_time_ms": scan_time_ms,
                         "scan_mono_ns": scan_mono_ns, "object_last_modified_ms": modified_ms,
                         "ad": ad_key, "entries_key": key, "ad_depth": depth,
                         "ad_last_modified_ms": ad_modified_ms,
                         "page": page, "entry_index": index, "object_bytes": size,
-                    })
-            self.stats["new_entry_hashes"] += len(rows)
+                    }
+                    if mh in self.seen_mh:
+                        duplicates += 1
+                        row["type"] = "ipni_entry_duplicate"
+                        rows.append(row)
+                        continue
+                    self.seen_mh.add(mh)
+                    rows.append(row)
+            self.stats["new_entry_hashes"] += sum(1 for row in rows if row["type"] == "ipni_entry")
             self.stats["duplicate_entry_hashes"] += duplicates
             self.stats["pages"] += 1
             for row in rows:
@@ -168,14 +206,9 @@ class IPNIScanner(threading.Thread):
             key = next_key
         self.emit_event("page_cap", ad=ad_key, key=entries_key, depth=depth)
 
-    def scan_head_once(self, pool, first):
-        doc, _size, head_modified_ms = self.objects.get("head")
-        head_key = ((doc.get("head") or {}).get("/") or "")
-        self.stats["heads"] += 1
-        self.emit_event("head", key=head_key, object_last_modified_ms=head_modified_ms)
-        key = head_key
-        limit = self.backfill_depth if first else self.steady_depth
-        for depth in range(limit):
+    def scan_ad_chain(self, pool, start_key, start_depth, limit):
+        key = start_key
+        for depth in range(start_depth, limit):
             if not key or key in self.seen_ads or self.stop_event.is_set():
                 break
             try:
@@ -183,6 +216,7 @@ class IPNIScanner(threading.Thread):
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
                 self.emit_event("ad_error", key=key, depth=depth, reason=safe_error(exc))
+                self.queue_ad_retry(key, depth)
                 break
             scan_time_ms, scan_mono_ns = now_row_time()
             if ad.get("Provider") != PROVIDER:
@@ -202,6 +236,14 @@ class IPNIScanner(threading.Thread):
                 pool.submit(self.scan_entries, key, entries_key, depth, modified_ms)
             key = previous
 
+    def scan_head_once(self, pool, first):
+        doc, _size, head_modified_ms = self.objects.get("head")
+        head_key = ((doc.get("head") or {}).get("/") or "")
+        self.stats["heads"] += 1
+        self.emit_event("head", key=head_key, object_last_modified_ms=head_modified_ms)
+        limit = self.backfill_depth if first else self.steady_depth
+        self.scan_ad_chain(pool, head_key, 0, limit)
+
     def run(self):
         end = time.monotonic() + self.duration
         self.emit_event("scanner_start", duration=self.duration)
@@ -210,6 +252,8 @@ class IPNIScanner(threading.Thread):
             while time.monotonic() < end and not self.stop_event.is_set():
                 started = time.monotonic()
                 try:
+                    self.submit_ad_retries(pool)
+                    self.submit_entry_retries(pool)
                     self.scan_head_once(pool, first)
                     first = False
                 except Exception as exc:  # noqa: BLE001
@@ -228,8 +272,17 @@ def load_r275_observer():
     return observer
 
 
+def reset_output(path):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "w", encoding="utf-8"):
+        pass
+
+
 async def run(args):
     r275 = load_r275_observer()
+    reset_output(args.out)
     recorder = r275.Recorder(args.out)
     stop = asyncio.Event()
     scanner = IPNIScanner(recorder, args.duration + args.scanner_tail, interval=args.scan_interval,

@@ -79,3 +79,112 @@ def test_upload_gap_analysis_repeat_cohort_and_negative_lead(tmp_path):
     assert summary["first_use_within_window_cohort"]["denominator"] == 0
     assert summary["repeat_or_copycat_cohort"]["denominator"] == 1
     assert summary["repeat_or_copycat_cohort"]["scan_before_pumpdev_target"]["count"] == 0
+
+
+def test_reset_output_truncates_existing_capture(tmp_path):
+    path = tmp_path / "capture.jsonl"
+    path.write_text("old\n", encoding="utf-8")
+    observe_upload_gap.reset_output(str(path))
+    assert path.read_text(encoding="utf-8") == ""
+
+
+def test_entries_page_failure_is_queued_for_retry():
+    class Recorder:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, row):
+            self.rows.append(row)
+
+    recorder = Recorder()
+    scanner = observe_upload_gap.IPNIScanner(recorder, duration=1)
+
+    def fail(_key):
+        raise ValueError("404")
+
+    scanner.objects.get = fail
+    scanner.scan_entries("ad1", "entries1", 0, 123)
+    assert scanner.retry_entries == [("ad1", "entries1", 0, 123)]
+    assert scanner.stats["entry_retries"] == 1
+    assert any(row.get("event") == "entries_retry" for row in recorder.rows)
+
+    class Pool:
+        def __init__(self):
+            self.jobs = []
+
+        def submit(self, fn, *args):
+            self.jobs.append((fn, args))
+
+    pool = Pool()
+    scanner.submit_entry_retries(pool)
+    assert scanner.retry_entries == []
+    assert pool.jobs == [(scanner.scan_entries, ("ad1", "entries1", 0, 123))]
+
+
+def test_duplicate_entry_rows_feed_creation_oracle(tmp_path):
+    start_ns = 1_000_000_000_000
+    pump_ns = start_ns + 20_000_000_000
+    scan_ns = start_ns + 10_000_000_000
+    mh = observe_upload_gap.cid_sha256_multihash_hex(CID)
+    rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": start_ns, "time_ms": 100000},
+        {"type": "ipni_entry", "mh": mh, "scan_mono_ns": scan_ns, "scan_time_ms": 109000,
+         "object_last_modified_ms": 108000, "ad_last_modified_ms": 108500,
+         "ad_depth": 0, "page": 0, "entry_index": 3},
+        {"type": "ipni_entry_duplicate", "mh": mh, "scan_mono_ns": scan_ns + 1_000_000_000,
+         "scan_time_ms": 110000, "object_last_modified_ms": 100000,
+         "ad_last_modified_ms": 100500, "ad_depth": 2, "page": 1, "entry_index": 8},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": pump_ns, "time_ms": 119000},
+        {"type": "source_event", "source": "run", "event": "end", "duration_actual_ms": 30000},
+    ]
+    path = tmp_path / "rows.jsonl"
+    write_rows(path, rows)
+    summary, out_rows = analyze_upload_gap.analyze(str(path), warmup=10, target_ms=500)
+    row = out_rows[0]
+    assert row["scan_before_pumpdev_ms"] == 10000.0
+    assert row["object_modified_before_pumpdev_ms"] == 19000
+    assert row["scan_after_object_modified_ms"] == 9000
+    assert row["entry_to_ad_publish_ms"] == 500
+    assert row["ipni_object_oracle_from_duplicate"] is True
+    assert summary["ipni_duplicate_entry_rows"] == 1
+
+
+def test_ad_fetch_failure_is_retried_independently_of_seen_head():
+    class Recorder:
+        def __init__(self):
+            self.rows = []
+
+        def emit(self, row):
+            self.rows.append(row)
+
+    class Pool:
+        def __init__(self):
+            self.jobs = []
+
+        def submit(self, fn, *args):
+            self.jobs.append((fn, args))
+
+    recorder = Recorder()
+    scanner = observe_upload_gap.IPNIScanner(recorder, duration=1)
+    scanner.seen_ads.add("head-ad")
+    calls = []
+
+    def get(key):
+        calls.append(key)
+        if len(calls) == 1:
+            raise ValueError("404")
+        return ({"Provider": observe_upload_gap.PROVIDER,
+                 "PreviousID": {"/": ""},
+                 "Entries": {"/": "entries1"},
+                 "IsRm": False}, 10, 123000)
+
+    scanner.objects.get = get
+    pool = Pool()
+    scanner.scan_ad_chain(pool, "bad-ad", 2, 5)
+    assert scanner.retry_ads == [("bad-ad", 2)]
+    scanner.submit_ad_retries(pool)
+    assert scanner.retry_ads == []
+    assert "bad-ad" in scanner.seen_ads
+    assert pool.jobs == [(scanner.scan_entries, ("bad-ad", "entries1", 2, 123000))]
+    assert any(row.get("type") == "ipni_ad" and row.get("key") == "bad-ad" for row in recorder.rows)
