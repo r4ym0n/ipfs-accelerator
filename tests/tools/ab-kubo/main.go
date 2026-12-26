@@ -32,6 +32,18 @@ func must(e error) {
 	}
 }
 
+func loopbackListen(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		log.Fatal(err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		log.Fatal("lab listeners must use a loopback IP")
+	}
+	return addr
+}
+
 func main() {
 	syscall.Umask(0077)
 	raw, err := exec.Command("openssl", "genrsa", "-traditional", "2048").Output()
@@ -61,10 +73,10 @@ func main() {
 		bind, socket = "127.0.0.1:30881", "127.0.0.1:30502"
 	}
 	if addr := os.Getenv("LAB_GATEWAY_LISTEN"); addr != "" {
-		bind = addr
+		bind = loopbackListen(addr)
 	}
 	if addr := os.Getenv("LAB_RPC_LISTEN"); addr != "" {
-		socket = addr
+		socket = loopbackListen(addr)
 	}
 	n, err := core.NewNode(context.Background(), &core.BuildCfg{Online: true, Repo: r, Routing: libp2p.DHTClientOption})
 	must(err)
