@@ -13,6 +13,17 @@ func (f *flight) noteBlock(b blocks.Block) {
 	f.progressMu.Unlock()
 }
 
+func (f *flight) hasBlock(c cid.Cid) bool {
+	f.progressMu.Lock()
+	defer f.progressMu.Unlock()
+	for _, b := range f.progress {
+		if b.Cid().Equals(c) {
+			return true
+		}
+	}
+	return false
+}
+
 // Only hedge a single missing raw leaf of a flat, verified UnixFS DAG.
 // Never guess which child to request for directories, nested DAGs or partial roots.
 func (f *flight) lastLeaf(root cid.Cid) (cid.Cid, []blocks.Block) {

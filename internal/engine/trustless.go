@@ -101,24 +101,37 @@ func warmHTTPRaceFromEnv() (*warmHTTPRace, error) {
 	return r, nil
 }
 
-func (r *warmHTTPRace) candidates(root cid.Cid, upstream string) []warmHTTPCandidate {
+func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bool) []warmHTTPCandidate {
 	var out []warmHTTPCandidate
-	seen := map[string]bool{}
+	seen := map[[2]string]bool{}
 	add := func(name, base, mode string) {
-		if base == "" || seen[base] {
+		key := [2]string{base, mode}
+		if base == "" || seen[key] {
 			return
 		}
-		seen[base] = true
+		seen[key] = true
 		out = append(out, warmHTTPCandidate{name: name, base: base, mode: mode})
 	}
-	if base := r.upstreams[upstream]; base != "" {
+	upstreamKeys := []string{upstream}
+	if allUpstreams {
+		upstreamKeys = []string{"pump", "flap"}
+	}
+	for _, key := range upstreamKeys {
+		base := r.upstreams[key]
+		if base == "" {
+			continue
+		}
 		mode := "car"
 		if root.Type() == cid.Raw {
 			mode = "raw"
 		} else {
 			mode = "readd"
 		}
-		add("upstream", base, mode)
+		name := "upstream"
+		if allUpstreams {
+			name += "-" + key
+		}
+		add(name, base, mode)
 	}
 	for i, base := range r.fallbacks {
 		mode := "car"
@@ -130,8 +143,8 @@ func (r *warmHTTPRace) candidates(root cid.Cid, upstream string) []warmHTTPCandi
 	return out
 }
 
-func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstream string, publish ...func(blocks.Block) error) ([]blocks.Block, string, error) {
-	candidates := r.candidates(root, upstream)
+func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstream string, allUpstreams bool, publish ...func(blocks.Block) error) ([]blocks.Block, string, error) {
+	candidates := r.candidates(root, upstream, allUpstreams)
 	if len(candidates) == 0 {
 		return nil, "", errors.New("no_trustless_source")
 	}
@@ -773,7 +786,7 @@ type bitswapFetch func(context.Context, func(blocks.Block) error) ([]blocks.Bloc
 // raceTransports starts configured trustless HTTP lanes beside Bitswap. Both
 // sides publish through one deduplicated writer; partial verified Bitswap
 // blocks already written remain useful even when a complete HTTP DAG wins.
-func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, root cid.Cid, limit int, bit bitswapFetch, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allUpstreams bool, root cid.Cid, limit int, bit bitswapFetch, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var mu sync.Mutex
@@ -789,7 +802,7 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, root
 		return publish(b)
 	}
 	lanes := 1
-	if tr != nil && tr.enabled && len(tr.candidates(root, upstream)) > 0 {
+	if tr != nil && tr.enabled && len(tr.candidates(root, upstream, allUpstreams)) > 0 {
 		lanes++
 	}
 	answers := make(chan transportOutcome, lanes)
@@ -799,7 +812,7 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, root
 	}()
 	if lanes == 2 {
 		go func() {
-			bs, lane, err := tr.fetch(raceCtx, root, limit, upstream, publishOnce)
+			bs, lane, err := tr.fetch(raceCtx, root, limit, upstream, allUpstreams, publishOnce)
 			if err == nil {
 				for _, b := range bs {
 					if err = publishOnce(b); err != nil {

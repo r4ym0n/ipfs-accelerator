@@ -12,6 +12,17 @@ import (
 	"testing"
 )
 
+func TestDemandHTTPRaceHonorsFallbackOptOut(t *testing.T) {
+	race := &warmHTTPRace{upstreams: map[string]string{"pump": "https://pump.example"}, fallbacks: []string{"https://fallback.example"}}
+	limited := demandHTTPRace(race, false)
+	if limited == race || len(limited.fallbacks) != 0 || limited.upstreams["pump"] == "" || len(race.fallbacks) != 1 {
+		t.Fatal(limited, race)
+	}
+	if demandHTTPRace(race, true) != race {
+		t.Fatal("opt-in race copied")
+	}
+}
+
 func TestRPCBoundaries(t *testing.T) {
 	for _, addr := range []string{"http://example.com:5001", "http://0.0.0.0:5001", "unix://relative", "http://127.0.0.1:5001/other"} {
 		if _, err := Handler(nil, addr); err == nil {

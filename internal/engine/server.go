@@ -52,6 +52,18 @@ func Handler(n *retrieval.Network, api string) (http.Handler, error) {
 }
 
 // Handlers keeps the control socket and the read-only listener separate.
+
+// demandHTTPRace keeps operator-configured launchpad upstreams in the cold-read
+// race while honoring the gateway Filebase opt-out for caller-driven CIDs.
+func demandHTTPRace(race *warmHTTPRace, allowFallbacks bool) *warmHTTPRace {
+	if race == nil || allowFallbacks {
+		return race
+	}
+	limited := *race
+	limited.fallbacks = nil
+	return &limited
+}
+
 func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Handler, error) {
 	newTransport := func() *http.Transport {
 		return &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
@@ -155,9 +167,9 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 				}
 				transportRace := warmRace
 				if f.origin == "demand" {
-					transportRace = nil
+					transportRace = demandHTTPRace(warmRace, os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1")
 				}
-				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, c, limit,
+				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, f.origin == "demand" && upstream == "", c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
 					}, observe)
