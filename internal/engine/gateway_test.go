@@ -177,6 +177,43 @@ func TestGatewayRetriesFailedJoinedFlight(t *testing.T) {
 	}
 }
 
+func TestGatewayRetryDoesNotDelayImmediateFallback(t *testing.T) {
+	b := dag.NewRawNode([]byte("fallback-before-retry"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	fbServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer fbServer.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	retryFlight := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{})}
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return retryFlight, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := newFallback()
+	fb.delay = 1500 * time.Millisecond
+	fb.host = strings.TrimPrefix(fbServer.URL, "https://")
+	fb.reserve = func(context.Context) bool { return true }
+	fb.client = fbServer.Client()
+	g.fallback = fb
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	result := g.fetch(ctx, b.Cid())
+	if result.status != 200 || result.winner != "filebase" || string(result.data) != "fallback-before-retry" {
+		t.Fatalf("%+v", result)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("fallback waited for direct retry or timer: %v", elapsed)
+	}
+}
+
 func TestGatewayDeadlineConfig(t *testing.T) {
 	for _, value := range []string{"499", "10001", "bad", "1_000"} {
 		t.Setenv("GATEWAY_READ_DEADLINE_MS", value)
