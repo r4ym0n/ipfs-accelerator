@@ -5,6 +5,7 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
 sys.path.insert(0, os.path.join(ROOT, 'research/rounds/r272'))
 
 import analyze_intake_lead
+import production_shadow
 
 
 def test_image_cid_lead_analysis():
@@ -23,3 +24,10 @@ def test_image_cid_lead_analysis():
     assert out['all_baseline_ws_to_image_cid_ms_p50'] == 200.0
     assert out['all_paired_net_lead_ms_p50'] == 700.0
     assert out['all_paired_net_positive'] == 1
+
+
+def test_shadow_probe_priority_is_numeric_and_depth_ordered():
+    fresh = production_shadow.production_probe_priority(None, {'depth': 0, 't': 1000})
+    backlog = production_shadow.production_probe_priority(None, {'depth': 1, 't': 2000})
+    assert isinstance(fresh, float)
+    assert fresh < backlog < float('inf')
