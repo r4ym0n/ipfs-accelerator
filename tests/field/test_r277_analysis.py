@@ -235,6 +235,8 @@ def test_union_analysis_excludes_non_ipfs_image(tmp_path):
     summary, out_rows = analyze_union_lead.analyze(str(path), warmup=10, target_ms=500)
     assert out_rows[0]["union_validated"] is False
     assert out_rows[0]["union_cid"] is False
+    assert "chain_before_pumpdev_ms" not in out_rows[0]
+    assert summary["target_hits"]["chain_before_pumpdev"]["count"] == 0
     assert summary["target_hits"]["union_before_pumpdev"]["count"] == 0
 
 
