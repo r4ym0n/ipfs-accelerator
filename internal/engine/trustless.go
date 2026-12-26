@@ -3,11 +3,9 @@ package engine
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
@@ -15,10 +13,14 @@ import (
 	"sync"
 	"time"
 
+	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
-	unixfs "github.com/ipfs/boxo/ipld/unixfs"
+	dagutils "github.com/ipfs/boxo/ipld/merkledag/dagutils"
+	balanced "github.com/ipfs/boxo/ipld/unixfs/importer/balanced"
+	imphelp "github.com/ipfs/boxo/ipld/unixfs/importer/helpers"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
+	ipld "github.com/ipfs/go-ipld-format"
 )
 
 const defaultWarmFallbackGateways = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -28,8 +30,6 @@ const defaultWarmFallbackGateways = "https://ipfs.filebase.io,https://gateway.pi
 type warmHTTPRace struct {
 	enabled   bool
 	client    *http.Client
-	kubo      *http.Client
-	kuboBase  string
 	upstreams map[string]string
 	fallbacks []string
 }
@@ -52,8 +52,8 @@ func gatewayBase(raw string) (string, error) {
 	return strings.TrimRight(u.String(), "/"), nil
 }
 
-func warmHTTPRaceFromEnv(kubo *http.Client, kuboBase string) (*warmHTTPRace, error) {
-	r := &warmHTTPRace{enabled: os.Getenv("ENGINE_WARM_HTTP_RACE") != "0", client: &http.Client{Transport: &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}}, kubo: kubo, kuboBase: kuboBase}
+func warmHTTPRaceFromEnv() (*warmHTTPRace, error) {
+	r := &warmHTTPRace{enabled: os.Getenv("ENGINE_WARM_HTTP_RACE") != "0", client: &http.Client{Transport: &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}}}
 	if !r.enabled {
 		return r, nil
 	}
@@ -214,91 +214,65 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 	return result
 }
 
-type addResponse struct {
-	Hash string
-}
-
-func kuboAdd(ctx context.Context, cl *http.Client, base string, body []byte, version int, rawLeaves, onlyHash bool) (cid.Cid, error) {
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	part, err := w.CreateFormFile("file", "image")
+// importUnixFSBlocks locally applies the same balanced UnixFS layout Kubo uses
+// for single-file add. Building the DAG in memory avoids two multipart add
+// round trips plus one block/get per node on the warm HTTP winner path; the
+// normal verified writeback remains the single authoritative write.
+func importUnixFSBlocks(body []byte, version int, rawLeaves bool) (cid.Cid, map[cid.Cid]blocks.Block, error) {
+	ds := dagutils.NewMemoryDagService()
+	prefix, err := dag.PrefixForCidVersion(version)
 	if err != nil {
-		return cid.Undef, err
+		return cid.Undef, nil, err
 	}
-	if _, err = part.Write(body); err != nil {
-		return cid.Undef, err
+	params := imphelp.DagBuilderParams{
+		Dagserv:    ds,
+		Maxlinks:   imphelp.DefaultLinksPerBlock,
+		RawLeaves:  rawLeaves,
+		CidBuilder: prefix,
 	}
-	if err = w.Close(); err != nil {
-		return cid.Undef, err
-	}
-	q := url.Values{}
-	q.Set("pin", "false")
-	q.Set("quieter", "true")
-	q.Set("cid-version", fmt.Sprint(version))
-	q.Set("raw-leaves", fmt.Sprint(rawLeaves))
-	if onlyHash {
-		q.Set("only-hash", "true")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/add?"+q.Encode(), &buf)
+	builder, err := params.New(chunker.NewSizeSplitter(bytes.NewReader(body), chunker.DefaultBlockSize))
 	if err != nil {
-		return cid.Undef, err
+		return cid.Undef, nil, err
 	}
-	req.Header.Set("Content-Type", w.FormDataContentType())
-	res, err := cl.Do(req)
+	rootNode, err := balanced.Layout(builder)
 	if err != nil {
-		return cid.Undef, err
+		return cid.Undef, nil, err
 	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return cid.Undef, err
+	found := map[cid.Cid]blocks.Block{}
+	seen := map[cid.Cid]bool{}
+	ctx := context.Background()
+	var walk func(ipld.Node, int) error
+	walk = func(node ipld.Node, depth int) error {
+		if depth > 8 || seen[node.Cid()] {
+			if depth > 8 {
+				return errors.New("imported DAG depth")
+			}
+			return nil
+		}
+		seen[node.Cid()] = true
+		if len(found) >= 64 {
+			return errors.New("imported DAG size")
+		}
+		b, err := blocks.NewBlockWithCid(node.RawData(), node.Cid())
+		if err != nil {
+			return err
+		}
+		found[node.Cid()] = b
+		for _, link := range node.Links() {
+			child, err := ds.Get(ctx, link.Cid)
+			if err != nil {
+				return err
+			}
+			if err := walk(child, depth+1); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-	if res.StatusCode != 200 || res.Trailer.Get("X-Stream-Error") != "" {
-		return cid.Undef, fmt.Errorf("kubo add status %d", res.StatusCode)
+	if err := walk(rootNode, 0); err != nil {
+		return cid.Undef, nil, err
 	}
-	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
-	if len(lines) == 0 || len(lines[len(lines)-1]) == 0 {
-		return cid.Undef, errors.New("empty kubo add receipt")
-	}
-	var ack addResponse
-	if json.Unmarshal(lines[len(lines)-1], &ack) != nil || ack.Hash == "" {
-		return cid.Undef, errors.New("bad kubo add receipt")
-	}
-	return cid.Decode(ack.Hash)
-}
-
-func kuboBlock(ctx context.Context, cl *http.Client, base string, c cid.Cid, limit int) (blocks.Block, error) {
-	q := url.Values{}
-	q.Set("arg", c.String())
-	q.Set("offline", "true")
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/block/get?"+q.Encode(), nil)
-	if err != nil {
-		return nil, err
-	}
-	res, err := cl.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
-		return nil, fmt.Errorf("kubo block status %d", res.StatusCode)
-	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+65537))
-	if err != nil {
-		return nil, err
-	}
-	if len(data) > limit+65536 {
-		return nil, errors.New("local block size")
-	}
-	got, err := c.Prefix().Sum(data)
-	if err != nil {
-		return nil, err
-	}
-	if !got.Equals(c) {
-		return nil, errors.New("local block hash mismatch")
-	}
-	return blocks.NewBlockWithCid(data, c)
+	return rootNode.Cid(), found, nil
 }
 
 func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []byte, limit int) ([]blocks.Block, error) {
@@ -310,77 +284,19 @@ func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []by
 	if root.Version() == 0 {
 		combos = []addCombo{{0, false}}
 	}
-	matched := false
 	for _, combo := range combos {
-		got, err := kuboAdd(ctx, r.kubo, r.kuboBase, body, combo.version, combo.rawLeaves, true)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		got, found, err := importUnixFSBlocks(body, combo.version, combo.rawLeaves)
 		if err != nil {
 			return nil, err
 		}
 		if got.Equals(root) {
-			matched = true
-			written, err := kuboAdd(ctx, r.kubo, r.kuboBase, body, combo.version, combo.rawLeaves, false)
-			if err != nil {
-				return nil, err
-			}
-			if !written.Equals(root) {
-				return nil, errors.New("readd write mismatch")
-			}
-			break
+			return validateLimit(root, found, limit)
 		}
 	}
-	if !matched {
-		return nil, errors.New("readd_mismatch")
-	}
-	return r.localDAG(ctx, root, limit)
-}
-
-func (r *warmHTTPRace) localDAG(ctx context.Context, root cid.Cid, limit int) ([]blocks.Block, error) {
-	found := map[cid.Cid]blocks.Block{}
-	seen := map[cid.Cid]bool{}
-	encoded := 0
-	var walk func(cid.Cid, int) error
-	walk = func(c cid.Cid, depth int) error {
-		if depth > 8 || seen[c] {
-			if depth > 8 {
-				return errors.New("local DAG depth")
-			}
-			return nil
-		}
-		seen[c] = true
-		b, err := kuboBlock(ctx, r.kubo, r.kuboBase, c, limit)
-		if err != nil {
-			return err
-		}
-		encoded += len(b.RawData())
-		if encoded > limit+65536 || len(found) >= 64 {
-			return errors.New("local DAG size")
-		}
-		found[c] = b
-		if c.Type() != cid.DagProtobuf {
-			return nil
-		}
-		nd, err := dag.DecodeProtobuf(b.RawData())
-		if err != nil {
-			return err
-		}
-		fs, err := unixfs.FSNodeFromBytes(nd.Data())
-		if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(limit) || len(nd.Links()) > 64 {
-			return errors.New("unsupported local UnixFS")
-		}
-		for _, link := range nd.Links() {
-			if !supported(link.Cid) {
-				return errors.New("unsupported local child")
-			}
-			if err := walk(link.Cid, depth+1); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := walk(root, 0); err != nil {
-		return nil, err
-	}
-	return validateLimit(root, found, limit)
+	return nil, errors.New("readd_mismatch")
 }
 
 type transportOutcome struct {

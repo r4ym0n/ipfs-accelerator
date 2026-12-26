@@ -102,7 +102,7 @@ func main() {
 		writeOps := []string{"block/put"}
 		// Disposable local integration fixture only. Keep the control arm read-only.
 		if os.Getenv("LAB_PREHEAT_RPC") == "1" {
-			writeOps = append(writeOps, "pin/add", "pin/ls", "dag/import", "add", "cat")
+			writeOps = append(writeOps, "pin/add", "pin/ls", "dag/import", "add", "cat", "block/get")
 		}
 		for _, op := range writeOps {
 			mux.Handle("POST /api/v0/"+op, http.MaxBytesHandler(rpc, 12<<20))

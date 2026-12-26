@@ -93,7 +93,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return nil, nil, err
 	}
 	cacheCfg.fileLimit = limit
-	warmRace, err := warmHTTPRaceFromEnv(cl, base)
+	warmRace, err := warmHTTPRaceFromEnv()
 	if err != nil {
 		return nil, nil, err
 	}

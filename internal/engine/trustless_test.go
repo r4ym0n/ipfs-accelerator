@@ -7,13 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
 )
 
 func fileFixture(t *testing.T, payload string) (*dag.ProtoNode, blocks.Block) {
@@ -33,8 +33,7 @@ func fileFixture(t *testing.T, payload string) (*dag.ProtoNode, blocks.Block) {
 }
 
 func testWarmHTTP(server *httptest.Server) *warmHTTPRace {
-	return &warmHTTPRace{enabled: true, client: server.Client(), kubo: server.Client(), kuboBase: server.URL,
-		upstreams: map[string]string{}, fallbacks: []string{server.URL}}
+	return &warmHTTPRace{enabled: true, client: server.Client(), upstreams: map[string]string{}, fallbacks: []string{server.URL}}
 }
 
 func TestWarmHTTPRawCandidate(t *testing.T) {
@@ -70,41 +69,61 @@ func TestWarmHTTPCarCandidate(t *testing.T) {
 }
 
 func TestWarmHTTPReaddCandidate(t *testing.T) {
-	root, leaf := fileFixture(t, "unit-test")
-	var mu sync.Mutex
-	store := map[string]blocks.Block{}
+	root, err := cid.Decode("QmY18i5AANrTbwnXtfJcAQJ5JA2rtFQN1qg9E9GMHYtTdc")
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.URL.Path == "/ipfs/"+root.Cid().String():
-			_, _ = w.Write([]byte("unit-test"))
-		case r.URL.Path == "/api/v0/add":
-			if r.URL.Query().Get("only-hash") != "true" {
-				mu.Lock()
-				store[root.Cid().String()] = root
-				store[leaf.Cid().String()] = leaf
-				mu.Unlock()
-			}
-			_, _ = fmt.Fprintf(w, "{\"Hash\":%q}\n", root.Cid().String())
-		case r.URL.Path == "/api/v0/block/get":
-			mu.Lock()
-			b := store[r.URL.Query().Get("arg")]
-			mu.Unlock()
-			if b == nil {
-				http.Error(w, "missing", 404)
-				return
-			}
-			_, _ = w.Write(b.RawData())
-		default:
+		if r.URL.Path != "/ipfs/"+root.String() {
 			http.Error(w, "unexpected", 404)
+			return
 		}
+		_, _ = w.Write([]byte("unit-test"))
 	}))
 	defer srv.Close()
 	tr := testWarmHTTP(srv)
 	tr.upstreams["pump"] = srv.URL
 	tr.fallbacks = nil
-	bs, lane, err := tr.fetch(context.Background(), root.Cid(), maxBytes, "pump")
-	if err != nil || lane != "upstream-readd" || len(bs) != 2 {
+	bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump")
+	if err != nil || lane != "upstream-readd" || len(bs) != 1 || !bs[0].Cid().Equals(root) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+}
+
+func TestImportUnixFSMatchesKuboSmallFileV0(t *testing.T) {
+	body := []byte(`{"image":"ipfs://x"}`)
+	want, err := cid.Decode("QmWwi4LHcyayfnNUNYvLt4fe8K4cz5FUu6X2q3afdV9Rwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := importUnixFSBlocks(body, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equals(want) || len(found) != 1 || !found[want].Cid().Equals(want) {
+		t.Fatal(got, len(found))
+	}
+}
+
+func TestImportUnixFSMatchesKuboMultiBlockV1RawLeaves(t *testing.T) {
+	body := make([]byte, 600000)
+	for i := range body {
+		body[i] = byte((i*31 + i/17) % 256)
+	}
+	want, err := cid.Decode("bafybeifg4wgkr7kd6ukff3ubap4nhf72ofajjpqjs45tqtlyn2vhmd55da")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Equals(want) || len(found) != 4 {
+		t.Fatal(got, len(found))
+	}
+	ordered, err := validateLimit(want, found, maxBytes)
+	if err != nil || len(ordered) != 4 || !ordered[len(ordered)-1].Cid().Equals(want) {
+		t.Fatal(err, len(ordered))
 	}
 }
 
@@ -174,7 +193,7 @@ func TestWarmHTTPRaceConfigFromEnv(t *testing.T) {
 	t.Setenv("IPFS_FALLBACK_GATEWAYS", "https://one.example,https://two.example,https://one.example")
 	t.Setenv("ENGINE_PUMP_GATEWAY", "https://pump.example")
 	t.Setenv("ENGINE_FLAP_GATEWAY", "")
-	r, err := warmHTTPRaceFromEnv(http.DefaultClient, "http://127.0.0.1:5001")
+	r, err := warmHTTPRaceFromEnv()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,12 +204,12 @@ func TestWarmHTTPRaceConfigFromEnv(t *testing.T) {
 		t.Fatal("empty upstream not disabled")
 	}
 	t.Setenv("IPFS_FALLBACK_GATEWAYS", "")
-	r, err = warmHTTPRaceFromEnv(http.DefaultClient, "http://127.0.0.1:5001")
+	r, err = warmHTTPRaceFromEnv()
 	if err != nil || len(r.fallbacks) != 0 {
 		t.Fatal(err, r.fallbacks)
 	}
 	t.Setenv("IPFS_FALLBACK_GATEWAYS", "http://user@example.invalid")
-	if _, err = warmHTTPRaceFromEnv(http.DefaultClient, "http://127.0.0.1:5001"); err == nil {
+	if _, err = warmHTTPRaceFromEnv(); err == nil {
 		t.Fatal("accepted invalid gateway")
 	}
 }
