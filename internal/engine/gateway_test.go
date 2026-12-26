@@ -216,7 +216,43 @@ func TestGatewayRetryDoesNotDelayImmediateFallback(t *testing.T) {
 	}
 }
 
-func TestGatewayRetryDefersDagFallbackUntilLeafPlan(t *testing.T) {
+func TestGatewayRetryDoesNotDelayInlineUnixFSFallback(t *testing.T) {
+	body := []byte("inline-unixfs")
+	root := dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	retryFlight := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{})}
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return retryFlight, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := newFallback()
+	fb.delay = 1500 * time.Millisecond
+	fb.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(root.RawData())), Header: make(http.Header)}, nil
+	})
+	g.fallback = fb
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	result := g.fetch(ctx, root.Cid())
+	if result.status != 200 || result.winner != "filebase" || string(result.data) != "inline-unixfs" {
+		t.Fatalf("%+v", result)
+	}
+	if elapsed := time.Since(start); elapsed >= time.Second {
+		t.Fatalf("inline UnixFS fallback waited: %v", elapsed)
+	}
+}
+
+func TestGatewayRetryPreservesDagLeafFallback(t *testing.T) {
 	a, b := dag.NewRawNode([]byte("abc")), dag.NewRawNode([]byte("de"))
 	fs := unixfs.NewFSNode(unixfs.TFile)
 	for _, size := range []uint64{3, 2, 3} {
@@ -277,7 +313,8 @@ func TestGatewayRetryDefersDagFallbackUntilLeafPlan(t *testing.T) {
 		t.Fatalf("%+v", result)
 	}
 	got := paths.Load().([]string)
-	if len(got) != 1 || got[0] != "/ipfs/"+a.Cid().String() {
+	want := []string{"/ipfs/" + root.Cid().String(), "/ipfs/" + a.Cid().String()}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("fallback paths %#v", got)
 	}
 }

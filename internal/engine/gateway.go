@@ -403,20 +403,6 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
 	}
 }
-func retryHedgeUseful(c cid.Cid, f *flight, fb *rawFallback, limit int) bool {
-	if c.Type() != cid.DagProtobuf || f == nil || (!fb.whole && !fb.leaf) {
-		return true
-	}
-	if fb.whole && f.planFile(c, limit) != nil {
-		return true
-	}
-	if fb.leaf {
-		target, partial := f.lastLeaf(c)
-		return target.Defined() && partial != nil
-	}
-	return false
-}
-
 func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...time.Time) (out readResult) {
 	started := time.Now()
 	demandAt := started
@@ -437,6 +423,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	var grace, delay <-chan time.Time
 	var retry <-chan struct{}
 	var fallback <-chan []byte
+	var fallbackTarget cid.Cid
 	warmCounted := false
 	retried := false
 	retrying := false
@@ -543,7 +530,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
 	hedge := func() {
-		delay = nil
 		target := c
 		var partial []blocks.Block
 		var plan *flatPlan
@@ -564,6 +550,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				return
 			}
 		}
+		delay = nil
+		fallbackTarget = target
 		ch := make(chan []byte, 1)
 		fallback = ch
 		fallbackStarted = true
@@ -587,10 +575,18 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			ch <- data
 		}()
 	}
+	maybeLeafHedge := func() {
+		if fallback != nil || !retried || retrying || f == nil || !g.fallback.leaf {
+			return
+		}
+		target, partial := f.lastLeaf(c)
+		if target.Defined() && partial != nil && !target.Equals(fallbackTarget) {
+			hedge()
+		}
+	}
 	for {
-		retryPlanned := retry != nil || retrying
 		if native == nil && (peer == nil || retrying) && grace == nil {
-			if delay != nil && ctx.Err() == nil && (!retryPlanned || retryHedgeUseful(c, f, g.fallback, g.limit)) {
+			if delay != nil && ctx.Err() == nil {
 				hedge()
 			}
 			if pinDelay != nil && ctx.Err() == nil {
@@ -632,6 +628,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if !retried && strings.HasPrefix(out.state, "join_") && f != nil && f.err != nil {
 				retry = f.done
 			}
+			maybeLeafHedge()
 		case <-retry:
 			retry = nil
 			retried = true
@@ -668,6 +665,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			}
 		case data := <-fallback:
 			fallback = nil
+			maybeLeafHedge()
 			if data != nil && len(data) <= g.limit {
 				if g.obs != nil {
 					g.obs.fallbackWon.WithLabelValues("filebase").Inc()
