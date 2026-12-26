@@ -304,6 +304,30 @@ func TestWarmHTTPReaddPublishesLeavesBeforeBodyCompletes(t *testing.T) {
 	}
 }
 
+func TestWarmHTTPReaddDoesNotPublishPastLimit(t *testing.T) {
+	root, _, err := importUnixFSBlocks([]byte("small-v1"), 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limit := 300000
+	body := deterministicBody(limit+200000, 5)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	publishedBytes := 0
+	_, _, err = tr.fetch(context.Background(), root, limit, "pump", func(b blocks.Block) error {
+		publishedBytes += len(b.RawData())
+		return nil
+	})
+	if err == nil || publishedBytes > limit {
+		t.Fatalf("%v published=%d limit=%d", err, publishedBytes, limit)
+	}
+}
+
 func TestWarmHTTPReaddFallsBackToNonRawLeaves(t *testing.T) {
 	body := deterministicBody(600000, 3)
 	root, want, err := importUnixFSBlocks(body, 1, false)

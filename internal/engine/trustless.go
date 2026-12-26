@@ -328,6 +328,12 @@ func (s *rawLeafStream) finish() []unixfsLeafResult {
 	return leaves
 }
 
+func (s *rawLeafStream) discard() {
+	s.pending = nil
+	close(s.jobs)
+	s.wg.Wait()
+}
+
 func assembleStreamedRawUnixFS(total int, leaves []unixfsLeafResult, prefix cid.Prefix) (cid.Cid, map[cid.Cid]blocks.Block, bool, error) {
 	chunkSize := int(chunker.DefaultBlockSize)
 	if total <= chunkSize || len(leaves) != (total+chunkSize-1)/chunkSize || len(leaves) > imphelp.DefaultLinksPerBlock {
@@ -686,11 +692,15 @@ func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader,
 	}
 	stream := newRawLeafStream(prefix, publish)
 	finished := false
-	finish := func() []unixfsLeafResult {
+	finish := func(flush bool) []unixfsLeafResult {
 		if finished {
 			return nil
 		}
 		finished = true
+		if !flush {
+			stream.discard()
+			return nil
+		}
 		return stream.finish()
 	}
 	maxRead := limit + 1
@@ -700,21 +710,21 @@ func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader,
 		n, readErr := reader.Read(buf)
 		if n > 0 {
 			body.Write(buf[:n])
-			stream.write(buf[:n])
 			if body.Len() >= maxRead {
-				finish()
+				finish(false)
 				return nil, errors.New("response size")
 			}
+			stream.write(buf[:n])
 		}
 		if readErr == io.EOF {
 			break
 		}
 		if readErr != nil {
-			finish()
+			finish(false)
 			return nil, readErr
 		}
 	}
-	leaves := finish()
+	leaves := finish(true)
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
