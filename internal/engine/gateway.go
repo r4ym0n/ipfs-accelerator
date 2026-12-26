@@ -421,8 +421,10 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	var peer <-chan struct{}
 	var f *flight
 	var grace, delay <-chan time.Time
+	var retry <-chan struct{}
 	var fallback <-chan []byte
 	warmCounted := false
+	retried := false
 	launch := func(joinOnly bool) {
 		f, out.state = g.acquire(c, joinOnly)
 		if f != nil {
@@ -570,7 +572,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		}()
 	}
 	for {
-		if native == nil && peer == nil && grace == nil {
+		if native == nil && peer == nil && grace == nil && retry == nil {
 			if delay != nil && ctx.Err() == nil {
 				hedge()
 			}
@@ -610,6 +612,13 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if directReady() {
 				return
 			}
+			if !retried && strings.HasPrefix(out.state, "join_") && f != nil && f.err != nil {
+				retry = f.done
+			}
+		case <-retry:
+			retry = nil
+			retried = true
+			launch(false)
 		case <-delay:
 			// A warm task may have verified data while the writer drains.
 			select {

@@ -147,6 +147,36 @@ func TestGatewayJoin(t *testing.T) {
 		}
 	}
 }
+func TestGatewayRetriesFailedJoinedFlight(t *testing.T) {
+	b := dag.NewRawNode([]byte("retry-after-join"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	launched := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), blocks: []blocks.Block{b}}
+	close(launched.ready)
+	close(launched.done)
+	var joins []bool
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		joins = append(joins, joinOnly)
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return launched, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := g.fetch(t.Context(), b.Cid())
+	if result.status != 200 || string(result.data) != "retry-after-join" || result.winner != "bitswap" {
+		t.Fatalf("%+v", result)
+	}
+	if len(joins) != 2 || !joins[0] || joins[1] {
+		t.Fatalf("join sequence %#v", joins)
+	}
+}
+
 func TestGatewayDeadlineConfig(t *testing.T) {
 	for _, value := range []string{"499", "10001", "bad", "1_000"} {
 		t.Setenv("GATEWAY_READ_DEADLINE_MS", value)
