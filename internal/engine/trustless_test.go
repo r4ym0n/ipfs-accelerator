@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	chunker "github.com/ipfs/boxo/chunker"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
 	unixfs "github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
@@ -153,6 +155,24 @@ func TestImportUnixFSMatchesKuboMultiBlockNonRawLeaves(t *testing.T) {
 				t.Fatal(got, len(found))
 			}
 		})
+	}
+}
+
+func TestImportUnixFSCopiesRepeatedRawLeaves(t *testing.T) {
+	chunkA := bytes.Repeat([]byte{7}, int(chunker.DefaultBlockSize))
+	chunkB := bytes.Repeat([]byte{9}, 1024)
+	body := append(append(append([]byte(nil), chunkA...), chunkA...), chunkB...)
+	_, found, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(found) != 3 {
+		t.Fatalf("expected root plus two distinct leaves, got %d", len(found))
+	}
+	for c, b := range found {
+		if c.Type() == cid.Raw && cap(b.RawData()) != len(b.RawData()) {
+			t.Fatalf("raw leaf retains original body backing array: len=%d cap=%d", len(b.RawData()), cap(b.RawData()))
+		}
 	}
 }
 

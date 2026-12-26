@@ -278,6 +278,42 @@ func importFlatUnixFSBlocks(body []byte, prefix cid.Prefix, rawLeaves bool) (cid
 	if err := root.SetCidBuilder(prefix); err != nil {
 		return cid.Undef, nil, true, err
 	}
+	// Raw leaf blocks normally share the large body backing array. That is
+	// memory-neutral when every leaf is distinct because the cache retains all
+	// chunks and accounts their full length. Once identical chunks collapse in
+	// the found map, however, retaining only a subslice can keep the complete
+	// body alive while charging only the deduplicated bytes. Copy all leaves in
+	// that rare case so copycat memory stays within its accounted budget.
+	if rawLeaves {
+		seen := map[cid.Cid]bool{}
+		duplicated := false
+		for _, leaf := range leaves {
+			if leaf.err == nil {
+				if seen[leaf.node.Cid()] {
+					duplicated = true
+					break
+				}
+				seen[leaf.node.Cid()] = true
+			}
+		}
+		if duplicated {
+			for index, leaf := range leaves {
+				if leaf.err != nil {
+					continue
+				}
+				data := append([]byte(nil), leaf.node.RawData()...)
+				b, err := blocks.NewBlockWithCid(data, leaf.node.Cid())
+				if err != nil {
+					return cid.Undef, nil, true, err
+				}
+				node, err := dag.DecodeRawBlock(b)
+				if err != nil {
+					return cid.Undef, nil, true, err
+				}
+				leaves[index].node = node
+			}
+		}
+	}
 	fs := unixfs.NewFSNode(unixfs.TFile)
 	found := map[cid.Cid]blocks.Block{}
 	for index, leaf := range leaves {
