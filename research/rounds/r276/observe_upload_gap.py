@@ -136,22 +136,22 @@ class IPNIScanner(threading.Thread):
             if not self.stop_event.is_set():
                 pool.submit(self.scan_entries, *job)
 
-    def queue_ad_retry(self, key, depth):
+    def queue_ad_retry(self, key, depth, limit):
         with self.lock:
             if key in self.retry_ad_keys:
                 return
             self.retry_ad_keys.add(key)
-            self.retry_ads.append((key, depth))
-        self.emit_event("ad_retry", key=key, depth=depth)
+            self.retry_ads.append((key, depth, limit))
+        self.emit_event("ad_retry", key=key, depth=depth, limit=limit)
 
     def submit_ad_retries(self, pool):
         with self.lock:
             jobs = list(self.retry_ads)
             self.retry_ads.clear()
             self.retry_ad_keys.clear()
-        for key, depth in jobs:
+        for key, depth, limit in jobs:
             if not self.stop_event.is_set():
-                self.scan_ad_chain(pool, key, depth, depth + self.steady_depth)
+                self.scan_ad_chain(pool, key, depth, limit)
 
     def scan_entries(self, ad_key, entries_key, depth, ad_modified_ms=0):
         key = entries_key
@@ -216,7 +216,7 @@ class IPNIScanner(threading.Thread):
             except Exception as exc:  # noqa: BLE001
                 self.stats["errors"] += 1
                 self.emit_event("ad_error", key=key, depth=depth, reason=safe_error(exc))
-                self.queue_ad_retry(key, depth)
+                self.queue_ad_retry(key, depth, limit)
                 break
             scan_time_ms, scan_mono_ns = now_row_time()
             if ad.get("Provider") != PROVIDER:
