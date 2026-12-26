@@ -2,27 +2,25 @@ package engine
 
 import (
 	"context"
-	blocks "github.com/ipfs/go-block-format"
-	"github.com/ipfs/go-cid"
 	"io"
 	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
+
+	blocks "github.com/ipfs/go-block-format"
+	"github.com/ipfs/go-cid"
 )
 
 type rawFallback struct {
-	host       string
-	reserve    func(context.Context) bool
-	whole      bool
-	wholeLimit int
-	leaf       bool
-	log        *slog.Logger
-	client     *http.Client
-	slots      chan struct{}
-	stopped    atomic.Bool
-	store      func(context.Context, blocks.Block) error
-	delay      time.Duration
+	host    string
+	reserve func(context.Context) bool
+	log     *slog.Logger
+	client  *http.Client
+	slots   chan struct{}
+	stopped atomic.Bool
+	store   func(context.Context, blocks.Block) error
+	delay   time.Duration
 }
 
 func newFallback() *rawFallback {
@@ -30,11 +28,6 @@ func newFallback() *rawFallback {
 		client: &http.Client{Transport: &http.Transport{DisableCompression: true, MaxConnsPerHost: 2, IdleConnTimeout: 30 * time.Second},
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 3 * time.Second},
 		slots: make(chan struct{}, 2), delay: 1500 * time.Millisecond}
-}
-
-func fallbackDelayFromEnv() (time.Duration, error) {
-	n, err := envBoundedInt("GATEWAY_FILEBASE_FALLBACK_MS", 1500, 0, 4000)
-	return time.Duration(n) * time.Millisecond, err
 }
 
 // Never substitute a DAG root's encoded bytes for a UnixFS file.
@@ -61,34 +54,13 @@ func singleFile(c cid.Cid, data []byte) ([]byte, blocks.Block) {
 }
 
 func (f *rawFallback) get(ctx context.Context, c cid.Cid) ([]byte, string) {
-	return f.read(ctx, c, nil)
-}
-func (f *rawFallback) read(ctx context.Context, c cid.Cid, plan *flatPlan) ([]byte, string) {
-	return f.readQueued(ctx, c, plan, 0)
-}
-func (f *rawFallback) readQueued(ctx context.Context, c cid.Cid, plan *flatPlan, wait time.Duration) ([]byte, string) {
 	if f.stopped.Load() {
 		return nil, "disabled"
 	}
 	select {
 	case f.slots <- struct{}{}:
 	default:
-		if wait <= 0 {
-			return nil, "busy"
-		}
-		timer := time.NewTimer(wait)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return nil, "canceled"
-		case <-timer.C:
-			return nil, "busy"
-		case f.slots <- struct{}{}:
-		}
-		if f.stopped.Load() || ctx.Err() != nil {
-			<-f.slots
-			return nil, "disabled"
-		}
+		return nil, "busy"
 	}
 	release := true
 	defer func() {
@@ -96,36 +68,12 @@ func (f *rawFallback) readQueued(ctx context.Context, c cid.Cid, plan *flatPlan,
 			<-f.slots
 		}
 	}()
-	data, reason := f.download(ctx, c, plan)
+	data, reason := f.download(ctx, c)
 	if reason != "" {
 		return nil, reason
 	}
-	if plan != nil {
-		if !plan.verify(data) {
-			return nil, "file_invalid"
-		}
-		return data, "file_verified"
-	}
 	body, b := singleFile(c, data)
 	if b == nil {
-		if f.whole && f.wholeLimit > 0 && c.Type() == cid.DagProtobuf && len(data) <= maxBytes && supported(c) {
-			// A raw root alone is never delivered as an image. planFile validates
-			// its hash, size, link types and lengths before any second GET.
-			root, err := blocks.NewBlockWithCid(data, c)
-			if err == nil {
-				temp := flight{progress: []blocks.Block{root}}
-				if flat := temp.planFile(c, f.wholeLimit); flat != nil {
-					file, why := f.download(ctx, c, flat)
-					if why != "" {
-						return nil, why
-					}
-					if !flat.verify(file) {
-						return nil, "file_invalid"
-					}
-					return file, "root_and_file_verified"
-				}
-			}
-		}
 		return nil, "invalid_or_multiblock"
 	}
 	if f.store != nil {
@@ -142,35 +90,26 @@ func (f *rawFallback) readQueued(ctx context.Context, c cid.Cid, plan *flatPlan,
 	return body, "ok"
 }
 
-// The caller holds exactly one admission slot, even when a verified root
-// permits a second request for its file. Every paid request reserves separately.
-func (f *rawFallback) download(ctx context.Context, c cid.Cid, plan *flatPlan) ([]byte, string) {
+// The caller holds exactly one admission slot. Every paid request reserves separately.
+func (f *rawFallback) download(ctx context.Context, c cid.Cid) ([]byte, string) {
 	if ctx.Err() != nil {
 		return nil, "canceled"
 	}
 	if f.stopped.Load() {
 		return nil, "disabled"
 	}
-	url := "https://ipfs.filebase.io/ipfs/" + c.String()
-	if f.host != "" {
-		if f.reserve == nil || !f.reserve(ctx) {
-			return nil, "budget"
-		}
-		url = "https://" + f.host + "/ipfs/" + c.String()
+	if f.host == "" {
+		return nil, "disabled"
 	}
-	limit := int64(maxBytes)
-	if plan == nil {
-		url += "?format=raw"
-	} else {
-		limit = int64(plan.size)
+	if f.reserve == nil || !f.reserve(ctx) {
+		return nil, "budget"
 	}
+	url := "https://" + f.host + "/ipfs/" + c.String() + "?format=raw"
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, "request"
 	}
-	if plan == nil {
-		req.Header.Set("Accept", "application/vnd.ipld.raw")
-	}
+	req.Header.Set("Accept", "application/vnd.ipld.raw")
 	req.Header.Set("User-Agent", "ipfs-accelerator/0.4")
 	res, err := f.client.Do(req)
 	if err != nil {
@@ -188,10 +127,10 @@ func (f *rawFallback) download(ctx context.Context, c cid.Cid, plan *flatPlan) (
 	default:
 		return nil, "miss"
 	}
-	if res.ContentLength > limit || res.Header.Get("Content-Range") != "" {
+	if res.ContentLength > int64(maxBytes) || res.Header.Get("Content-Range") != "" {
 		return nil, "invalid"
 	}
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(maxBytes)+1))
 	if err != nil || res.Trailer.Get("X-Stream-Error") != "" {
 		return nil, "read"
 	}

@@ -52,7 +52,7 @@ def run():
              pinata=features['gateway']['pinata_http'],preheat=features['preheat']['logo_target']=='unified')
         read_port = int(os.getenv('GATEWAY_PORT','18080'))
         commands['engine'].extend(['-gateway',gate,'-gateway-port',str(read_port)])
-        emit('gateway_enabled',max_file_mib=int(os.getenv('GATEWAY_MAX_FILE_MB','4')),leaf_fallback=os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',filebase_fallback=os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',bind=os.getenv('GATEWAY_BIND','127.0.0.1'),port=read_port)
+        emit('gateway_enabled',max_file_mib=int(os.getenv('GATEWAY_MAX_FILE_MB','4')),filebase_fallback=os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',bind=os.getenv('GATEWAY_BIND','127.0.0.1'),port=read_port)
     if (os.getenv('ENABLE_FEED') == '1' and os.getenv('INTAKE_BSC_ENABLED') == '1'
             and os.getenv('INTAKE_BSC_NEWBLOCK_ENABLED') == '1'):
         commands['blockfeed'] = ['/app/bsc-blockfeed', '--target', os.environ['INTAKE_BSC_NEWBLOCK_TARGET'],

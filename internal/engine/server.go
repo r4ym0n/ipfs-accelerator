@@ -118,16 +118,6 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 	})
 	pool.pins = pins
 	var warmPaths *pathWarmer
-	var fallback *rawFallback
-	warmDAGHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
-	if warmDAGHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
-		fallback = newFallback()
-		delay, err := fallbackDelayFromEnv()
-		if err != nil {
-			return nil, nil, err
-		}
-		fallback.delay = delay
-	}
 	var download func(downloadSpec) func(*flight)
 	download = func(spec downloadSpec) func(*flight) {
 		c, limit, metadata, readGateway, upstream := spec.CID, spec.Limit, spec.Metadata, spec.ReadGateway, spec.Upstream
@@ -149,9 +139,6 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					case <-f.ready:
 						return errWritebackClosed
 					default:
-					}
-					if (gateway != "" || warmDAGHTTP) && c.Type() == cid.DagProtobuf {
-						f.noteBlock(b)
 					}
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
@@ -175,11 +162,6 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
 					}, observe)
-				if fetchErr != nil && warmDAGHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
-					if restored, e := f.recoverFlat(ctx, fallback, c, limit, publish); e == nil {
-						return restored, "filebase_http", nil
-					}
-				}
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 			if spec.Pin && f.err == nil && f.writeErr == nil {
@@ -283,20 +265,10 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		paths.load = newPaths(n, public).load
 		public.paths = paths
 	}
-	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
-		public.fallback = fallback
-		public.fallback.log = public.log
-		public.fallback.wholeLimit = public.limit
-		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
-		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
-		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
-	}
 	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
 		public.pinata = pinataFallback(path)
 		if public.pinata != nil {
 			public.pinata.log = public.log
-			public.pinata.whole = public.fallback != nil && public.fallback.whole
-			public.pinata.wholeLimit = public.limit
 			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
 		}
 		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
@@ -334,8 +306,6 @@ type flight struct {
 	priority     priority
 	ready        chan struct{}
 	writeErr     error
-	progressMu   sync.Mutex
-	progress     []blocks.Block
 	blocks       []blocks.Block
 	done         chan struct{}
 	started      time.Time

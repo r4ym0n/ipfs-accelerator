@@ -342,10 +342,10 @@ func TestPipelineAccountsVerifiedDAGAfterReaddFallback(t *testing.T) {
 	if f.err != nil || f.writeErr != nil || f.bytes.Load() != verifiedBytes {
 		t.Fatalf("%v/%v bytes=%d want=%d", f.err, f.writeErr, f.bytes.Load(), verifiedBytes)
 	}
-	if len(f.progress) != len(want) {
-		t.Fatalf("progress=%d want=%d", len(f.progress), len(want))
+	if len(f.blocks) != len(want) {
+		t.Fatalf("blocks=%d want=%d", len(f.blocks), len(want))
 	}
-	for _, b := range f.progress {
+	for _, b := range f.blocks {
 		if want[b.Cid()] == nil {
 			t.Fatalf("speculative block retained %s", b.Cid())
 		}

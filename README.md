@@ -18,7 +18,7 @@
 
 同源 A/B 测速见[部署说明](deploy/production/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
 
-同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/production/README.md)。
+同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 允许 demand 冷读把 CID 发给公共 Filebase，并从下载开始参与 trustless 竞速，仅适用于允许披露的公开内容。详见[配置和限制](deploy/production/README.md)。
 
 可选只读 Gateway。设置 `APP_MODE=gateway` 或 `APP_MODE=full` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 8，可设为 1–16 MiB，超限自动走 Kubo 流式响应。KUBO_GATEWAY 仍指向原 Kubo。只读入口默认 GATEWAY_BIND=127.0.0.1，若改为 0.0.0.0，请先限制允许访问的来源。详见[范围和回退](deploy/production/README.md)。
 

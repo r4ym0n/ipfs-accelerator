@@ -139,18 +139,6 @@ def test_gateway_settings(monkeypatch):
     monkeypatch.setenv('ENABLE_GATEWAY','0')
     settings.config()
 
-def test_leaf_requires_filebase(monkeypatch):
-    monkeypatch.setenv('IPFS_API','http://127.0.0.1:5001')
-    monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:8080')
-    monkeypatch.setenv('ENABLE_LEAF_FALLBACK','1')
-    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK','0')
-    with pytest.raises(settings.ConfigError) as exc:
-        settings.config()
-    assert any(x['reason']=='missing_filebase' for x in exc.value.issues)
-    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK','1')
-    settings.config()
-
-
 def test_gateway_size(monkeypatch):
     monkeypatch.setenv('IPFS_API','http://127.0.0.1:9951')
     monkeypatch.setenv('IPFS_GATEWAY','http://127.0.0.1:9980')
@@ -179,17 +167,6 @@ def test_copycat_cache_settings(monkeypatch):
         settings.config()
     monkeypatch.setenv('METADATA_CACHE_ENTRIES', '10000')
     monkeypatch.setenv('ENABLE_GATEWAY', '1')
-    monkeypatch.setenv('ENABLE_FILEBASE_FALLBACK', '1')
-    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '800')
-    settings.config()
-    assert settings.effective_features()['gateway']['filebase_delay_ms'] == 800
-    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '4001')
-    with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
-        settings.config()
-    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '1_500')
-    with pytest.raises(settings.ConfigError, match='GATEWAY_FILEBASE_FALLBACK_MS'):
-        settings.config()
-    monkeypatch.setenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')
     monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5000')
     settings.config()
     assert settings.effective_features()['gateway']['read_deadline_ms'] == 5000

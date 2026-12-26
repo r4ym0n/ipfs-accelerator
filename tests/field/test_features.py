@@ -29,21 +29,20 @@ def test_default_and_shared(configured):
 def test_unified_without_feed(configured):
     x = configured(ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1', ENABLE_GATEWAY='1',
                    ACQ_LOGO_PREWARM_ENABLED='1', ENABLE_PINATA='1', PINATA_HOST='example.mypinata.cloud',
-                   PINATA_RPM='0', ENABLE_DAG_HTTP='1')
+                   PINATA_RPM='0')
     assert x['gateway']['ipfs_v2'] and not x['gateway']['pinata_http']
     assert x['preheat'] == dict(ads=True, sources=[], logo_target='off')
-    assert set(x['inactive']) == {'ACQ_LOGO_PREWARM_ENABLED', 'ENABLE_PINATA', 'ENABLE_DAG_HTTP'}
+    assert set(x['inactive']) == {'ACQ_LOGO_PREWARM_ENABLED', 'ENABLE_PINATA'}
     assert 'mypinata' not in str(x)
 
 
 def test_combined_routes(configured):
     x = configured(ENABLE_GATEWAY='1', INTAKE_BSC_ENABLED='1', INTAKE_BSC_FLAP_WSS_ENDPOINT='', ACQ_LOGO_PREWARM_ENABLED='1',
                    IPFS_ACCELERATION_MODE='aggressive', ENABLE_PINATA='1',
-                   PINATA_HOST='example.mypinata.cloud', ENABLE_FILEBASE_FALLBACK='1',
-                   ENABLE_DAG_HTTP='1', ENABLE_LEAF_FALLBACK='1')
+                   PINATA_HOST='example.mypinata.cloud', ENABLE_FILEBASE_FALLBACK='1')
     assert x['preheat'] == dict(sources=['pumpdev', 'flap_rpc'], ads=False, logo_target='unified')
     assert x['gateway'] == dict(mode='aggressive', pinata_raw=False, ipfs_v2=True, pinata_http=True,
-                                filebase_http=True, filebase_delay_ms=1500, read_deadline_ms=5000, leaf=True, dag_http=True)
+                                filebase_http=True, read_deadline_ms=5000)
     assert not x['inactive']
 
 
@@ -54,7 +53,7 @@ def test_legacy_target(configured):
 
 
 @pytest.mark.parametrize('name,value', [('IMAGE_PREFETCH_MB', '17'), ('IMAGE_PREFETCH_MB', '04'),
-                                        ('ENABLE_DAG_HTTP', 'true'), ('ENABLE_DAG_BATCH', 'yes'),
+                                        ('ENABLE_DAG_BATCH', 'yes'),
                                         ('INTAKE_UNBOUND_RATE_PER_SEC', '1001'), ('INTAKE_UNBOUND_BURST', '0')])
 def test_invalid_engine_config(configured, name, value):
     with pytest.raises(settings.ConfigError) as err:

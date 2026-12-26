@@ -48,12 +48,14 @@ func TestSharedReadCancellation(t *testing.T) {
 	}))
 	defer up.Close()
 	g, _ := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
-	g.fallback = newFallback()
-	g.fallback.delay = 25 * time.Millisecond
+	g.pinata = newFallback()
+	g.pinata.delay = 25 * time.Millisecond
+	g.pinata.host = "test.mypinata.cloud"
+	g.pinata.reserve = func(context.Context) bool { return true }
 	ready := make(chan struct{}, 2)
 	release := make(chan struct{})
-	g.fallback.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "ipfs.filebase.io" || req.URL.Path != path || req.URL.RawQuery != "format=raw" || req.Header.Get("Authorization") != "" {
+	g.pinata.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "test.mypinata.cloud" || req.URL.Path != path || req.URL.RawQuery != "format=raw" || req.Header.Get("Authorization") != "" {
 			t.Error("unexpected request")
 		}
 		external.Add(1)
@@ -105,7 +107,7 @@ func TestSharedReadCancellation(t *testing.T) {
 	close(release)
 	for range 8 {
 		w := <-result
-		if w.Code != 200 || w.Body.String() != "complete" || w.Header().Get("X-Accelerator-Winner") != "filebase" {
+		if w.Code != 200 || w.Body.String() != "complete" || w.Header().Get("X-Accelerator-Winner") != "pinata" {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
@@ -118,6 +120,8 @@ func TestFallbackLimits(t *testing.T) {
 	c := dag.NewRawNode([]byte("good")).Cid()
 	for _, code := range []int{200, 301, 401, 403, 429} {
 		f := newFallback()
+		f.host = "test.mypinata.cloud"
+		f.reserve = func(context.Context) bool { return true }
 		var count int
 		f.client.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
 			count++
@@ -133,52 +137,11 @@ func TestFallbackLimits(t *testing.T) {
 		}
 	}
 	f := newFallback()
+	f.host = "test.mypinata.cloud"
+	f.reserve = func(context.Context) bool { return true }
 	f.slots <- struct{}{}
 	f.slots <- struct{}{}
 	if _, s := f.get(context.Background(), c); s != "busy" {
 		t.Fatal(s)
-	}
-}
-
-func TestSkipRedundantRoot(t *testing.T) {
-	b := dag.NewRawNode([]byte("root"))
-	up := httptest.NewServer(http.NotFoundHandler())
-	defer up.Close()
-	f := &flight{started: time.Now(), done: make(chan struct{}), err: io.ErrUnexpectedEOF}
-	f.bytes.Store(4)
-	close(f.done)
-	g, _ := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_warm" })
-	g.fallback = newFallback()
-	g.fallback.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
-		t.Error("repeated known root")
-		return nil, io.ErrUnexpectedEOF
-	})
-	w := httptest.NewRecorder()
-	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
-	if w.Code != 404 {
-		t.Fatal(w.Code)
-	}
-}
-
-func TestFallbackDelayFromEnv(t *testing.T) {
-	for _, x := range []struct {
-		value string
-		want  time.Duration
-		bad   bool
-	}{
-		{"", 1500 * time.Millisecond, false},
-		{"500", 500 * time.Millisecond, false},
-		{"0", 0, false},
-		{"4001", 0, true},
-	} {
-		t.Run("value_"+x.value, func(t *testing.T) {
-			if x.value != "" {
-				t.Setenv("GATEWAY_FILEBASE_FALLBACK_MS", x.value)
-			}
-			got, err := fallbackDelayFromEnv()
-			if (err != nil) != x.bad || (!x.bad && got != x.want) {
-				t.Fatal(got, err)
-			}
-		})
 	}
 }
