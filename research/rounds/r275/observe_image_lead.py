@@ -201,6 +201,40 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
             "elapsed_ms": (time.monotonic_ns() - start_ns) / 1e6,
         })
 
+    def validate(item):
+        body = item["body"]
+        if item["status"] != 200 or not body:
+            return None, "", item["transport_error"] or "http_status"
+        try:
+            if len(body) > max_bytes + 1024:
+                raise ValueError("metadata_too_large")
+            if item.get("raw_block"):
+                if not verify_block(parsed, body):
+                    raise ValueError("hash_mismatch")
+                if codec == CODEC_RAW:
+                    content = body
+                else:
+                    content = single_block_unixfs_content(body)
+                    if content is None:
+                        raise ValueError("unsupported_multiblock_or_layout")
+            elif codec == CODEC_RAW:
+                if not verify_block(parsed, body):
+                    raise ValueError("hash_mismatch")
+                content = body
+            else:
+                if not verify_block(parsed, small_unixfs_node(body)):
+                    raise ValueError("unsupported_multiblock_or_layout")
+                content = body
+            if len(content) > max_bytes:
+                raise ValueError("metadata_too_large")
+            metadata = json.loads(content.decode("utf-8", "strict"))
+            image = metadata.get("image", "") if isinstance(metadata, dict) else ""
+            if not isinstance(image, str) or not image.strip():
+                raise ValueError("metadata_no_image")
+            return content, image.strip(), ""
+        except Exception as exc:  # noqa: BLE001
+            return None, "", str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__
+
     for host, raw_block in endpoints:
         threading.Thread(target=one, args=(host, raw_block), daemon=True).start()
     selected = None
@@ -211,7 +245,14 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
             item = results.get(timeout=0.05)
         except queue.Empty:
             continue
-        if item["status"] == 200 and item["body"]:
+        content, image, validation_error = validate(item)
+        done_ms, done_ns = now_row_time()
+        item["metadata_content"] = content
+        item["metadata_image"] = image
+        item["validation_error"] = validation_error
+        item["validation_done_ms"] = done_ms
+        item["validation_done_ns"] = done_ns
+        if content is not None and image:
             selected = item
             break
         failures.append(item)
@@ -219,53 +260,27 @@ def fetch_verified_metadata(cid, timeout=8, max_bytes=16384):
         selected = failures[0] if failures else {
             "host": "race", "status": 0, "transport_error": "race_timeout", "body": b"",
             "elapsed_ms": (time.monotonic_ns() - start_ns) / 1e6,
+            "validation_error": "race_timeout",
+            "validation_done_ms": 0, "validation_done_ns": time.monotonic_ns(),
         }
-    status = selected["status"]
-    transport_error = selected["transport_error"]
     body = selected["body"]
-    download_ns = time.monotonic_ns()
+    download_ns = start_ns + int(selected["elapsed_ms"] * 1e6)
+    done_ns = selected["validation_done_ns"]
     row = {
-        "status": status, "transport_error": transport_error, "bytes": len(body),
-        "download_ms": (download_ns - start_ns) / 1e6, "transport": selected["host"],
+        "status": selected["status"], "transport_error": selected["transport_error"], "bytes": len(body),
+        "download_ms": selected["elapsed_ms"], "transport": selected["host"],
     }
-    if status != 200 or not body:
-        row["error"] = transport_error or "http_status"
+    content = selected.get("metadata_content")
+    image = selected.get("metadata_image") or ""
+    if content is None or not image:
+        row["error"] = selected.get("validation_error") or selected["transport_error"] or "http_status"
         return row
-    try:
-        if len(body) > max_bytes + 1024:
-            raise ValueError("metadata_too_large")
-        if selected.get("raw_block"):
-            if not verify_block(parsed, body):
-                raise ValueError("hash_mismatch")
-            if codec == CODEC_RAW:
-                content = body
-            else:
-                content = single_block_unixfs_content(body)
-                if content is None:
-                    raise ValueError("unsupported_multiblock_or_layout")
-        elif codec == CODEC_RAW:
-            if not verify_block(parsed, body):
-                raise ValueError("hash_mismatch")
-            content = body
-        else:
-            if not verify_block(parsed, small_unixfs_node(body)):
-                raise ValueError("unsupported_multiblock_or_layout")
-            content = body
-        if len(content) > max_bytes:
-            raise ValueError("metadata_too_large")
-        metadata = json.loads(content.decode("utf-8", "strict"))
-        image = metadata.get("image", "") if isinstance(metadata, dict) else ""
-        if not isinstance(image, str) or not image.strip():
-            raise ValueError("metadata_no_image")
-        done_ms, done_ns = now_row_time()
-        row.update({
-            "validated": True, "image": image.strip(), "metadata_bytes": len(content),
-            "validate_ms": (done_ns - download_ns) / 1e6,
-            "total_ms": (done_ns - start_ns) / 1e6,
-            "validated_mono_ns": done_ns, "validated_time_ms": done_ms,
-        })
-    except Exception as exc:  # noqa: BLE001
-        row["error"] = str(exc)[:120] if isinstance(exc, ValueError) else type(exc).__name__
+    row.update({
+        "validated": True, "image": image, "metadata_bytes": len(content),
+        "validate_ms": (done_ns - download_ns) / 1e6,
+        "total_ms": (done_ns - start_ns) / 1e6,
+        "validated_mono_ns": done_ns, "validated_time_ms": selected["validation_done_ms"],
+    })
     return row
 
 

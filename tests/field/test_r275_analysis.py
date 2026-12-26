@@ -66,3 +66,39 @@ def test_observer_error_redacts_endpoint_secret_variants():
 def test_endpoint_with_key_preserves_fragment_position():
     url = observe_image_lead.endpoint_with_key("wss://example.test/path?x=1#frag", "key")
     assert url == "wss://example.test/path?x=1&api-key=key#frag"
+
+
+def test_metadata_race_waits_for_validated_response(monkeypatch):
+    import hashlib
+    import time
+    content = json.dumps({"name": "n", "symbol": "s", "image": "ipfs://image"}, separators=(",", ":")).encode()
+    mh = bytes([1, 0x55, 0x12, 0x20]) + hashlib.sha256(content).digest()
+    cid = "b" + base64.b32encode(mh).decode().lower().rstrip("=")
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, limit=-1):
+            return self.body[:limit if limit >= 0 else None]
+
+    def open_url(request, timeout=0):
+        host = request.full_url.split("/")[2]
+        if host == "gateway-v3.pinata.cloud":
+            time.sleep(0.05)
+            return Response(content)
+        return Response(b"not the metadata")
+
+    monkeypatch.setattr(observe_image_lead.urllib.request, "urlopen", open_url)
+    result = observe_image_lead.fetch_verified_metadata(cid, timeout=1)
+    assert result["validated"] is True
+    assert result["transport"] == "gateway-v3.pinata.cloud"
+    assert result["image"] == "ipfs://image"
