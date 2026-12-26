@@ -24,21 +24,28 @@ def inline(b):
     return props.get(2)
 def unixfs_data_prefix(b):
     try:
-        tag,pos=f.read_varint(b,0)
-        if tag>>3!=1 or tag&7!=2:return b''
-        size,pos=f.read_varint(b,pos)
-        data=b[pos:pos+size]
-        tag,pos=f.read_varint(data,0)
-        while pos<len(data):
+        pos=0
+        while pos<len(b):
+            tag,pos=f.read_varint(b,pos)
             field,wire=tag>>3,tag&7
-            if wire==0:_,pos=f.read_varint(data,pos)
-            elif wire==2:
-                size,pos=f.read_varint(data,pos)
-                if field==2:return data[pos:pos+size]
+            if wire==0:_,pos=f.read_varint(b,pos)
+            elif wire!=2:return b''
+            else:
+                size,pos=f.read_varint(b,pos)
+                if field==1:
+                    data=b[pos:pos+size]
+                    tag,data_pos=f.read_varint(data,0)
+                    while data_pos<len(data):
+                        data_field,data_wire=tag>>3,tag&7
+                        if data_wire==0:_,data_pos=f.read_varint(data,data_pos)
+                        elif data_wire==2:
+                            data_size,data_pos=f.read_varint(data,data_pos)
+                            if data_field==2:return data[data_pos:data_pos+data_size]
+                            data_pos+=data_size
+                        else:return b''
+                        if data_pos>=len(data):break
+                        tag,data_pos=f.read_varint(data,data_pos)
                 pos+=size
-            else:return b''
-            if pos>=len(data):break
-            tag,pos=f.read_varint(data,pos)
     except (ValueError,IndexError,OverflowError):
         return b''
     return b''

@@ -200,6 +200,9 @@ def test_probe_image_prefix_kind_handles_truncated_unixfs_data():
     block = b'\x0a' + varint(len(unixfs)) + unixfs
     assert ads.probe.image_prefix_kind(block) == 'pb'
     assert ads.probe.image_prefix_kind(block[:20]) == 'pb'
+    link = b'\x12' + varint(34) + b'\x01\x55\x12\x20' + b'0' * 32
+    linked_first = link + b'\x0a' + varint(len(unixfs)) + unixfs
+    assert ads.probe.image_prefix_kind(linked_first) == 'pb'
     assert ads.probe.image_prefix_kind(b'not an image') == ''
 
 
