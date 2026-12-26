@@ -665,7 +665,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			}
 		case data := <-fallback:
 			fallback = nil
-			maybeLeafHedge()
 			if data != nil && len(data) <= g.limit {
 				if g.obs != nil {
 					g.obs.fallbackWon.WithLabelValues("filebase").Inc()
@@ -674,6 +673,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				out.winner = "filebase"
 				return
 			}
+			maybeLeafHedge()
 		}
 	}
 }
