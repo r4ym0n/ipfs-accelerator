@@ -49,7 +49,7 @@
 
 | source | 默认 | 配置 | 输出 / trust | token 绑定 | 说明 |
 |---|---|---|---|---:|---|
-| 固定公共 Pinata advertisement 扫描 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1`；高级调优 `INTAKE_IPNI_BACKFILL_ADS`、`INTAKE_IPNI_PROBE_WORKERS`、`INTAKE_IPNI_PROBE_RATE_PER_SEC`、`INTAKE_IPNI_PROBE_QUEUE_ENTRIES`、`INTAKE_IPNI_ENTRY_CACHE_ENTRIES`、`INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata `/head` ad chain，启动有界回补并把首次见到的 sha2-256 entries fresh-first 全量排队探测；只做有界分类/验证，429 冷却，HTTP 404 可经预连 Pinata Bitswap 兜底；已验证单块 metadata 写回是显式过渡优化 |
+| 固定公共 Pinata advertisement 扫描 | full/preheat 默认开 | `INTAKE_IPNI_ENABLED=1`；高级调优 `INTAKE_IPNI_BACKFILL_ADS`、`INTAKE_IPNI_PROBE_WORKERS`、`INTAKE_IPNI_PROBE_RATE_PER_SEC`、`INTAKE_IPNI_PROBE_QUEUE_ENTRIES`、`INTAKE_IPNI_ENTRY_CACHE_ENTRIES`、`INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED` | `metadata` 或 `image` / `speculative` | 否 | 不是通用 IPNI endpoint 配置；当前固定跟随公共 Pinata `/head` ad chain，启动有界回补并把首次见到的 sha2-256 entries fresh-first 全量排队探测；只做有界分类/验证，429 冷却，HTTP 404 可经预连 Pinata Bitswap 兜底；已验证单块 metadata 写回是显式过渡优化；R272 实测少数事件可分钟级提前发现 image CID，但噪声/队列成本高 |
 | Bitswap wantfeed | 关，小范围实验 | `INTAKE_WANTFEED_ENABLED=1`；可选 `ENGINE_OBSERVE_PEERS` / `ENGINE_DYNAMIC_PEERS` | `unknown/hint` | 否 | 读取入站非 cancel want-block/want-have 的 exact CID；只观察，不响应 want、不 push、不证明对端持有 |
 
 `ENGINE_PEERS` / `ENGINE_EXTRA_PEERS` 是取块 peer，不是第一层 CID 发现源；Pinata/Filebase gateway 是下载 fallback，也不是第一层 source。
