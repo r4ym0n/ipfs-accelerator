@@ -21,23 +21,30 @@ func (f *flight) recoverFlat(ctx context.Context, fb *rawFallback, root cid.Cid,
 	if reason != "file_verified" {
 		return nil, errors.New(reason)
 	}
-	found := map[cid.Cid]blocks.Block{}
+	available := map[cid.Cid]blocks.Block{}
 	f.progressMu.Lock()
 	for _, b := range f.progress {
-		found[b.Cid()] = b
+		available[b.Cid()] = b
 	}
 	f.progressMu.Unlock()
+	found := map[cid.Cid]blocks.Block{root: available[root]}
 	offset := len(plan.prefix)
 	var missing []blocks.Block
 	for i, c := range plan.ids {
 		end := offset + int(plan.sizes[i])
 		if found[c] == nil {
-			b, e := blocks.NewBlockWithCid(leafBytes(c, body[offset:end]), c)
-			if e != nil {
-				return nil, e
+			var b blocks.Block
+			if available[c] != nil {
+				b = available[c]
+			} else {
+				var e error
+				b, e = blocks.NewBlockWithCid(leafBytes(c, body[offset:end]), c)
+				if e != nil {
+					return nil, e
+				}
+				missing = append(missing, b)
 			}
 			found[c] = b
-			missing = append(missing, b)
 		}
 		offset = end
 	}
