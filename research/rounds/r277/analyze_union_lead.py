@@ -115,15 +115,16 @@ def analyze(path, warmup=10, target_ms=500):
             "union_cid": bool(union_cid_ns),
             "union_cid_arm": union_cid_arm,
         }
-        for name, arm_row in (("chain", chain), ("ipni", ipni)):
+        for name, arm_row, image_id in (("chain", chain, chain_image_identity), ("ipni", ipni, ipni_image_identity)):
             ns = valid_ns(arm_row)
             if ns:
                 row[name + "_validated_mono_ns"] = ns
-                row[name + "_before_pumpdev_ms"] = round((pump_t - ns) / 1e6, 3)
                 row[name + "_fetch_ms"] = round(arm_row.get("total_ms", 0), 3)
                 row[name + "_transport"] = arm_row.get("transport") or ""
-                if public_t:
-                    row[name + "_before_public_ms"] = round((public_t - ns) / 1e6, 3)
+                if image_id:
+                    row[name + "_before_pumpdev_ms"] = round((pump_t - ns) / 1e6, 3)
+                    if public_t:
+                        row[name + "_before_public_ms"] = round((public_t - ns) / 1e6, 3)
             elif arm_row:
                 row[name + "_error"] = arm_row.get("error") or arm_row.get("transport_error") or "missing"
         if ipni_image_ns:
