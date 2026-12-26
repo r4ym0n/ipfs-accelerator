@@ -108,6 +108,12 @@ def probe_entry_metadata(mh_hex, conn, timeout=4):
                               "Range": "bytes=0-" + str(MAX_PROBE_BYTES - 1)})
         response = conn.getresponse()
         row["status"] = response.status
+        content_range = response.getheader("Content-Range") or ""
+        if "/" in content_range:
+            try:
+                row["object_size"] = int(content_range.rsplit("/", 1)[1])
+            except ValueError:
+                pass
         body = response.read(MAX_PROBE_BYTES + 1)
     except Exception as exc:  # noqa: BLE001
         try:
@@ -127,7 +133,10 @@ def probe_entry_metadata(mh_hex, conn, timeout=4):
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     if not verify_block(decode_cid(raw_cid), body):
-        row["error"] = "unverified_prefix_or_hash"
+        if row["status"] == 206 and row.get("object_size", 0) > len(body):
+            row["error"] = "object_larger_than_probe"
+        else:
+            row["error"] = "unverified_prefix_or_hash"
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     kind, image, content = metadata_content_kind(body)
