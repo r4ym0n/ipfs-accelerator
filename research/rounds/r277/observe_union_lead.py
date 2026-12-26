@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import urllib.parse
+import urllib.request
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 sys.path.insert(0, ROOT + "/services/fetchd/src")
@@ -93,6 +94,28 @@ def metadata_content_kind(block):
     return kind, image.strip(), content
 
 
+def fetch_filebase_prefix(cid, timeout=4):
+    """Best-effort public-gateway fallback for gateway-v3 replication lag."""
+    url = "https://ipfs.filebase.io/ipfs/" + cid
+    request = urllib.request.Request(url, headers={
+        "User-Agent": "ipfs-accelerator-r277/1",
+        "Range": "bytes=0-" + str(MAX_PROBE_BYTES - 1),
+    })
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read(MAX_PROBE_BYTES + 1)
+            content_range = response.headers.get("Content-Range") or ""
+            size = 0
+            if "/" in content_range:
+                try:
+                    size = int(content_range.rsplit("/", 1)[1])
+                except ValueError:
+                    pass
+            return response.status, body, size, ""
+    except Exception as exc:  # noqa: BLE001
+        return getattr(exc, "code", 0) or 0, b"", 0, type(exc).__name__
+
+
 def probe_entry_metadata(mh_hex, conn, timeout=4):
     """Fetch and validate one entries multihash as a small metadata block."""
     start_ns = time.monotonic_ns()
@@ -124,6 +147,17 @@ def probe_entry_metadata(mh_hex, conn, timeout=4):
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     row["bytes"] = len(body)
+    if row["status"] == 404:
+        fb_status, fb_body, fb_size, fb_error = fetch_filebase_prefix(raw_cid, timeout)
+        row["fallback_status"] = fb_status
+        if fb_error:
+            row["fallback_error"] = fb_error
+        if fb_status in (200, 206) and fb_body:
+            row["transport"] = "ipfs.filebase.io"
+            row["status"] = fb_status
+            row["object_size"] = fb_size
+            body = fb_body
+            row["bytes"] = len(body)
     if row["status"] not in (200, 206) or not body:
         row["error"] = "http_status"
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
