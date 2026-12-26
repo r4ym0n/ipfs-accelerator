@@ -47,6 +47,8 @@ def load(path):
                 and r.get("event") == "end"), {})
     scans = {}
     scan_rows = []
+    duplicate_scan_rows = []
+    duplicate_scans = {}
     ads = {}
     items = {}
     source_events = Counter()
@@ -56,6 +58,9 @@ def load(path):
             old = scans.get(row["mh"])
             if old is None or row.get("scan_mono_ns", 0) < old.get("scan_mono_ns", 0):
                 scans[row["mh"]] = row
+        elif row.get("type") == "ipni_entry_duplicate" and row.get("mh"):
+            duplicate_scan_rows.append(row)
+            duplicate_scans.setdefault(row["mh"], []).append(row)
         elif row.get("type") == "ipni_ad" and row.get("key"):
             old = ads.get(row["key"])
             if old is None or row.get("scan_mono_ns", 0) < old.get("scan_mono_ns", 0):
@@ -75,11 +80,11 @@ def load(path):
             if mono and mono < item["sources"].get(source, float("inf")):
                 item["sources"][source] = mono
                 item["time_ms"][source] = row.get("time_ms") or 0
-    return rows, start, end, items, scans, scan_rows, ads, source_events
+    return rows, start, end, items, scans, scan_rows, duplicate_scan_rows, duplicate_scans, ads, source_events
 
 
 def analyze(path, warmup=10, target_ms=500):
-    rows, start, end, items, scans, scan_rows, ads, source_events = load(path)
+    rows, start, end, items, scans, scan_rows, duplicate_scan_rows, duplicate_scans, ads, source_events = load(path)
     start_ns = start.get("mono_ns") or 0
     warm_ns = start_ns + warmup * 1e9 if start_ns else 0
     denominator = []
@@ -99,7 +104,17 @@ def analyze(path, warmup=10, target_ms=500):
         ad_ms = scan.get("ad_last_modified_ms") or ad.get("object_last_modified_ms") or 0
         scan_mono = scan.get("scan_mono_ns") or 0
         scan_wall = scan.get("scan_time_ms") or 0
-        object_ms = scan.get("object_last_modified_ms") or 0
+        object_scan = scan
+        if scan:
+            for duplicate in duplicate_scans.get(item["mh"], []):
+                old_ms = object_scan.get("object_last_modified_ms") or 0
+                dup_ms = duplicate.get("object_last_modified_ms") or 0
+                if dup_ms and (not old_ms or dup_ms < old_ms):
+                    object_scan = duplicate
+        object_ms = object_scan.get("object_last_modified_ms") or 0
+        object_ad_ms = (object_scan.get("ad_last_modified_ms") or
+                        ads.get(object_scan.get("ad") or "", {}).get("object_last_modified_ms") or 0)
+        first_object_ms = scan.get("object_last_modified_ms") or 0
         row = {
             "metadata_identity": item["identity"], "cid": item["cid"], "mh": item["mh"],
             "mint_count": len([x for x in item["mints"] if x]),
@@ -116,7 +131,10 @@ def analyze(path, warmup=10, target_ms=500):
                 "ipni_scan_mono_ns": scan_mono,
                 "ipni_scan_time_ms": scan_wall,
                 "ipni_object_last_modified_ms": object_ms,
+                "ipni_first_object_last_modified_ms": first_object_ms,
+                "ipni_object_oracle_from_duplicate": object_scan.get("type") == "ipni_entry_duplicate",
                 "ipni_ad_last_modified_ms": ad_ms,
+                "ipni_object_oracle_ad_last_modified_ms": object_ad_ms,
                 "ipni_ad_depth": scan.get("ad_depth"),
                 "ipni_page": scan.get("page"),
                 "ipni_entry_index": scan.get("entry_index"),
@@ -130,8 +148,8 @@ def analyze(path, warmup=10, target_ms=500):
             if ad_ms and pump_wall:
                 row["ad_modified_before_pumpdev_ms"] = round(pump_wall - ad_ms, 3)
                 row["scan_after_ad_modified_ms"] = round(scan_wall - ad_ms, 3)
-            if ad_ms and object_ms:
-                row["entry_to_ad_publish_ms"] = ad_ms - object_ms
+            if object_ad_ms and object_ms:
+                row["entry_to_ad_publish_ms"] = object_ad_ms - object_ms
         leads = [r for r in (row.get("scan_before_pumpdev_ms"), row.get("preprocessed_before_pumpdev_ms"))
                  if isinstance(r, (int, float))]
         if leads:
@@ -193,6 +211,7 @@ def analyze(path, warmup=10, target_ms=500):
         "denominator_unique_metadata_with_pumpdev": len(out_rows),
         "unique_metadata_observed": len(items),
         "ipni_first_seen_entry_rows": len(scan_rows),
+        "ipni_duplicate_entry_rows": len(duplicate_scan_rows),
         "source_observation_rows": dict(source_events),
         "all_metadata_cohort": cohort(out_rows, "all"),
         "first_use_within_window_cohort": cohort(first_rows, "first_use_within_window"),
