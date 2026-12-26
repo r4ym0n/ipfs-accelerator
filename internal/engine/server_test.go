@@ -72,28 +72,28 @@ func TestFlights(t *testing.T) {
 	if state != "start" {
 		t.Fatal(state)
 	}
-	for i := 1; i < 4; i++ {
+	for i := 1; i < 8; i++ {
 		p.start(key(byte(i)), false, false, run)
 	}
-	if _, s := p.start(key(4), false, false, run); s != "busy" {
+	if _, s := p.start(key(8), false, false, run); s != "busy" {
 		t.Fatal(s)
 	}
-	for i := 4; i < 6; i++ {
+	for i := 8; i < 10; i++ {
 		if _, s := p.start(key(byte(i)), true, false, run); s != "start" {
 			t.Fatal(s)
 		}
 	}
-	if _, s := p.start(key(6), true, false, run); s != "busy" {
+	if _, s := p.start(key(10), true, false, run); s != "busy" {
 		t.Fatal(s)
 	}
-	if _, s := p.start(key(6), true, true, run); s != "local_root" {
+	if _, s := p.start(key(10), true, true, run); s != "local_root" {
 		t.Fatal(s)
 	}
 	for range 32 {
 		if same, s := p.start(key(0), true, true, run); s != "join_warm" || same != f {
 			t.Fatal(s)
 		}
-		if _, s := p.start(key(5), true, false, run); s != "join_demand" {
+		if _, s := p.start(key(8), true, false, run); s != "join_demand" {
 			t.Fatal(s)
 		}
 	}
