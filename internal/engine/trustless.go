@@ -40,6 +40,82 @@ type warmHTTPCandidate struct {
 	name, base, mode string
 }
 
+// HTTPLaneTransfer counts response payload consumed by one trustless HTTP
+// candidate. Payload bytes are counted after any transport decoding; they are
+// for race duplication accounting, not exact wire-byte billing.
+type HTTPLaneTransfer struct {
+	Requests     int   `json:"requests"`
+	PayloadBytes int64 `json:"payload_bytes"`
+}
+
+type httpTransferStats struct {
+	mu    sync.Mutex
+	lanes map[string]HTTPLaneTransfer
+}
+
+type httpTransferStatsContextKey struct{}
+
+func newHTTPTransferStats() *httpTransferStats {
+	return &httpTransferStats{lanes: map[string]HTTPLaneTransfer{}}
+}
+
+func withHTTPTransferStats(ctx context.Context, stats *httpTransferStats) context.Context {
+	return context.WithValue(ctx, httpTransferStatsContextKey{}, stats)
+}
+
+func httpTransferStatsFrom(ctx context.Context) *httpTransferStats {
+	stats, _ := ctx.Value(httpTransferStatsContextKey{}).(*httpTransferStats)
+	return stats
+}
+
+func (s *httpTransferStats) request(lane string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	row := s.lanes[lane]
+	row.Requests++
+	s.lanes[lane] = row
+	s.mu.Unlock()
+}
+
+func (s *httpTransferStats) add(lane string, bytes int) {
+	if s == nil || bytes <= 0 {
+		return
+	}
+	s.mu.Lock()
+	row := s.lanes[lane]
+	row.PayloadBytes += int64(bytes)
+	s.lanes[lane] = row
+	s.mu.Unlock()
+}
+
+func (s *httpTransferStats) Snapshot() map[string]HTTPLaneTransfer {
+	out := map[string]HTTPLaneTransfer{}
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for lane, row := range s.lanes {
+		out[lane] = row
+	}
+	return out
+}
+
+type countingReadCloser struct {
+	io.ReadCloser
+	add func(int)
+}
+
+func (r *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		r.add(n)
+	}
+	return n, err
+}
+
 type warmHTTPResult struct {
 	blocks []blocks.Block
 	lane   string
@@ -191,10 +267,17 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 		req.Header.Set("Accept", "application/vnd.ipld.car")
 	}
 	req.Header.Set("User-Agent", "ipfs-accelerator/0.4")
+	stats := httpTransferStatsFrom(ctx)
+	if stats != nil {
+		stats.request(result.lane)
+	}
 	res, err := r.client.Do(req)
 	if err != nil {
 		result.err = err
 		return result
+	}
+	if stats != nil {
+		res.Body = &countingReadCloser{ReadCloser: res.Body, add: func(n int) { stats.add(result.lane, n) }}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {

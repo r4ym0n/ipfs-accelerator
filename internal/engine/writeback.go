@@ -103,10 +103,14 @@ func (f *flight) pipeline(ctx context.Context, c cid.Cid, fetch func(func(blocks
 	if f.transferStats != nil {
 		transfers = f.transferStats.Snapshot()
 	}
+	httpTransfers := map[string]HTTPLaneTransfer{}
+	if f.httpTransfers != nil {
+		httpTransfers = f.httpTransfers.Snapshot()
+	}
 	writeLog.Info("bitswap_writeback", "cid", c.String(), "origin", f.origin, "peer", peer,
 		"verified", err == nil, "result", directResult(err), "write_ok", f.writeErr == nil && err == nil, "written", written, "verified_written", f.bytes.Load(),
 		"fetch_ms", f.fetchTime.Milliseconds(), "total_ms", f.elapsed.Milliseconds(),
-		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds(), "transfers", transfers)
+		"after_fetch_ms", (f.elapsed - f.fetchTime).Milliseconds(), "transfers", transfers, "http_transfers", httpTransfers)
 }
 
 func directResult(err error) string {
