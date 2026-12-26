@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -211,6 +213,72 @@ func TestGatewayRetryDoesNotDelayImmediateFallback(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed >= time.Second {
 		t.Fatalf("fallback waited for direct retry or timer: %v", elapsed)
+	}
+}
+
+func TestGatewayRetryDefersDagFallbackUntilLeafPlan(t *testing.T) {
+	a, b := dag.NewRawNode([]byte("abc")), dag.NewRawNode([]byte("de"))
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	for _, size := range []uint64{3, 2, 3} {
+		fs.AddBlockSize(size)
+	}
+	encoded, err := fs.GetBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dag.NodeWithData(encoded)
+	for _, n := range []*dag.RawNode{a, b, a} {
+		if err = root.AddNodeLink("", n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	retryFlight := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{})}
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return retryFlight, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := newFallback()
+	fb.delay = 1500 * time.Millisecond
+	fb.leaf = true
+	var paths atomic.Value
+	paths.Store([]string{})
+	fb.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		got := append(paths.Load().([]string), req.URL.Path)
+		paths.Store(got)
+		if req.URL.Path != "/ipfs/"+a.Cid().String() {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(a.RawData())), Header: make(http.Header)}, nil
+	})
+	g.fallback = fb
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		retryFlight.noteBlock(root)
+		retryFlight.noteBlock(b)
+		retryFlight.bytes.Add(int64(len(root.RawData()) + len(b.RawData())))
+		retryFlight.err = errors.New("missing leaf")
+		close(retryFlight.ready)
+		close(retryFlight.done)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	result := g.fetch(ctx, root.Cid())
+	if result.status != 200 || result.winner != "filebase" || string(result.data) != "abcdeabc" {
+		t.Fatalf("%+v", result)
+	}
+	got := paths.Load().([]string)
+	if len(got) != 1 || got[0] != "/ipfs/"+a.Cid().String() {
+		t.Fatalf("fallback paths %#v", got)
 	}
 }
 

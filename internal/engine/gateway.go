@@ -403,6 +403,20 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
 	}
 }
+func retryHedgeUseful(c cid.Cid, f *flight, fb *rawFallback, limit int) bool {
+	if c.Type() != cid.DagProtobuf || f == nil || (!fb.whole && !fb.leaf) {
+		return true
+	}
+	if fb.whole && f.planFile(c, limit) != nil {
+		return true
+	}
+	if fb.leaf {
+		target, partial := f.lastLeaf(c)
+		return target.Defined() && partial != nil
+	}
+	return false
+}
+
 func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...time.Time) (out readResult) {
 	started := time.Now()
 	demandAt := started
@@ -575,7 +589,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	}
 	for {
 		if native == nil && (peer == nil || retrying) && grace == nil {
-			if delay != nil && ctx.Err() == nil {
+			if delay != nil && ctx.Err() == nil && (!retrying || retryHedgeUseful(c, f, g.fallback, g.limit)) {
 				hedge()
 			}
 			if pinDelay != nil && ctx.Err() == nil {
