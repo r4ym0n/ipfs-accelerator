@@ -70,6 +70,74 @@ func TestWarmHTTPCarCandidate(t *testing.T) {
 	}
 }
 
+func TestWarmHTTPCarPublishesBeforeBodyCompletes(t *testing.T) {
+	root, leaf := fileFixture(t, "stream-car-image")
+	fixture := frame(t, root.Cid(), root, leaf)
+	split := bytes.Index(fixture.Car, root.RawData()) + len(root.RawData())
+	if split <= len(root.RawData()) {
+		t.Fatal("root block not found in CAR")
+	}
+	release := make(chan struct{})
+	published := make(chan cid.Cid, 2)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car[:split])
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		<-release
+		_, _ = w.Write(fixture.Car[split:])
+	}))
+	defer srv.Close()
+	type outcome struct {
+		bs   []blocks.Block
+		lane string
+		err  error
+	}
+	answer := make(chan outcome, 1)
+	go func() {
+		bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(b blocks.Block) error {
+			published <- b.Cid()
+			return nil
+		})
+		answer <- outcome{bs: bs, lane: lane, err: err}
+	}()
+	select {
+	case got := <-published:
+		if !got.Equals(root.Cid()) {
+			t.Fatalf("first published %s", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("root was not published before CAR completion")
+	}
+	close(release)
+	out := <-answer
+	if out.err != nil || out.lane != "fallback-0-car" || len(out.bs) != 2 {
+		t.Fatalf("%v %s %d", out.err, out.lane, len(out.bs))
+	}
+}
+
+func TestWarmHTTPCarOutOfOrderChildWaitsForRoot(t *testing.T) {
+	root, leaf := fileFixture(t, "out-of-order-car-image")
+	fixture := frame(t, root.Cid(), leaf, root)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car)
+	}))
+	defer srv.Close()
+	var published []cid.Cid
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", func(b blocks.Block) error {
+		published = append(published, b.Cid())
+		return nil
+	})
+	if err != nil || lane != "fallback-0-car" || len(bs) != 2 {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+	if len(published) != 2 || !published[0].Equals(root.Cid()) || !published[1].Equals(leaf.Cid()) {
+		t.Fatalf("published order %v", published)
+	}
+}
+
 func TestWarmHTTPReaddCandidate(t *testing.T) {
 	root, err := cid.Decode("QmY18i5AANrTbwnXtfJcAQJ5JA2rtFQN1qg9E9GMHYtTdc")
 	if err != nil {

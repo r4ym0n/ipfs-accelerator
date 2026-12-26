@@ -22,6 +22,7 @@ import (
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 	ipld "github.com/ipfs/go-ipld-format"
+	car "github.com/ipld/go-car/v2"
 )
 
 const defaultWarmFallbackGateways = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
@@ -129,7 +130,7 @@ func (r *warmHTTPRace) candidates(root cid.Cid, upstream string) []warmHTTPCandi
 	return out
 }
 
-func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstream string) ([]blocks.Block, string, error) {
+func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstream string, publish ...func(blocks.Block) error) ([]blocks.Block, string, error) {
 	candidates := r.candidates(root, upstream)
 	if len(candidates) == 0 {
 		return nil, "", errors.New("no_trustless_source")
@@ -139,7 +140,7 @@ func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstr
 	answers := make(chan warmHTTPResult, len(candidates))
 	for _, candidate := range candidates {
 		candidate := candidate
-		go func() { answers <- r.fetchCandidate(ctx, candidate, root, limit) }()
+		go func() { answers <- r.fetchCandidate(ctx, candidate, root, limit, firstBlockPublisher(publish)) }()
 	}
 	errs := make([]error, 0, len(candidates))
 	for range candidates {
@@ -153,7 +154,14 @@ func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstr
 	return nil, "", errors.Join(errs...)
 }
 
-func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCandidate, root cid.Cid, limit int) warmHTTPResult {
+func firstBlockPublisher(publish []func(blocks.Block) error) func(blocks.Block) error {
+	if len(publish) == 0 {
+		return nil
+	}
+	return publish[0]
+}
+
+func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCandidate, root cid.Cid, limit int, publish func(blocks.Block) error) warmHTTPResult {
 	result := warmHTTPResult{lane: candidate.name + "-" + candidate.mode}
 	path := candidate.base + "/ipfs/" + root.String()
 	maxRead := limit + 1
@@ -179,6 +187,10 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 		result.err = fmt.Errorf("gateway status %d", res.StatusCode)
+		return result
+	}
+	if candidate.mode == "car" {
+		result.blocks, result.err = streamCarBlocks(res.Body, root, limit, publish)
 		return result
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, int64(maxRead)))
@@ -221,6 +233,103 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 // normal verified writeback remains the single authoritative write.
 
 const unixfsImportWorkers = 8
+
+// streamCarBlocks validates and publishes a root-first CAR as blocks arrive.
+// A child is published only after a hash-verified parent chain from the exact
+// root proves DAG membership; out-of-order blocks are buffered until their
+// parent arrives. Final DAG validation still decides whether the lane is
+// complete, while the already published prefix remains useful to competing
+// transports.
+func streamCarBlocks(reader io.Reader, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, error) {
+	br, err := car.NewBlockReader(reader, car.MaxAllowedSectionSize(uint64(limit+4096)))
+	if err != nil {
+		return nil, err
+	}
+	if br.Version != 1 || len(br.Roots) != 1 || !root.Equals(br.Roots[0]) {
+		return nil, errors.New("unexpected root or version")
+	}
+	found := map[cid.Cid]blocks.Block{}
+	members := map[cid.Cid]bool{root: true}
+	total := 0
+	var pending []blocks.Block
+	emit := func(b blocks.Block) error {
+		if publish != nil {
+			return publish(b)
+		}
+		return nil
+	}
+	activate := func(b blocks.Block) (bool, error) {
+		if !members[b.Cid()] {
+			return false, nil
+		}
+		if b.Cid().Type() == cid.DagProtobuf {
+			nd, err := dag.DecodeProtobuf(b.RawData())
+			if err != nil {
+				return false, err
+			}
+			if len(nd.Links()) > 64 {
+				return false, errors.New("too many links")
+			}
+			for _, link := range nd.Links() {
+				members[link.Cid] = true
+			}
+		}
+		if err := emit(b); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
+	note := func(b blocks.Block) error {
+		active, err := activate(b)
+		if err != nil {
+			return err
+		}
+		if !active {
+			pending = append(pending, b)
+			return nil
+		}
+		for progress := true; progress && len(pending) > 0; {
+			progress = false
+			rest := pending[:0]
+			for _, child := range pending {
+				active, err := activate(child)
+				if err != nil {
+					return err
+				}
+				if active {
+					progress = true
+				} else {
+					rest = append(rest, child)
+				}
+			}
+			pending = rest
+		}
+		return nil
+	}
+	for {
+		b, err := br.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		c := b.Cid()
+		p := c.Prefix()
+		total += len(b.RawData())
+		if found[c] != nil || len(found) >= 64 || total > limit+65536 || p.MhType != 0x12 || p.MhLength != 32 || (c.Type() != cid.Raw && c.Type() != cid.DagProtobuf) {
+			return nil, errors.New("invalid block set")
+		}
+		found[c] = b
+		if err := note(b); err != nil {
+			return nil, err
+		}
+	}
+	if len(pending) != 0 {
+		return nil, errors.New("unrelated block")
+	}
+	return validateLimit(root, found, limit)
+}
 
 // importFlatUnixFSBlocks is the exact depth-1 balanced layout used for every
 // file small enough to fit this pipeline's 64-block validation bound. Leaf
@@ -481,7 +590,7 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, root
 	}()
 	if lanes == 2 {
 		go func() {
-			bs, lane, err := tr.fetch(raceCtx, root, limit, upstream)
+			bs, lane, err := tr.fetch(raceCtx, root, limit, upstream, publishOnce)
 			if err == nil {
 				for _, b := range bs {
 					if err = publishOnce(b); err != nil {
