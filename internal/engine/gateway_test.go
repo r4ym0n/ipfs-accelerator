@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -318,6 +319,102 @@ func TestGatewayRetryPreservesDagLeafFallback(t *testing.T) {
 	want := []string{"/ipfs/" + rootCID.String(), "/ipfs/" + a.Cid().String()}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("fallback paths %#v", got)
+	}
+}
+
+func TestGatewayRetryWithoutFallbackDoesNotPanic(t *testing.T) {
+	b := dag.NewRawNode([]byte("without-fallback"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	retryFlight := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("missing")}
+	close(retryFlight.ready)
+	close(retryFlight.done)
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return retryFlight, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := g.fetch(t.Context(), b.Cid())
+	if result.status != 404 {
+		t.Fatalf("%+v", result)
+	}
+}
+
+func TestGatewayRetryPreservesWholeFileFallback(t *testing.T) {
+	a, b := dag.NewRawNode([]byte("abc")), dag.NewRawNode([]byte("de"))
+	fs := unixfs.NewFSNode(unixfs.TFile)
+	for _, size := range []uint64{3, 2, 3} {
+		fs.AddBlockSize(size)
+	}
+	encoded, err := fs.GetBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dag.NodeWithData(encoded)
+	for _, n := range []*dag.RawNode{a, b, a} {
+		if err = root.AddNodeLink("", n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }))
+	defer up.Close()
+	failed := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{}), err: errors.New("prefetch limit")}
+	close(failed.ready)
+	close(failed.done)
+	retryFlight := &flight{started: time.Now(), ready: make(chan struct{}), done: make(chan struct{})}
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if joinOnly {
+			return failed, "join_early"
+		}
+		return retryFlight, "start"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb := newFallback()
+	fb.delay = 1500 * time.Millisecond
+	fb.whole = true
+	fb.wholeLimit = g.limit
+	var mu sync.Mutex
+	queries := []string{}
+	fb.client.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		mu.Lock()
+		queries = append(queries, req.URL.RawQuery)
+		count := len(queries)
+		mu.Unlock()
+		if count == 1 {
+			return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader([]byte("abcdeabc"))), Header: make(http.Header)}, nil
+	})
+	g.fallback = fb
+	rootData := root.RawData()
+	rootCID := root.Cid()
+	go func() {
+		time.Sleep(20 * time.Millisecond)
+		retryFlight.noteBlock(root)
+		retryFlight.bytes.Add(int64(len(rootData)))
+		retryFlight.err = errors.New("missing leaves")
+		close(retryFlight.ready)
+		close(retryFlight.done)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	result := g.fetch(ctx, rootCID)
+	if result.status != 200 || result.winner != "filebase" || string(result.data) != "abcdeabc" {
+		t.Fatalf("%+v", result)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(queries) != 2 || queries[0] != "format=raw" || queries[1] != "" {
+		t.Fatalf("fallback queries %#v", queries)
 	}
 }
 

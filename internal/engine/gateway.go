@@ -423,7 +423,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	var grace, delay <-chan time.Time
 	var retry <-chan struct{}
 	var fallback <-chan []byte
-	var fallbackTarget cid.Cid
+	fallbackTried := map[string]bool{}
 	warmCounted := false
 	retried := false
 	retrying := false
@@ -530,6 +530,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		delay = time.After(remainingHedge(g.fallback.delay, f, time.Now()))
 	}
 	hedge := func() {
+		if g.fallback == nil || g.fallback.stopped.Load() {
+			return
+		}
 		target := c
 		var partial []blocks.Block
 		var plan *flatPlan
@@ -550,8 +553,18 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				return
 			}
 		}
+		mode := "root"
+		if partial != nil && target.Defined() {
+			mode = "leaf"
+		} else if plan != nil {
+			mode = "whole"
+		}
+		key := mode + ":" + target.String()
+		if fallbackTried[key] {
+			return
+		}
+		fallbackTried[key] = true
 		delay = nil
-		fallbackTarget = target
 		ch := make(chan []byte, 1)
 		fallback = ch
 		fallbackStarted = true
@@ -575,12 +588,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			ch <- data
 		}()
 	}
-	maybeLeafHedge := func() {
-		if fallback != nil || !retried || retrying || f == nil || !g.fallback.leaf {
-			return
-		}
-		target, partial := f.lastLeaf(c)
-		if target.Defined() && partial != nil && !target.Equals(fallbackTarget) {
+	maybeRecoveryHedge := func() {
+		if fallback == nil && retried && !retrying {
 			hedge()
 		}
 	}
@@ -628,7 +637,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			if !retried && strings.HasPrefix(out.state, "join_") && f != nil && f.err != nil {
 				retry = f.done
 			}
-			maybeLeafHedge()
+			maybeRecoveryHedge()
 		case <-retry:
 			retry = nil
 			retried = true
@@ -673,7 +682,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				out.winner = "filebase"
 				return
 			}
-			maybeLeafHedge()
+			maybeRecoveryHedge()
 		}
 	}
 }
