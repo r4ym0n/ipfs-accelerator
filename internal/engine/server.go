@@ -141,6 +141,8 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 			transfer := retrieval.NewTransferStats()
 			ctx = retrieval.WithTransferStats(ctx, transfer)
 			f.transferStats = transfer
+			f.httpTransfers = newHTTPTransferStats()
+			ctx = withHTTPTransferStats(ctx, f.httpTransfers)
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 				observe := func(b blocks.Block) error {
 					select {
@@ -346,6 +348,7 @@ type flight struct {
 	hotEvidence        bool
 	elapsed, fetchTime time.Duration
 	transferStats      *retrieval.TransferStats
+	httpTransfers      *httpTransferStats
 }
 
 // A disconnected caller must not cancel work that another reader needs.

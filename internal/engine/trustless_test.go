@@ -54,9 +54,15 @@ func TestWarmHTTPRawCandidate(t *testing.T) {
 		_, _ = w.Write(b.RawData())
 	}))
 	defer srv.Close()
-	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), b.Cid(), len(b.RawData()), "", false)
+	stats := newHTTPTransferStats()
+	ctx := withHTTPTransferStats(context.Background(), stats)
+	bs, lane, err := testWarmHTTP(srv).fetch(ctx, b.Cid(), len(b.RawData()), "", false)
 	if err != nil || lane != "fallback-0-raw" || len(bs) != 1 || !bs[0].Cid().Equals(b.Cid()) {
 		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+	row := stats.Snapshot()[lane]
+	if row.Requests != 1 || row.PayloadBytes != int64(len(b.RawData())) {
+		t.Fatalf("%+v", stats.Snapshot())
 	}
 }
 
