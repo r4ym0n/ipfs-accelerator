@@ -132,6 +132,10 @@ def analyze(path, warmup=10, target_ms=500):
                 row["scan_after_ad_modified_ms"] = round(scan_wall - ad_ms, 3)
             if ad_ms and object_ms:
                 row["entry_to_ad_publish_ms"] = ad_ms - object_ms
+        leads = [r for r in (row.get("scan_before_pumpdev_ms"), row.get("preprocessed_before_pumpdev_ms"))
+                 if isinstance(r, (int, float))]
+        if leads:
+            row["earliest_signal_before_pumpdev_ms"] = max(leads)
         out_rows.append(row)
 
     def values(name):
@@ -156,11 +160,14 @@ def analyze(path, warmup=10, target_ms=500):
             "scan_before_pumpdev_positive": hits("scan_before_pumpdev_ms", 0),
             "scan_before_pumpdev_target": {"count": hits("scan_before_pumpdev_ms", target_ms),
                                             "ratio": round(hits("scan_before_pumpdev_ms", target_ms) / n, 4) if n else None},
+            "earliest_signal_before_pumpdev_target": {"count": hits("earliest_signal_before_pumpdev_ms", target_ms),
+                                                       "ratio": round(hits("earliest_signal_before_pumpdev_ms", target_ms) / n, 4) if n else None},
             "scan_before_preprocessed_target": {"count": hits("scan_before_preprocessed_ms", target_ms),
                                                  "ratio": round(hits("scan_before_preprocessed_ms", target_ms) / n, 4) if n else None},
             "object_modified_before_pumpdev_target": {"count": hits("object_modified_before_pumpdev_ms", target_ms),
                                                        "ratio": round(hits("object_modified_before_pumpdev_ms", target_ms) / n, 4) if n else None},
             "preprocessed_before_pumpdev_ms": dist(vals("preprocessed_before_pumpdev_ms")),
+            "earliest_signal_before_pumpdev_ms": dist(vals("earliest_signal_before_pumpdev_ms")),
             "scan_before_pumpdev_ms": dist(vals("scan_before_pumpdev_ms")),
             "scan_before_preprocessed_ms": dist(vals("scan_before_preprocessed_ms")),
             "object_modified_before_pumpdev_ms": dist(vals("object_modified_before_pumpdev_ms")),
