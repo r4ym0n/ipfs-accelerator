@@ -103,12 +103,13 @@ func warmHTTPRaceFromEnv() (*warmHTTPRace, error) {
 
 func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bool) []warmHTTPCandidate {
 	var out []warmHTTPCandidate
-	seen := map[string]bool{}
+	seen := map[[2]string]bool{}
 	add := func(name, base, mode string) {
-		if base == "" || seen[base] {
+		key := [2]string{base, mode}
+		if base == "" || seen[key] {
 			return
 		}
-		seen[base] = true
+		seen[key] = true
 		out = append(out, warmHTTPCandidate{name: name, base: base, mode: mode})
 	}
 	upstreamKeys := []string{upstream}

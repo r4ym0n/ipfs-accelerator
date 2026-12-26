@@ -585,4 +585,9 @@ func TestWarmHTTPCandidateModes(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
+	tr = &warmHTTPRace{upstreams: map[string]string{"pump": "https://shared.example"}, fallbacks: []string{"https://shared.example"}}
+	got = tr.candidates(root.Cid(), "pump", false)
+	if len(got) != 2 || got[0].mode != "readd" || got[1].mode != "car" {
+		t.Fatal(got)
+	}
 }
