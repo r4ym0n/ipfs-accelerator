@@ -304,6 +304,40 @@ func TestWarmHTTPReaddPublishesLeavesBeforeBodyCompletes(t *testing.T) {
 	}
 }
 
+func TestPipelineAccountsVerifiedDAGAfterReaddFallback(t *testing.T) {
+	body := deterministicBody(600000, 6)
+	root, want, err := importUnixFSBlocks(body, 1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	f := &flight{ready: make(chan struct{}), started: time.Now()}
+	f.pipeline(context.Background(), root, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+		bs, lane, err := tr.fetch(context.Background(), root, maxBytes, "pump", publish)
+		if err == nil {
+			for _, b := range bs {
+				if err = publish(b); err != nil {
+					break
+				}
+			}
+		}
+		return bs, lane, err
+	}, func(context.Context, blocks.Block) error { return nil })
+	var verifiedBytes int64
+	for _, b := range want {
+		verifiedBytes += int64(len(b.RawData()))
+	}
+	if f.err != nil || f.writeErr != nil || f.bytes.Load() != verifiedBytes {
+		t.Fatalf("%v/%v bytes=%d want=%d", f.err, f.writeErr, f.bytes.Load(), verifiedBytes)
+	}
+}
+
 func TestWarmHTTPReaddDoesNotPublishPastLimit(t *testing.T) {
 	root, _, err := importUnixFSBlocks([]byte("small-v1"), 1, true)
 	if err != nil {
