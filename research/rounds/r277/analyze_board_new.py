@@ -57,10 +57,11 @@ def analyze(board_path, union_path, warmup=60):
     expected_images = {}
     for row in union_rows:
         mono = row.get("mono_ns") or 0
-        if mono < start_ns or (end_ns and mono > end_ns):
-            continue
-        if row.get("type") == "observation" and row.get("source") == "pumpdev" and row.get("mint"):
-            pump.setdefault(row["mint"], row)
+        if row.get("type") == "observation":
+            if mono < start_ns or (end_ns and mono > end_ns):
+                continue
+            if row.get("source") == "pumpdev" and row.get("mint"):
+                pump.setdefault(row["mint"], row)
         elif row.get("type") == "image_cid" and row.get("mint"):
             identity = image_identity(row.get("image") or "")
             if identity:
