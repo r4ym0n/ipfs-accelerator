@@ -209,6 +209,7 @@ func TestTransferStatsAndWireCancel(t *testing.T) {
 	if b := <-done; b == nil {
 		t.Fatal("missing fixture block")
 	}
+	cancel()
 	snapshot := stats.Snapshot()
 	if len(snapshot) != 1 {
 		t.Fatalf("unexpected transfer peers: %#v", snapshot)
@@ -253,6 +254,37 @@ func TestTransferStatsAndWireCancel(t *testing.T) {
 	}
 	if b := <-done; b != nil {
 		t.Fatal("canceled ask returned a block")
+	}
+
+	t.Setenv("ENGINE_PROVIDER_CANCEL", "0")
+	h.mu.Lock()
+	h.cancels = 0
+	disabledWants := len(h.counts)
+	h.mu.Unlock()
+	ctx, cancel = context.WithCancel(context.Background())
+	go func() { done <- n.ask(ctx, h.s, target) }()
+	deadline = time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		ready := len(h.counts) > disabledWants
+		h.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("disabled want not sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	if b := <-done; b != nil {
+		t.Fatal("disabled canceled ask returned a block")
+	}
+	h.mu.Lock()
+	cancels := h.cancels
+	h.mu.Unlock()
+	if cancels != 0 {
+		t.Fatal("wire cancel sent while disabled")
 	}
 }
 

@@ -412,6 +412,7 @@ ENGINE_WARM_DAG_HTTP=1 允许普通预热和早期预取在 Bitswap 失败且仍
 ## 0.4 RC.2 高级开关
 
 - ENGINE_PROVIDER_RACE 默认 1。预热和网关共享 Peer 排序。普通块先发两路，45 ms 未返回则补发其余，明确失败立即补位。默认两 Peer 时仍全发。设 0 恢复旧调度。
+- ENGINE_PROVIDER_CANCEL 默认 1。winner 校验后向仍在等待的 loser 发送 best-effort Bitswap cancel，主要限制后续重复块尾流量，不能收回已经发出的字节。设 0 关闭。
 - ENGINE_WARM_HTTP_RACE 默认 1。预热任务由 Go 引擎同时竞速 Bitswap 与 trustless HTTP。仅用于公开 CID；IPFS_FALLBACK_GATEWAYS 最多 4 个，显式留空可关闭公共兜底，ENGINE_PUMP_GATEWAY/ENGINE_FLAP_GATEWAY 只按符号化 upstream 使用。设 0 仅保留 Bitswap。
 - GATEWAY_PINATA_RAW 默认 0。设 1 并配置专属 Pinata 后，原始文件读取可在约 250 ms 启动 raw 单块竞速，与增强路径共用 RPM，可能产生费用。默认仅接受通过 CID 校验的单块内容，写回原始块。若出现额度耗尽或授权失败，其他路径保持可用。
 - 预热任务从低到高依次为重试、候选、链上确认、用户请求。同一 CID 可以在途升级。原始 Gateway 的 winner=pinata 指专属原始块校验成功，增强路径可能是经过转换的图片。

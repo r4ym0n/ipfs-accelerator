@@ -413,6 +413,8 @@ def cost_delta(before, after, log_text=""):
         "flight_transfer_blocks": transfer_blocks,
         "flight_transfer_per_written_p50": round(median(transfer_ratios), 3) if transfer_ratios else None,
         "flight_transfer_per_written_p95": round(percentile(transfer_ratios, .95), 3) if transfer_ratios else None,
+        "flight_transfer_per_written_mean": round(sum(transfer_ratios) / len(transfer_ratios), 3) if transfer_ratios else None,
+        "flight_transfer_per_written_max": round(max(transfer_ratios), 3) if transfer_ratios else None,
         "flight_provider_bytes": dict(provider_bytes),
         "flight_provider_blocks": dict(provider_blocks),
         "writeback_after_fetch_p50_ms": round(median(residual), 2) if residual else None,
