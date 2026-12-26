@@ -159,6 +159,37 @@ def test_ipni_verified_image_root_enters_unified_admission(monkeypatch,tmp_path)
     assert ads.stats['intake_unbound_speculative'] == 1
 
 
+def test_ipni_unverified_image_prefix_enters_speculative_admission(monkeypatch,tmp_path):
+    ads.stats.clear()
+    key = '1220' + hashlib.sha256(b'image fixture').hexdigest()
+    cid = ads.probe.rawcid(key)
+    monkeypatch.setenv('IPFS_API', 'unix:///run/acc/kubo.sock')
+    monkeypatch.setattr(ads.probe, 'test', lambda *a, **kw: dict(kind='raw_image_candidate'))
+    hints = HintSink()
+    src = make_intake(tmp_path,hints)
+    ads.one(None,key,src)
+    assert hints.calls == [('ipfs://'+cid,False)]
+    assert ads.stats['image_candidate'] == 1
+
+
+def test_probe_image_prefix_kind_handles_truncated_unixfs_data():
+    png = b'\x89PNG\r\n\x1a\n' + b'x' * 32
+    assert ads.probe.image_prefix_kind(png) == 'raw'
+    def varint(n):
+        out = b''
+        while True:
+            byte = n & 0x7f
+            n >>= 7
+            out += bytes([byte | (0x80 if n else 0)])
+            if not n:
+                return out
+    unixfs = b'\x08\x02' + b'\x12' + varint(len(png)) + png + b'\x18' + varint(len(png))
+    block = b'\x0a' + varint(len(unixfs)) + unixfs
+    assert ads.probe.image_prefix_kind(block) == 'pb'
+    assert ads.probe.image_prefix_kind(block[:20]) == 'pb'
+    assert ads.probe.image_prefix_kind(b'not an image') == ''
+
+
 def test_ipni_tracker_dedupes_and_prefers_fresh_pages(monkeypatch):
     ads.stats.clear()
     tracker = ads.CandidateTracker(maxsize=8, seen_entries=16)
