@@ -9,6 +9,8 @@ from collections import Counter
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "../../.."))
 sys.path.insert(0, ROOT + "/research/rounds/r275")
 
+sys.path.insert(0, ROOT + "/services/fetchd/src")
+from fetchd_core import cid_identity_key, split_ipfs_ref  # noqa: E402
 from analyze_image_lead import dist, load  # noqa: E402
 
 
@@ -18,6 +20,16 @@ def valid_ns(row):
 
 def analyze(path, warmup=10, target_ms=500):
     rows, start, end, items, images, source_events = load(path)
+    ipni_images = {}
+    for row in rows:
+        if row.get("type") != "ipni_image" or not row.get("image_identity"):
+            continue
+        identity = row["image_identity"]
+        if not row.get("mono_ns"):
+            continue
+        old = ipni_images.get(identity)
+        if old is None or row["mono_ns"] < old["mono_ns"]:
+            ipni_images[identity] = row
     start_ns = start.get("mono_ns") or 0
     warm_ns = start_ns + warmup * 1e9 if start_ns else 0
     denominator = []
@@ -33,11 +45,27 @@ def analyze(path, warmup=10, target_ms=500):
         public_t = item["sources"].get("solana-logs-public") or 0
         chain = images.get((identity, "accelerated"), {})
         ipni = images.get((identity, "ipni"), {})
+        image_identity = ""
+        for arm_row in (chain, ipni):
+            image_cid, image_path = split_ipfs_ref(arm_row.get("image") or "")
+            if image_cid and not image_path:
+                image_identity = cid_identity_key(image_cid)
+                if image_identity:
+                    break
+        ipni_image = ipni_images.get(image_identity, {}) if image_identity else {}
         candidates = []
+        cid_candidates = []
         for arm, row in (("chain", chain), ("ipni", ipni)):
             ns = valid_ns(row)
             if ns:
                 candidates.append((ns, arm, row))
+                cid_candidates.append((ns, arm, row))
+        ipni_image_ns = ipni_image.get("mono_ns") or 0
+        if ipni_image_ns:
+            cid_candidates.append((ipni_image_ns, "ipni-image", ipni_image))
+        cid_candidates.sort()
+        union_cid_ns, union_cid_arm, union_cid_row = (
+            cid_candidates[0] if cid_candidates else (0, "", {}))
         candidates.sort()
         union_ns, union_arm, union_row = candidates[0] if candidates else (0, "", {})
         row = {
@@ -53,6 +81,10 @@ def analyze(path, warmup=10, target_ms=500):
             "ipni_validated": bool(valid_ns(ipni)),
             "union_validated": bool(union_ns),
             "union_arm": union_arm,
+            "ipni_image_candidate": bool(ipni_image_ns),
+            "ipni_image_prefix_verified": bool(ipni_image.get("image_prefix_verified")),
+            "union_cid": bool(union_cid_ns),
+            "union_cid_arm": union_cid_arm,
         }
         for name, arm_row in (("chain", chain), ("ipni", ipni)):
             ns = valid_ns(arm_row)
@@ -65,10 +97,18 @@ def analyze(path, warmup=10, target_ms=500):
                     row[name + "_before_public_ms"] = round((public_t - ns) / 1e6, 3)
             elif arm_row:
                 row[name + "_error"] = arm_row.get("error") or arm_row.get("transport_error") or "missing"
+        if ipni_image_ns:
+            row["ipni_image_before_pumpdev_ms"] = round((pump_t - ipni_image_ns) / 1e6, 3)
+            if public_t:
+                row["ipni_image_before_public_ms"] = round((public_t - ipni_image_ns) / 1e6, 3)
         if union_ns:
             row["union_before_pumpdev_ms"] = round((pump_t - union_ns) / 1e6, 3)
             if public_t:
                 row["union_before_public_ms"] = round((public_t - union_ns) / 1e6, 3)
+        if union_cid_ns:
+            row["union_cid_before_pumpdev_ms"] = round((pump_t - union_cid_ns) / 1e6, 3)
+            if public_t:
+                row["union_cid_before_public_ms"] = round((public_t - union_cid_ns) / 1e6, 3)
         out_rows.append(row)
 
     def values(name):
@@ -85,6 +125,16 @@ def analyze(path, warmup=10, target_ms=500):
     probe_rows = [r for r in rows if r.get("type") == "ipni_probe"]
     probe_end = next((r for r in reversed(rows) if r.get("type") == "ipni_event" and r.get("event") == "probe_end"), {})
     scanner_end = next((r for r in reversed(rows) if r.get("type") == "ipni_event" and r.get("event") == "scanner_end"), {})
+    union_cid_chain_miss_public = sum(
+        1 for r in out_rows
+        if isinstance(r.get("union_cid_before_public_ms"), (int, float)) and r["union_cid_before_public_ms"] >= target_ms
+        and not (isinstance(r.get("union_before_public_ms"), (int, float)) and r["union_before_public_ms"] >= target_ms)
+    )
+    union_cid_chain_miss_pumpdev = sum(
+        1 for r in out_rows
+        if isinstance(r.get("union_cid_before_pumpdev_ms"), (int, float)) and r["union_cid_before_pumpdev_ms"] >= target_ms
+        and not (isinstance(r.get("union_before_pumpdev_ms"), (int, float)) and r["union_before_pumpdev_ms"] >= target_ms)
+    )
     union_chain_miss_public = sum(
         1 for r in out_rows
         if isinstance(r.get("union_before_public_ms"), (int, float)) and r["union_before_public_ms"] >= target_ms
@@ -107,8 +157,12 @@ def analyze(path, warmup=10, target_ms=500):
             "chain": sum(1 for r in out_rows if r["chain_validated"]),
             "ipni": sum(1 for r in out_rows if r["ipni_validated"]),
             "union": sum(1 for r in out_rows if r["union_validated"]),
+            "ipni_image_candidate": sum(1 for r in out_rows if r["ipni_image_candidate"]),
+            "ipni_image_prefix_verified": sum(1 for r in out_rows if r["ipni_image_prefix_verified"]),
+            "union_cid": sum(1 for r in out_rows if r["union_cid"]),
         },
         "union_arm_counts": dict(Counter(r.get("union_arm") or "none" for r in out_rows)),
+        "union_cid_arm_counts": dict(Counter(r.get("union_cid_arm") or "none" for r in out_rows)),
         "timing": {
             "chain_before_pumpdev_ms": dist(values("chain_before_pumpdev_ms")),
             "ipni_before_pumpdev_ms": dist(values("ipni_before_pumpdev_ms")),
@@ -116,6 +170,10 @@ def analyze(path, warmup=10, target_ms=500):
             "chain_before_public_ms": dist(values("chain_before_public_ms")),
             "ipni_before_public_ms": dist(values("ipni_before_public_ms")),
             "union_before_public_ms": dist(values("union_before_public_ms")),
+            "ipni_image_before_pumpdev_ms": dist(values("ipni_image_before_pumpdev_ms")),
+            "ipni_image_before_public_ms": dist(values("ipni_image_before_public_ms")),
+            "union_cid_before_pumpdev_ms": dist(values("union_cid_before_pumpdev_ms")),
+            "union_cid_before_public_ms": dist(values("union_cid_before_public_ms")),
             "chain_fetch_ms": dist(values("chain_fetch_ms")),
             "ipni_fetch_ms": dist(values("ipni_fetch_ms")),
             "first_chain_observation_before_pumpdev_ms": dist(values("first_chain_observation_before_pumpdev_ms")),
@@ -127,16 +185,23 @@ def analyze(path, warmup=10, target_ms=500):
             "chain_before_public": hit("chain_before_public_ms"),
             "ipni_before_public": hit("ipni_before_public_ms"),
             "union_before_public": hit("union_before_public_ms"),
+            "ipni_image_before_pumpdev": hit("ipni_image_before_pumpdev_ms"),
+            "ipni_image_before_public": hit("ipni_image_before_public_ms"),
+            "union_cid_before_pumpdev": hit("union_cid_before_pumpdev_ms"),
+            "union_cid_before_public": hit("union_cid_before_public_ms"),
         },
         "union_incremental_target_hits": {
             "over_chain_before_pumpdev": union_chain_miss_pumpdev,
             "over_chain_before_public": union_chain_miss_public,
+            "union_cid_over_validated_union_before_pumpdev": union_cid_chain_miss_pumpdev,
+            "union_cid_over_validated_union_before_public": union_cid_chain_miss_public,
         },
         "ipni_probe": {
             "rows": len(probe_rows),
             "validated": sum(1 for r in probe_rows if r.get("validated")),
             "status": dict(Counter(str(r.get("status") or 0) for r in probe_rows)),
             "errors": dict(Counter(r.get("error") or "none" for r in probe_rows)),
+            "image_candidates": sum(1 for r in probe_rows if r.get("image_cid")),
             "end": probe_end,
         },
         "scanner_end": scanner_end,

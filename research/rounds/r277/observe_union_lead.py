@@ -25,7 +25,8 @@ sys.path.insert(0, ROOT + "/services/fetchd/src")
 sys.path.insert(0, ROOT + "/research/rounds/r275")
 sys.path.insert(0, ROOT + "/research/rounds/r276")
 
-from fetchd_core import cid_identity_key, decode_cid, pb_fields, verify_block  # noqa: E402
+from fetchd_core import (cid_identity_key, dag_pb_links, decode_cid, pb_fields,
+                         read_varint, verify_block)  # noqa: E402
 import observe_image_lead as r275  # noqa: E402
 import observe_upload_gap as r276  # noqa: E402
 
@@ -69,6 +70,135 @@ def single_block_unixfs_data(block):
     if file_type not in (0, 2) or len(chunks) != 1:
         return None
     return chunks[0]
+
+
+def unixfs_data_prefix(block):
+    """Best-effort UnixFS Data payload from a complete or truncated PB block."""
+    try:
+        key, i = read_varint(block, 0)
+        if key >> 3 != 1 or key & 7 != 2:
+            return b""
+        size, i = read_varint(block, i)
+        data = block[i:i + size]
+        key, j = read_varint(data, 0)
+        while j < len(data):
+            field, wire = key >> 3, key & 7
+            if wire == 0:
+                _, j = read_varint(data, j)
+            elif wire == 2:
+                size, j = read_varint(data, j)
+                if field == 2:
+                    return data[j:j + size]
+                j += size
+            else:
+                return b""
+            if j >= len(data):
+                break
+            key, j = read_varint(data, j)
+    except (ValueError, IndexError):
+        return b""
+    return b""
+
+
+def image_prefix_kind(block):
+    """Recognize pump-supported image bytes in raw or UnixFS data prefixes."""
+    candidates = ((block, 0x55),)
+    inline = single_block_unixfs_data(block)
+    if inline is not None:
+        candidates += ((inline, 0x70),)
+    else:
+        prefix = unixfs_data_prefix(block)
+        if prefix:
+            candidates += ((prefix, 0x70),)
+    for content, codec in candidates:
+        if (content.startswith(b"\x89PNG\r\n\x1a\n") or
+                content.startswith(b"\xff\xd8\xff") or
+                content.startswith((b"GIF87a", b"GIF89a")) or
+                (len(content) >= 12 and content[:4] == b"RIFF" and content[8:12] == b"WEBP")):
+            return codec
+    return 0
+
+
+def cid_from_parsed(parsed):
+    codec, code, digest = parsed
+    if len(digest) > 255:
+        return ""
+    mh = bytes([code, len(digest)]) + digest
+    return "b" + base64.b32encode(bytes([1, codec]) + mh).decode().lower().rstrip("=")
+
+
+def linked_unixfs_child(block):
+    """Return the first linked CID for a DAG-PB UnixFS file root."""
+    try:
+        node_data = None
+        for field, wire, value in pb_fields(block):
+            if field == 1 and wire == 2:
+                node_data = value
+        if not node_data:
+            return ""
+        file_type = None
+        for field, wire, value in pb_fields(node_data):
+            if field == 1 and wire == 0:
+                file_type = value
+        if file_type != 2:
+            return ""
+        links = dag_pb_links(block)
+        return cid_from_parsed(links[0]) if links else ""
+    except (ValueError, IndexError):
+        return ""
+
+
+def fetch_pinata_prefix(cid, conn, timeout=4, limit=32):
+    try:
+        conn.request("GET", "/ipfs/" + cid + "?format=raw",
+                     headers={"Accept": "application/vnd.ipld.raw",
+                              "User-Agent": "ipfs-accelerator-r277/1",
+                              "Range": "bytes=0-" + str(limit - 1)})
+        response = conn.getresponse()
+        return response.status, response.read(limit + 1), ""
+    except Exception as exc:  # noqa: BLE001
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0, b"", type(exc).__name__
+
+
+def attach_linked_image_candidate(row, mh_hex, block, conn):
+    child = linked_unixfs_child(block)
+    if not child:
+        return row
+    status, prefix, error = fetch_pinata_prefix(child, conn, limit=64)
+    row["image_child_status"] = status
+    if error:
+        row["image_child_error"] = error
+    if status not in (200, 206) or not prefix:
+        return row
+    if image_prefix_kind(prefix) != 0x55:
+        return row
+    cid = cid_from_multihash_hex(mh_hex, 0x70)
+    if not cid:
+        return row
+    row["image_cid"] = cid
+    row["image_identity"] = cid_identity_key(cid)
+    row["image_prefix_verified"] = False
+    row["image_block_kind"] = "pb_linked_image"
+    row["image_child_cid"] = child
+    return row
+
+
+def attach_image_candidate(row, mh_hex, block, verified):
+    codec = image_prefix_kind(block)
+    if not codec:
+        return row
+    cid = cid_from_multihash_hex(mh_hex, codec)
+    if not cid:
+        return row
+    row["image_cid"] = cid
+    row["image_identity"] = cid_identity_key(cid)
+    row["image_prefix_verified"] = bool(verified)
+    row["image_block_kind"] = "raw_image" if codec == 0x55 else "pb_image"
+    return row
 
 
 def metadata_content_kind(block):
@@ -164,6 +294,7 @@ def probe_entry_metadata(mh_hex, conn, timeout=4):
         return row
     if len(body) > MAX_PROBE_BYTES:
         row["error"] = "probe_too_large"
+        attach_image_candidate(row, mh_hex, body[:MAX_PROBE_BYTES], False)
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     if not verify_block(decode_cid(raw_cid), body):
@@ -171,11 +302,15 @@ def probe_entry_metadata(mh_hex, conn, timeout=4):
             row["error"] = "object_larger_than_probe"
         else:
             row["error"] = "unverified_prefix_or_hash"
+        attach_image_candidate(row, mh_hex, body, False)
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     kind, image, content = metadata_content_kind(body)
     if not kind:
         row["error"] = "not_token_metadata"
+        attach_image_candidate(row, mh_hex, body, True)
+        if "image_cid" not in row:
+            attach_linked_image_candidate(row, mh_hex, body, conn)
         row["total_ms"] = (time.monotonic_ns() - start_ns) / 1e6
         return row
     codec = 0x55 if kind == "raw" else 0x70
@@ -289,6 +424,20 @@ class IPNIProbeRunner:
             }
             probe_row.update(result)
             self.recorder.emit(probe_row)
+            if result.get("image_cid"):
+                image_probe_row = {
+                    "type": "ipni_image", "mh": scan_row["mh"],
+                    "scan_mono_ns": scan_row.get("scan_mono_ns") or 0,
+                    "ad": scan_row.get("ad") or "", "page": scan_row.get("page") or 0,
+                    "time_ms": time_ms, "mono_ns": mono_ns,
+                }
+                for key in ("image_cid", "image_identity", "image_prefix_verified",
+                            "image_block_kind", "image_child_cid", "image_child_status",
+                            "image_child_error", "status", "transport", "bytes", "error"):
+                    if key in result:
+                        image_probe_row[key] = result[key]
+                self.recorder.emit(image_probe_row)
+                self.incr("image_candidates")
             if result.get("status") == 429:
                 self.rate.backoff(10)
             if result.get("validated"):
