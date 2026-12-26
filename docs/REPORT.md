@@ -807,3 +807,9 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 2026-12-24 UTC。VM 用同一公共 BSC endpoint 只读订阅 `newHeads`、Flap `TokenCreated` logs 与 pending hash，并对每个 head 拉 full block 扫描 calldata。240 秒 53 个 TokenCreated 中 50 个是支持的 IPFS metadata；加入新发现的 wrapper 交替 XOR 解码后，50/50 都能从 calldata 提取并与 confirmed log exact match。其中 `0xf752ef6c` wrapper 28/28 可解码，推翻 R249“多数创建无 CID、覆盖最多三分之一”的覆盖率判断，但不推翻其成本判断。
 
 时间上，公共 RPC 远程 full-block scan 相对 confirmed log P50 反而晚 44.418 ms（P90 早 219.363 ms），只有 17/50 早于 log；`newHeads` 理论上限 P50 早 123.504 ms，pending hash upper-bound P50 早 395.010 ms。scan 完成时 48/49 个唯一 metadata 在发射台 Pinata gateway 首次 attempt 即 HTTP 200，image probe 47/48 成功，但这是可用性而非 hash 校验后的 ready。单端点 full block decoded response 约 3.51 Mbps，加 WS 合计约 3.84 Mbps；公共 RPC 全块扫描不应进生产。可行方向是私有/近端 fullnode 或 txpool 的源端过滤 speculative preheat，token 绑定仍必须等 confirmed 事件。
+
+## [R258 · 当前 main 下载层 Kubo/加速器完整 A/B](rounds/R258.md)
+
+2026-12-25 UTC。VM 用独立一次性 Kubo 与“同等 Kubo + 当前 accelerator”同机配对，关闭 Intake/wantfeed 预热污染，按同 CID、SHA-256 校验分别测 metadata、image、metadata→image chain、hot repeat 与实时 BSC Flap 新 CID。历史 batch=4 五次重复合计每场景 100 对：chain 加速器 P50 85.16 ms 对裸 Kubo 192.74 ms，paired median 快 76.61 ms，B 赢 78/100；image 单对象 paired median 快 66.96 ms、B 赢 74/100，但 P95 略差。metadata 单对象 paired median 基本中性，主要价值是把 Kubo 约 1.1 秒 outlier 压进 500 ms；hot cache 无差异。
+
+batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 个 image 请求都 join 到 metadata 解析后的 early flight；batch=4 只有 20/100 join early，说明并发下低优先 prefetch 被容量保护抑制，chain 收益主要来自 direct retrieval/provider race。实时两个窗口 30 对全部成功，加速器 P50 448.23 ms 对 Kubo 790.76 ms，paired median 快 299.36 ms，1 秒内完成 27/30 对 20/30。成本方向明确：full5 image/chain Bitswap ingress 约为 payload 的 1.9×，RSS 高 55–65 MiB；放大主要来自多 provider/direct race，不是 backing Kubo 重复下载。结论是下载加速层对首次 metadata→image seed 和长尾保护有用，但不能宣称所有单 CID 都快；下一步优先做 per-flight/provider byte accounting、loser cancellation 和 transport-aware admission。

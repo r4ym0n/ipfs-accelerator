@@ -69,6 +69,11 @@ func TestOpenObservedSeparatesObservationPeers(t *testing.T) {
 	if len(n.ranked("")) != 1 {
 		t.Fatal("observation-only peer joined race set")
 	}
+	stats := n.PeerStats()
+	bw, ok := stats["bandwidth"].(map[string]any)
+	if !ok || bw["total_in"] != int64(0) || bw["bitswap_out"] != int64(0) {
+		t.Fatalf("bandwidth stats missing or wrong: %#v", stats["bandwidth"])
+	}
 }
 
 func TestObserveOnlyPeerDoesNotRace(t *testing.T) {

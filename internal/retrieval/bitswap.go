@@ -21,6 +21,7 @@ import (
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/metrics"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
@@ -43,6 +44,7 @@ type source struct {
 type Network struct {
 	adaptive bool
 	h        host.Host
+	bw       *metrics.BandwidthCounter
 	sources  map[peer.ID]*source
 	wantFeed bool
 
@@ -94,11 +96,12 @@ func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
 			observeOnly[id] = true
 		}
 	}
-	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("INTAKE_WANTFEED_ENABLED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}}
+	bw := metrics.NewBandwidthCounter()
+	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("INTAKE_WANTFEED_ENABLED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}, bw: bw}
 	for _, a := range infos {
 		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}
 	}
-	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay())
+	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay(), libp2p.BandwidthReporter(bw))
 	if err != nil {
 		return nil, err
 	}
