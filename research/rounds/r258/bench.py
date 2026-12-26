@@ -111,8 +111,9 @@ def check_ports():
 
 
 class Lab:
-    def __init__(self, root, work):
+    def __init__(self, root, work, binary=None):
         self.root = Path(root).resolve()
+        self.binary = Path(binary).resolve() if binary else self.root / "bin/acceleratord"
         self.work = Path(work).resolve()
         self.work.mkdir(parents=True, exist_ok=True)
         for role in ("kubo_a", "kubo_b"):
@@ -153,13 +154,13 @@ class Lab:
             "GATEWAY_FILEBASE_FALLBACK_MS": "1500",
             "GATEWAY_READ_DEADLINE_MS": "5000",
             "GATEWAY_MAX_FILE_MB": "8",
-            "IMAGE_PREFETCH_MB": "4",
+            "IMAGE_PREFETCH_MB": os.environ.get("LAB_IMAGE_PREFETCH_MB", "4"),
             "INTAKE_WANTFEED_ENABLED": "0",
         })
         log = open(self.work / "engine.log", "w")
         self.logs["engine"] = log
         self.procs["engine"] = subprocess.Popen([
-            str(self.root / "bin/acceleratord"), "-socket", str(self.socket),
+            str(self.binary), "-socket", str(self.socket),
             "-kubo", f"http://127.0.0.1:{B_RPC}", "-gateway", f"http://127.0.0.1:{B_KUBO_GATEWAY}",
             "-gateway-port", str(B_GATEWAY)], cwd=self.work, stdout=log, stderr=subprocess.STDOUT, env=env)
         if not wait_tcp(B_GATEWAY, 12):

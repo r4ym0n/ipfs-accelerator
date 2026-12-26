@@ -38,16 +38,25 @@ func priorityFor(origin string) priority {
 	}
 }
 
+const (
+	maxActiveFlights      = 10
+	maxNonDemandFlights   = 8
+	maxLowPriorityFlights = 2
+	maxBackgroundFlights  = 1
+)
+
 // Limit the whole low-priority cohort, not each source independently.
-// Leave at least two slots for new demand and two more for confirmed work.
+// Confirmed chain work may use eight slots: four production workers can
+// transiently hold a metadata flight and its derived image. Leave two demand
+// headroom slots inside the hard total of ten.
 func (p *flights) full(level priority) bool {
-	if len(p.active) >= 6 {
+	if len(p.active) >= maxActiveFlights {
 		return true
 	}
 	if level == demandPriority {
 		return false
 	}
-	if len(p.active) >= 4 {
+	if len(p.active) >= maxNonDemandFlights {
 		return true
 	}
 	if level >= confirmed {
@@ -62,7 +71,7 @@ func (p *flights) full(level priority) bool {
 			bg++
 		}
 	}
-	return low >= 2 || (level == background && bg >= 1)
+	return low >= maxLowPriorityFlights || (level == background && bg >= maxBackgroundFlights)
 }
 
 func (p *flights) current(f *flight) priority {

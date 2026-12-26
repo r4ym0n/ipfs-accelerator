@@ -24,7 +24,8 @@ func TestReservedPrioritySlots(t *testing.T) {
 	run := func(*flight) { <-release }
 	for i, step := range []struct{ origin, want string }{
 		{"background", "start"}, {"background", "busy"}, {"speculative", "start"}, {"speculative", "busy"},
-		{"early", "start"}, {"warm", "start"}, {"warm", "busy"}, {"demand", "start"}, {"demand", "start"}, {"demand", "busy"},
+		{"early", "start"}, {"warm", "start"}, {"warm", "start"}, {"warm", "start"}, {"warm", "start"}, {"warm", "start"}, {"warm", "busy"},
+		{"demand", "start"}, {"demand", "start"}, {"demand", "busy"},
 	} {
 		if _, got := p.launch(dag.NewRawNode([]byte{byte(i)}).Cid(), step.origin, false, run); got != step.want {
 			t.Fatalf("step %d got %s", i, got)
@@ -36,7 +37,7 @@ func TestEarlyImageCanInheritDemandPriority(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	run := func(*flight) { <-release }
-	for i := range 4 {
+	for i := range 8 {
 		if _, state := p.launch(dag.NewRawNode([]byte{byte(i)}).Cid(), "demand", false, run); state != "start" {
 			t.Fatalf("demand setup %d got %s", i, state)
 		}
