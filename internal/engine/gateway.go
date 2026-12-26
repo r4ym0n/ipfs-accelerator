@@ -588,8 +588,9 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 		}()
 	}
 	for {
+		retryPlanned := retry != nil || retrying
 		if native == nil && (peer == nil || retrying) && grace == nil {
-			if delay != nil && ctx.Err() == nil && (!retrying || retryHedgeUseful(c, f, g.fallback, g.limit)) {
+			if delay != nil && ctx.Err() == nil && (!retryPlanned || retryHedgeUseful(c, f, g.fallback, g.limit)) {
 				hedge()
 			}
 			if pinDelay != nil && ctx.Err() == nil {
