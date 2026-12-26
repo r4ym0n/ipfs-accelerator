@@ -19,11 +19,13 @@ import (
 
 type fixtureHost struct {
 	host.Host
-	mu     sync.Mutex
-	counts []int
-	nodes  map[cid.Cid]blocks.Block
-	delay  map[cid.Cid]time.Duration
-	s      *source
+	mu        sync.Mutex
+	counts    []int
+	nodes     map[cid.Cid]blocks.Block
+	delay     map[cid.Cid]time.Duration
+	s         *source
+	cancels   int
+	noDeliver bool
 }
 type fixtureStream struct {
 	network.Stream
@@ -49,6 +51,13 @@ func (s *fixtureStream) CloseWrite() error {
 	defer h.mu.Unlock()
 	h.counts = append(h.counts, len(m.Wantlist()))
 	for _, x := range m.Wantlist() {
+		if x.Cancel {
+			h.cancels++
+			continue
+		}
+		if h.noDeliver {
+			continue
+		}
 		if d := h.delay[x.Cid]; d > 0 {
 			time.Sleep(d)
 		}
@@ -58,7 +67,7 @@ func (s *fixtureStream) CloseWrite() error {
 }
 func fixtureDAG(t *testing.T, parts ...[]byte) (*dag.ProtoNode, *fixtureHost) {
 	t.Helper()
-	h := &fixtureHost{s: &source{addr: peer.AddrInfo{ID: "one"}, waiting: make(map[cid.Cid]map[chan blocks.Block]bool)}, nodes: map[cid.Cid]blocks.Block{}, delay: map[cid.Cid]time.Duration{}}
+	h := &fixtureHost{s: &source{addr: peer.AddrInfo{ID: "one"}, waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}, nodes: map[cid.Cid]blocks.Block{}, delay: map[cid.Cid]time.Duration{}}
 	fs := unixfs.NewFSNode(unixfs.TFile)
 	for _, b := range parts {
 		fs.AddBlockSize(uint64(len(b)))
@@ -167,6 +176,83 @@ func TestAdaptiveBatchRootLatency(t *testing.T) {
 		if !slow && (len(counts) != 4 || counts[0] != 1 || counts[1] != 1 || counts[2] != 1 || counts[3] != 1) {
 			t.Fatal("fast root should keep per-block race", counts)
 		}
+	}
+}
+
+func TestTransferStatsAndWireCancel(t *testing.T) {
+	root, h := fixtureDAG(t, []byte("payload"))
+	var target cid.Cid
+	for c := range h.nodes {
+		if !c.Equals(root.Cid()) {
+			target = c
+		}
+	}
+	n := &Network{h: h, sources: map[peer.ID]*source{"one": h.s}}
+	stats := NewTransferStats()
+	ctx, cancel := context.WithCancel(context.Background())
+	ctx = WithTransferStats(ctx, stats)
+	done := make(chan blocks.Block, 1)
+	go func() { done <- n.ask(ctx, h.s, target) }()
+	deadline := time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		ready := len(h.counts) > 0
+		h.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("want not sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if b := <-done; b == nil {
+		t.Fatal("missing fixture block")
+	}
+	snapshot := stats.Snapshot()
+	if len(snapshot) != 1 {
+		t.Fatalf("unexpected transfer peers: %#v", snapshot)
+	}
+	for _, row := range snapshot {
+		if row.Blocks != 1 || row.Bytes != int64(len("payload")) {
+			t.Fatalf("unexpected transfer stats: %#v", snapshot)
+		}
+	}
+
+	h.noDeliver = true
+	stats = NewTransferStats()
+	ctx, cancel = context.WithCancel(context.Background())
+	ctx = WithTransferStats(ctx, stats)
+	go func() { done <- n.ask(ctx, h.s, target) }()
+	deadline = time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		ready := len(h.counts) > 1
+		h.mu.Unlock()
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("second want not sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	deadline = time.Now().Add(time.Second)
+	for {
+		h.mu.Lock()
+		cancels := h.cancels
+		h.mu.Unlock()
+		if cancels == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("wire cancel not sent")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if b := <-done; b != nil {
+		t.Fatal("canceled ask returned a block")
 	}
 }
 

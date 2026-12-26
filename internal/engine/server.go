@@ -126,6 +126,9 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
+			transfer := retrieval.NewTransferStats()
+			ctx = retrieval.WithTransferStats(ctx, transfer)
+			f.transferStats = transfer
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 				observe := func(b blocks.Block) error {
 					if (gateway != "" || warmDAGHTTP) && c.Type() == cid.DagProtobuf {
@@ -324,6 +327,7 @@ type flight struct {
 	// Set when any non-speculative producer joined, including a low-priority chain retry.
 	hotEvidence        bool
 	elapsed, fetchTime time.Duration
+	transferStats      *retrieval.TransferStats
 }
 
 // A disconnected caller must not cancel work that another reader needs.
