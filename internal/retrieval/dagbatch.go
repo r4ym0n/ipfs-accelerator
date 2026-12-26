@@ -130,12 +130,25 @@ func (n *Network) batch(ctx context.Context, ids []cid.Cid, primary peer.ID, wai
 			if s.dynamic && time.Since(started) < dynamicProviderStartDelay {
 				continue
 			}
+			sendTargets := targets
+			if s.dynamic {
+				sendTargets = nil
+				now := time.Now()
+				for _, target := range targets {
+					if n.wantActive(s.addr.ID, target, now) {
+						sendTargets = append(sendTargets, target)
+					}
+				}
+				if len(sendTargets) == 0 {
+					continue
+				}
+			}
 			launched[s] = true
-			active += len(targets)
+			active += len(sendTargets)
 			if s.dynamic {
 				s.activations.Add(1)
 			}
-			go send(ctx, s, targets, replies)
+			go send(ctx, s, sendTargets, replies)
 			return true
 		}
 		return false
@@ -168,7 +181,19 @@ func (n *Network) batch(ctx context.Context, ids []cid.Cid, primary peer.ID, wai
 			default:
 			}
 		}
-		timer.Reset(wait)
+		delay := wait
+		if hasDynamic {
+			elapsed := time.Since(started)
+			if elapsed < dynamicProviderStartDelay {
+				delay = min(delay, dynamicProviderStartDelay-elapsed)
+			} else if elapsed < dynamicProviderRescueDelay {
+				delay = min(delay, dynamicProviderRescueDelay-elapsed)
+			}
+		}
+		if delay <= 0 {
+			delay = time.Millisecond
+		}
+		timer.Reset(delay)
 	}
 	for len(pending) > 0 {
 		if ctx.Err() != nil {
