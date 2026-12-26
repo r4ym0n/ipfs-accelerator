@@ -254,3 +254,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R273](../../docs/rounds/R273.md) gateway 旧 Filebase fallback 硬切收口；验证入口为 internal/engine gateway/trustless 测试与 tests/field 配置测试。
 - [R275](../../docs/rounds/R275.md) Solana pre-execution intake 竞速与 image CID 领先量；入口为 research/rounds/r275/observe_image_lead.py、analyze_image_lead.py、analyze_source_race.py。
 - [R276](../../docs/rounds/R276.md) IPNI 可见性到链上交易时间差拆解；入口为 research/rounds/r276/observe_upload_gap.py 和 analyze_upload_gap.py。
+- [R277](../../docs/rounds/R277.md) IPNI+链侧 union 同窗实测与 image CID 协议拆解；入口为 research/rounds/r277/observe_union_lead.py、analyze_union_lead.py、observe_board_new.py、analyze_board_new.py。
