@@ -29,10 +29,16 @@ def analyze(board_path, union_path, warmup=60):
     board_rows = load_jsonl(board_path)
     union_rows = load_jsonl(union_path)
     start = next((r for r in board_rows if r.get("event") == "start"), {})
-    end_row = next((r for r in union_rows if r.get("event") == "end"), {})
-    start_ns = start.get("mono_ns") or 0
-    end_ns = end_row.get("mono_ns") or 0
-    warm_ns = start_ns + warmup * 1e9 if start_ns else 0
+    union_start = next((r for r in union_rows if r.get("event") == "start"), {})
+    union_end = next((r for r in union_rows if r.get("event") == "end"), {})
+    board_end = next((r for r in reversed(board_rows) if r.get("event") == "end"), {})
+    if not board_end:
+        board_end = next((r for r in reversed(board_rows) if r.get("type") == "board_poll" and r.get("mono_ns")), {})
+    board_start_ns = start.get("mono_ns") or 0
+    start_ns = max(board_start_ns + warmup * 1e9 if board_start_ns else 0,
+                   union_start.get("mono_ns") or 0)
+    end_values = [x for x in (union_end.get("mono_ns") or 0, board_end.get("mono_ns") or 0) if x]
+    end_ns = min(end_values) if end_values else 0
 
     board = {}
     polls = []
@@ -42,7 +48,7 @@ def analyze(board_path, union_path, warmup=60):
         if row.get("type") != "board_coin" or not row.get("mint"):
             continue
         mono = row.get("mono_ns") or 0
-        if mono < warm_ns or (end_ns and mono > end_ns):
+        if mono < start_ns or (end_ns and mono > end_ns):
             continue
         board.setdefault(row["mint"], row)
 
@@ -51,7 +57,7 @@ def analyze(board_path, union_path, warmup=60):
     expected_images = {}
     for row in union_rows:
         mono = row.get("mono_ns") or 0
-        if mono < warm_ns or (end_ns and mono > end_ns):
+        if mono < start_ns or (end_ns and mono > end_ns):
             continue
         if row.get("type") == "observation" and row.get("source") == "pumpdev" and row.get("mint"):
             pump.setdefault(row["mint"], row)
