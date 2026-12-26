@@ -461,6 +461,7 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 	}
 	directReady := func() bool {
 		peer = nil
+		retrying = false
 		out.direct = directResult(f.err)
 		if readyNS := f.readyAt.Load(); readyNS != 0 && strings.HasPrefix(out.state, "join_") {
 			out.warmLeadMS = demandAt.Sub(time.Unix(0, readyNS)).Milliseconds()
@@ -610,7 +611,6 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 			grace = nil
 			launch(false)
 		case <-peer:
-			retrying = false
 			if directReady() {
 				return
 			}
