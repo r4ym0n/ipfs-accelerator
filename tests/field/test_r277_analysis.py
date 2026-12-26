@@ -8,6 +8,7 @@ sys.path.insert(0, str(ROOT / "research/rounds/r277"))
 sys.path.insert(0, str(ROOT / "research/rounds/r275"))
 sys.path.insert(0, str(ROOT / "services/fetchd/src"))
 
+import analyze_board_new  # noqa: E402
 import analyze_union_lead  # noqa: E402
 import observe_image_lead as r275  # noqa: E402
 import observe_union_lead  # noqa: E402
@@ -283,3 +284,29 @@ def test_union_analysis_public_baseline_stays_on_first_use_mint(tmp_path):
     assert out_rows[0]["public_mono_ns"] == 0
     assert "union_before_public_ms" not in out_rows[0]
     assert summary["target_hits"]["union_before_public"]["count"] == 0
+
+
+
+def test_board_analysis_ends_overlap_when_polling_ends(tmp_path):
+    board_rows = [
+        {"type": "run", "event": "start", "mono_ns": 0, "time_ms": 0},
+        {"type": "board_coin", "mint": "mint1", "image_uri": "ipfs://" + CID,
+         "created_timestamp": 1, "mono_ns": 70_000_000_000, "time_ms": 70000},
+        {"type": "run", "event": "end", "mono_ns": 80_000_000_000, "time_ms": 80000},
+    ]
+    union_rows = [
+        {"type": "source_event", "source": "run", "event": "start", "mono_ns": 0, "time_ms": 0},
+        {"type": "observation", "source": "pumpdev", "mint": "mint1", "uri": "ipfs://" + CID,
+         "mono_ns": 70_000_000_000, "time_ms": 70000},
+        {"type": "observation", "source": "pumpdev", "mint": "mint2", "uri": "ipfs://" + CID,
+         "mono_ns": 90_000_000_000, "time_ms": 90000},
+        {"type": "source_event", "source": "run", "event": "end", "mono_ns": 100_000_000_000, "time_ms": 100000},
+    ]
+    board_path = tmp_path / "board.jsonl"
+    union_path = tmp_path / "union.jsonl"
+    write_rows(board_path, board_rows)
+    write_rows(union_path, union_rows)
+    summary, rows = analyze_board_new.analyze(str(board_path), str(union_path), warmup=60)
+    assert summary["board_coverage_of_pumpdev"]["denominator"] == 1
+    assert len(rows) == 1
+    assert rows[0]["mint"] == "mint1"
