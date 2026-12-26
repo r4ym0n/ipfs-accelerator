@@ -1,5 +1,5 @@
 """Observe the one fixed public Pinata publisher. Do not fetch advertised user files."""
-import time,json,base64,re,sys,http.client,threading,concurrent.futures as cf
+import time,json,base64,re,sys,http.client,threading,concurrent.futures as cf,os
 import service
 host='production-epr-ipfs-ads.s3.us-east-1.amazonaws.com'
 peer='Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
@@ -27,7 +27,19 @@ def get(key):
         raise
 def error(e):
     return str(e) if type(e)==ValueError and str(e) in ('cid','link','size','401','403','404','429') else type(e).__name__
-def entries(ad,key):
+def env_depth(name,default,low=1,high=64):
+    try:
+        return max(low,min(high,int(os.getenv(name,str(default)))))
+    except ValueError:
+        return default
+
+def backfill_depth():
+    return env_depth('INTAKE_IPNI_BACKFILL_ADS',24)
+
+def scan_limit(first):
+    return backfill_depth() if first else 8
+
+def entries(ad,key,depth=0):
     for page in range(8):
         try:
             try:obj,n=get(key)
@@ -35,7 +47,7 @@ def entries(ad,key):
                 obj,n=get(key)
             hashes=[base64.b64decode(x['/']['bytes']+'===') for x in obj['Entries']]
             nxt=(obj.get('Next') or {}).get('/')
-            log('page',ad=ad,key=key,n=n,page=page,more=bool(nxt),mh=[h.hex() for h in hashes])
+            log('page',ad=ad,key=key,n=n,page=page,depth=depth,more=bool(nxt),mh=[h.hex() for h in hashes])
             if not nxt:return
             key=nxt
         except Exception as e:
@@ -54,7 +66,8 @@ def run(sec):
                 key=doc['head']['/']
                 log('head',key=key,n=n)
                 first=not seen
-                for depth in range(8):
+                limit=scan_limit(first)
+                for depth in range(limit):
                     if not key or key in seen:break
                     a,n=get(key)
                     if a.get('Provider')!=peer:raise ValueError('provider')
@@ -64,8 +77,7 @@ def run(sec):
                     meta=base64.b64decode(a['Metadata']['/']['bytes']+'===')
                     log('ad',ctx_entry=ctx==a['Entries']['/'].encode(),protocol=meta.hex() if len(meta)<8 else 'other',fields=sorted(a),key=key,n=n,prev=prev,depth=depth,remove=remove)
                     seen.add(key)
-                    if not remove:pool.submit(entries,key,a['Entries']['/'])
-                    if first:break
+                    if not remove:pool.submit(entries,key,a['Entries']['/'],depth)
                     key=prev
                 else:
                     if key and key not in seen:log('gap',key=key)

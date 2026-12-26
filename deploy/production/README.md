@@ -101,7 +101,7 @@ Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空
 
 ## IPNI 广告预热
 
-INTAKE_IPNI_ENABLED 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时抽样。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM。遇 401、403、429 停止。香港 R138 的 97 个事件中观察到 229 次探测、12 次完整预热、0 次提前命中。需要减少外部请求时设 INTAKE_IPNI_ENABLED=0。
+INTAKE_IPNI_ENABLED 默认 1，gateway 模式强制关闭。仅在预热队列为空且状态卷可用空间不少于 2 GiB 时探测。watcher 直接跟随公开 `/head`，启动按 INTAKE_IPNI_BACKFILL_ADS（默认 24）回补 PreviousID，稳态回补 8 条；所有首次见到的 sha2-256 entries multihash 按 fresh-first 去重入队，不再每页随机抽 1–2 个。探测走 gateway-v3.pinata.cloud，独立于专属域名和 RPM；默认 16 worker 共享 16 次/秒上限，429 自动冷却 60 秒，401/403 停止。HTTP 404 默认用本地 Kubo 通过预连 Pinata Bitswap peer 做最多 256 KiB 的 block/get 兜底。R272 实测 warm 42/217（19.35%）image CID 可早于 PumpDev 事件验证，命中 P50 领先约 113 秒，但约 97% probe 是噪声且 16/s 未清空队列；需要减少外部请求时先调低 INTAKE_IPNI_PROBE_RATE_PER_SEC/WORKERS，或设 INTAKE_IPNI_ENABLED=0 全关。
 
 IPNI watcher/probe 作为 fetchd 内的 `ipni-ads` source adapter 运行。探测只负责给未类型化的 DA multihash 分类和校验；可用 image 结果封装成 `source=ipni, trust=speculative` 的 `Signal`，进入统一 admission，接受 source+trust 限速和短期内容去重，不建立 token 绑定，也不访问 metadata 中的 URL；metadata 只有未能直接写回本机 Kubo 时才需要再走同一 admission 下载。
 
