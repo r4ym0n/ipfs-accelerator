@@ -297,23 +297,25 @@ func TestGatewayRetryPreservesDagLeafFallback(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(a.RawData())), Header: make(http.Header)}, nil
 	})
 	g.fallback = fb
+	rootData := root.RawData()
+	rootCID := root.Cid()
 	go func() {
 		time.Sleep(20 * time.Millisecond)
 		retryFlight.noteBlock(root)
 		retryFlight.noteBlock(b)
-		retryFlight.bytes.Add(int64(len(root.RawData()) + len(b.RawData())))
+		retryFlight.bytes.Add(int64(len(rootData) + len(b.RawData())))
 		retryFlight.err = errors.New("missing leaf")
 		close(retryFlight.ready)
 		close(retryFlight.done)
 	}()
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	result := g.fetch(ctx, root.Cid())
+	result := g.fetch(ctx, rootCID)
 	if result.status != 200 || result.winner != "filebase" || string(result.data) != "abcdeabc" {
 		t.Fatalf("%+v", result)
 	}
 	got := paths.Load().([]string)
-	want := []string{"/ipfs/" + root.Cid().String(), "/ipfs/" + a.Cid().String()}
+	want := []string{"/ipfs/" + rootCID.String(), "/ipfs/" + a.Cid().String()}
 	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("fallback paths %#v", got)
 	}
