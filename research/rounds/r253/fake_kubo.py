@@ -51,6 +51,26 @@ def cid_for(data, query):
     return "b" + base64.b32encode(raw).decode("ascii").lower().rstrip("=")
 
 
+def unixfs_file_block(data):
+    if len(data) > 262144:
+        return None
+    payload = b"\x08\x02" + b"\x12" + varint(len(data)) + data + b"\x18" + varint(len(data))
+    return b"\x0a" + varint(len(payload)) + payload
+
+
+def add_cid(block, data, query):
+    args = parse_qs(query)
+    version = (args.get("cid-version") or ["1"])[0]
+    raw_leaves = (args.get("raw-leaves") or ["false"])[0] == "true"
+    if version == "0":
+        return cid_for(block, "format=v0")
+    if raw_leaves and len(block) <= 262144:
+        # This fake only receives the original small file here. A CIDv1
+        # raw-leaves add of a small file is the raw block itself.
+        return cid_for(data, "raw=1")
+    return cid_for(block, "cid-codec=dag-pb")
+
+
 def multipart_file(body, content_type):
     msg = BytesParser().parsebytes(
         b"Content-Type: " + content_type.encode("utf-8") + b"\r\n\r\n" + body
@@ -129,6 +149,32 @@ def make_handler(store):
                     self.send_json(404, {"Message": "block not found"})
                 else:
                     self.send_bytes(200, data)
+                return
+            if parsed.path == "/api/v0/add":
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 9 << 20:
+                    self.send_json(413, {"Message": "too large"})
+                    return
+                body = self.rfile.read(length)
+                data = multipart_file(body, self.headers.get("Content-Type") or "")
+                block = unixfs_file_block(data or b"")
+                if data is None or block is None:
+                    self.send_json(400, {"Message": "unsupported fake add"})
+                    return
+                args = parse_qs(parsed.query)
+                raw_leaves = (args.get("raw-leaves") or ["false"])[0] == "true"
+                stored = data if raw_leaves and (args.get("cid-version") or ["1"])[0] != "0" else block
+                key = add_cid(block, data, parsed.query)
+                if (args.get("only-hash") or ["false"])[0] != "true":
+                    store.put(key, stored)
+                self.send_bytes(200, (json.dumps({"Hash": key, "Size": len(data)}) + "\n").encode(), "application/json")
+                return
+            if parsed.path == "/api/v0/pin/add":
+                args = parse_qs(parsed.query).get("arg", [])
+                if args:
+                    self.send_json(200, {"Pins": [args[0]]})
+                else:
+                    self.send_json(400, {"Message": "missing pin"})
                 return
             self.send_json(404, {"Message": "not implemented"})
 

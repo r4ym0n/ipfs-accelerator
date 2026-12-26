@@ -825,3 +825,7 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R261 · confirmed metadata→image 预热容量对齐生产 worker 形状](rounds/R261.md)
 
 2026-12-26 UTC。VM 用 R258 隔离 lab 直接回放生产形 confirmed `/v1/tasks`：4 个 worker、60 个历史 metadata→image 对象、`IMAGE_PREFETCH_MB=8`。原「非 demand 4 / 总 6」两轮合计只有 80/120 metadata、81/120 image 返回 200，image join early 8/120，admission busy 149 次；中间「6/8」消除外部 503 但仍有 7 次内部 early image busy。最终「非 demand 8 / 总 10、demand 保留 2 槽」两轮 image join early 117/120、admission busy 0，3 个 metadata 502 是公共网络取块失败而非容量拒绝。最终 Bitswap ingress/payload 为 1.441×、1.518×，RSS 166–170 MiB，未看到一致额外放大；但 HTTP fallback 字节未纳入，且未模拟 legacy fallback，不能宣称端到端 P50/P95 已提速。结论是采纳 8/10 作为生产 4 worker × metadata+image 交接形状的容量修正，而不是新增排队或 retry 状态机。
+
+## [R264 · exact-want 动态 provider 延迟激活实时原型](rounds/R264.md)
+
+2026-12-26 UTC。VM 用 PumpDev 实时事件和两个隔离 accelerator+fake Kubo 对照，实现 `ENGINE_DYNAMIC_PEERS`：热点 peer 平时只观察，只有 1 秒内 want 过同一 exact CID 才作为延迟约 250 ms 的 CID-scoped hedge 加入 outbound race。立即激活版本 229 个事件虽有 2 个 WPt 因果 rescue，但 334 次激活只换 7 个 verified winner、155 个 dont-have，Bitswap ingress +11.74%，且固定提交顺序污染速度结论；延迟激活 203 个事件中 dynamic 完整图片 ready 182/203 对 baseline 176/203，metadata failed 27→21，dynamic-only 6/0，6 个全部由 WPt metadata root 明确促成。WPt-only 复核 184 个事件中 ready 163/184 对 161/184，dynamic-only 3/1，3 个 rescue 仍全部由 WPt 明确促成；45 次激活产生 8 个 verified winner，Bitswap ingress 只增约 0.83%。因无激活 race 也受外部污染，不宣称 P50 改善；可信结论是低成本长尾 rescue。采纳为默认关闭的高级传输功能，生产先只配置 WPt，WMW/WPW 仍为实验候选；下一步需 warm HTTP race 全开的 production-shaped 对照。

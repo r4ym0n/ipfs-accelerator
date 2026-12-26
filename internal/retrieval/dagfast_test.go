@@ -400,3 +400,85 @@ func TestBatchStalledPeer(t *testing.T) {
 		t.Fatal("stalled peer still active")
 	}
 }
+
+func TestBatchDynamicLeafProvider(t *testing.T) {
+	leaf := dag.NewRawNode([]byte("dynamic-leaf"))
+	n := &Network{
+		wantFeed: true,
+		sources: map[peer.ID]*source{
+			"a": {addr: peer.AddrInfo{ID: "a"}},
+			"c": {addr: peer.AddrInfo{ID: "c"}, observeOnly: true, dynamic: true},
+		},
+	}
+	go func() {
+		time.Sleep(10 * time.Millisecond)
+		n.noteWant("c", leaf.Cid(), "Block")
+	}()
+	out := make(chan batchReply, 1)
+	send := func(ctx context.Context, s *source, ids []cid.Cid, q chan<- batchReply) {
+		if s.addr.ID == "c" {
+			q <- batchReply{leaf.Cid(), BlockResult{leaf, "c"}, nil}
+			return
+		}
+		<-ctx.Done()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	started := time.Now()
+	n.batch(ctx, []cid.Cid{leaf.Cid()}, "a", 180*time.Millisecond, send, out)
+	x := <-out
+	if x.err != nil || x.r.ID != "c" || x.r.Block != leaf {
+		t.Fatal(x)
+	}
+	elapsed := time.Since(started)
+	if elapsed < dynamicProviderStartDelay {
+		t.Fatal("dynamic leaf provider joined before the delayed hedge", elapsed)
+	}
+	if elapsed > 320*time.Millisecond {
+		t.Fatal("dynamic leaf provider missed the rescue window", elapsed)
+	}
+	if got := n.sources["c"].activations.Load(); got != 1 {
+		t.Fatal("dynamic leaf activation not counted", got)
+	}
+}
+
+func TestBatchDynamicRequestsOnlyExactWantedLeaves(t *testing.T) {
+	missing := dag.NewRawNode([]byte("missing-leaf"))
+	wanted := dag.NewRawNode([]byte("wanted-leaf"))
+	n := &Network{
+		wantFeed: true,
+		sources: map[peer.ID]*source{
+			"a": {addr: peer.AddrInfo{ID: "a"}},
+			"c": {addr: peer.AddrInfo{ID: "c"}, observeOnly: true, dynamic: true},
+		},
+	}
+	n.noteWant("c", wanted.Cid(), "Block")
+	out := make(chan batchReply, 2)
+	asked := make(chan []cid.Cid, 1)
+	send := func(ctx context.Context, s *source, ids []cid.Cid, q chan<- batchReply) {
+		if s.addr.ID == "c" {
+			asked <- append([]cid.Cid(nil), ids...)
+			q <- batchReply{wanted.Cid(), BlockResult{wanted, "c"}, nil}
+			return
+		}
+		for _, id := range ids {
+			q <- batchReply{id, BlockResult{nil, "a"}, nil}
+		}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	n.batch(ctx, []cid.Cid{missing.Cid(), wanted.Cid()}, "a", 20*time.Millisecond, send, out)
+	if ids := <-asked; len(ids) != 1 || !ids[0].Equals(wanted.Cid()) {
+		t.Fatal("dynamic batch included non-exact leaves", ids)
+	}
+	seenWanted := false
+	for range 2 {
+		x := <-out
+		if x.c.Equals(wanted.Cid()) {
+			seenWanted = x.err == nil && x.r.Block == wanted
+		}
+	}
+	if !seenWanted {
+		t.Fatal("exact wanted leaf was not retrieved")
+	}
+}

@@ -33,14 +33,14 @@ const protocolID = "/ipfs/bitswap/1.2.0"
 const dagBatchAdaptiveRootLatency = 100 * time.Millisecond
 
 type source struct {
-	health                 providerHealth
-	addr                   peer.AddrInfo
-	observeOnly            bool
-	wins, misses, attempts atomic.Uint64
-	wants, cancelsSent     atomic.Uint64
-	mu                     sync.Mutex
-	waiting                map[cid.Cid]map[chan blocks.Block]*TransferStats
-	wantRefs               map[cid.Cid]int
+	health                          providerHealth
+	addr                            peer.AddrInfo
+	observeOnly, dynamic            bool
+	wins, misses, attempts          atomic.Uint64
+	wants, cancelsSent, activations atomic.Uint64
+	mu                              sync.Mutex
+	waiting                         map[cid.Cid]map[chan blocks.Block]*TransferStats
+	wantRefs                        map[cid.Cid]int
 }
 type Network struct {
 	adaptive bool
@@ -52,17 +52,20 @@ type Network struct {
 	wantMu       sync.Mutex
 	wantQueue    []WantSignal
 	wantSeen     map[string]time.Time
+	wantLatest   map[string]time.Time
 	wantNotify   chan struct{}
 	wantDropped  atomic.Uint64
 	wantFiltered atomic.Uint64
 }
 
 func Open(addresses []string) (*Network, error) {
-	return OpenObserved(addresses, nil)
+	return OpenObserved(addresses, nil, nil)
 }
 
-// OpenObserved keeps observation-only peers connected without adding them to outbound races.
-func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
+// OpenObserved keeps observation-only peers connected without adding them to
+// outbound races. Dynamic peers are also observation-only until an exact
+// inbound want makes them eligible for that CID's race.
+func OpenObserved(addresses, observeAddresses, dynamicAddresses []string) (*Network, error) {
 	// One ephemeral identity for this process. Never persist it.
 	raw, err := exec.Command("openssl", "genrsa", "-traditional", "2048").Output()
 	if err != nil {
@@ -81,26 +84,58 @@ func OpenObserved(addresses, observeAddresses []string) (*Network, error) {
 		return nil, err
 	}
 	observeOnly := map[peer.ID]bool{}
+	dynamic := map[peer.ID]bool{}
+	addObserved := func(peerInfos map[peer.ID]peer.AddrInfo, dynamicRole bool) error {
+		for id, a := range peerInfos {
+			if existing, exists := infos[id]; exists {
+				if observeOnly[id] {
+					seen := map[string]bool{}
+					for _, addr := range existing.Addrs {
+						seen[addr.String()] = true
+					}
+					for _, addr := range a.Addrs {
+						if !seen[addr.String()] {
+							existing.Addrs = append(existing.Addrs, addr)
+						}
+					}
+					infos[id] = existing
+					if dynamicRole {
+						dynamic[id] = true
+					}
+				}
+				continue
+			}
+			if len(infos) >= 6 {
+				return errors.New("maximum 6 accelerator peers including observation-only or dynamic peers")
+			}
+			infos[id] = a
+			observeOnly[id] = true
+			dynamic[id] = dynamicRole
+		}
+		return nil
+	}
 	if len(observeAddresses) > 0 {
 		observeInfos, err := parsePeers(observeAddresses)
 		if err != nil {
 			return nil, err
 		}
-		for id, a := range observeInfos {
-			if _, exists := infos[id]; exists {
-				continue
-			}
-			if len(infos) >= 6 {
-				return nil, errors.New("maximum 6 accelerator peers including observation-only peers")
-			}
-			infos[id] = a
-			observeOnly[id] = true
+		if err := addObserved(observeInfos, false); err != nil {
+			return nil, err
+		}
+	}
+	if len(dynamicAddresses) > 0 {
+		dynamicInfos, err := parsePeers(dynamicAddresses)
+		if err != nil {
+			return nil, err
+		}
+		if err := addObserved(dynamicInfos, true); err != nil {
+			return nil, err
 		}
 	}
 	bw := metrics.NewBandwidthCounter()
 	n := &Network{adaptive: os.Getenv("ENGINE_PROVIDER_RACE") != "0", wantFeed: os.Getenv("INTAKE_WANTFEED_ENABLED") == "1" && os.Getenv("ENABLE_FEED") != "0", sources: map[peer.ID]*source{}, bw: bw}
 	for _, a := range infos {
-		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}
+		n.sources[a.ID] = &source{addr: a, observeOnly: observeOnly[a.ID], dynamic: dynamic[a.ID], waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}
 	}
 	n.h, err = libp2p.New(libp2p.Identity(key), libp2p.NoListenAddrs, libp2p.DisableRelay(), libp2p.BandwidthReporter(bw))
 	if err != nil {
