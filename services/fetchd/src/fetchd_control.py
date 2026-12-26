@@ -379,9 +379,10 @@ def main(bsc_factory=None, argv=None, store_cls=None, processor_cls=None, solana
         solana_sources = solana_ws_sources(args, q, store, source_cls=solana_source_cls,
                                            logs_source_cls=solana_logs_source_cls)
         solana_sources.extend(solana_grpc_sources(args, q, store, grpc_source_cls=solana_grpc_source_cls))
+        confirmed_sources = list(solana_sources)
         solana_sources.extend(solana_preprocessed_sources(args, q, store, source_cls=solana_preprocessed_source_cls))
         sources.extend(solana_sources)
-        if args.solana_chord_poll or not solana_sources:
+        if args.solana_chord_poll or not confirmed_sources:
             sources.append(SolanaChordSource(q, store, interval=args.solana_interval,
                                              base_url=args.chord_base, delta=args.chord_delta))
     if args.enable_robinhood:

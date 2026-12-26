@@ -12,6 +12,7 @@ import fetchd
 import fetchd_ingest
 import fetchd_processor
 import fetchd_transport
+import fetchd_control
 import fetchd_solana_preprocessed
 import fetchd_solana_tx
 
@@ -920,6 +921,26 @@ def test_solana_preprocessed_sources_name_endpoints():
     assert [x.wss_url for x in sources] == ["wss://one.example", "wss://two.example"]
     assert sources[0].source_spec.signals == ((fetchd.KIND_METADATA, fetchd.TRUST_SPECULATIVE),)
     assert fetchd.solana_preprocessed_sources(SimpleNamespace(solana_preprocessed_wss=""), None, None) == []
+
+
+def test_preprocessed_only_keeps_solana_chord_fallback(tmp_path, monkeypatch):
+    monkeypatch.setattr(fetchd_control, "wait_ipfs", lambda *args, **kwargs: None)
+    class StopMain(Exception):
+        pass
+
+    seen = []
+
+    def startup(sources):
+        seen.extend(sources)
+        raise StopMain()
+
+    argv = ["--state", str(tmp_path / "state.sqlite"), "--workers", "0",
+            "--no-enable-bsc", "--no-enable-robinhood",
+            "--solana-preprocessed-wss", "wss://beta.example"]
+    with pytest.raises(StopMain):
+        fetchd.main(argv=argv, startup_func=startup, processor_cls=object)
+    assert any(isinstance(src, fetchd.SolanaChordSource) for src in seen)
+    assert any(isinstance(src, fetchd_solana_preprocessed.SolanaPreprocessedSource) for src in seen)
 
 def test_solana_ws_sources_registers_metadata_prewarmers(tmp_path):
     from types import SimpleNamespace
