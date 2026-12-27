@@ -47,6 +47,28 @@ def preheat_rows(paths):
     return out
 
 
+def number(row, key):
+    value = row.get(key) if isinstance(row, dict) else None
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+def usage_delta(rows):
+    start = next((x.get("snapshot") for x in rows if x.get("kind") == "measure_start"), {}) or {}
+    end = next((x.get("snapshot") for x in reversed(rows) if x.get("kind") == "end"), {}) or {}
+    out = {}
+    for name in ("backing", "audit", "engine", "fetchd"):
+        before = (start.get("proc") or {}).get(name) or {}
+        after = (end.get("proc") or {}).get(name) or {}
+        out[name] = {"cpu_s": round(max(0, number(after, "cpu_s") - number(before, "cpu_s")), 3),
+                     "rss_kib_end": int(number(after, "rss_kib"))}
+    for name in ("backing", "audit"):
+        before = ((start.get("kubo") or {}).get(name) or {}).get("bw") or {}
+        after = ((end.get("kubo") or {}).get(name) or {}).get("bw") or {}
+        out[name].update({"libp2p_in_bytes": int(max(0, number(after, "TotalIn") - number(before, "TotalIn"))),
+                          "libp2p_out_bytes": int(max(0, number(after, "TotalOut") - number(before, "TotalOut")))})
+    return out
+
+
 def summarize(rows, preheat=None):
     races = [x for x in rows if x.get("kind") == "race"]
     audits = {x.get("metadata_cid"): x for x in rows if x.get("kind") == "audit"}
@@ -121,6 +143,7 @@ def summarize(rows, preheat=None):
         "healthy": end.get("healthy"),
         "bad": end.get("bad"),
         "submitted": end.get("submitted"),
+        "costs": usage_delta(rows),
     }
 
 
