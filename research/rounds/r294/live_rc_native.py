@@ -181,6 +181,7 @@ class R294Lab:
             "INTAKE_IPNI_ENABLED": "1",
             "INTAKE_IPNI_CHECKPOINT_FILE": str(self.work / "ipni-checkpoint.json"),
             "INTAKE_IPNI_CLASSIFY_DB": str(self.work / "ipni-classify.db"),
+            "FIELD_DATA_PATH": str(self.work),
             "INTAKE_WANTSNIFF_ENABLED": "1", "INTAKE_WANTSNIFF_BIN": str(DIST / "wantsniff"),
             "SNIFF_PORT": str(sniff_port),
             "WANTSNIFF_SERVE_ENABLED": "1", "WANTSNIFF_FETCH_ENABLED": "1",
@@ -200,6 +201,21 @@ class R294Lab:
                 raise RuntimeError("field ingress patch point missing")
             text = text.replace(needle, "token=mint,mint=mint,metadata_cid=meta,accepted=accepted", 1)
             service.write_text(text)
+        ads = field_copy / "ads.py"
+        text = ads.read_text()
+        needle = "os.statvfs('/data')"
+        repl = "os.statvfs(os.getenv('FIELD_DATA_PATH', '/data'))"
+        if repl not in text:
+            if needle not in text:
+                raise RuntimeError("field data-path patch point missing")
+            text = text.replace(needle, repl)
+        counter_needle = "stats['checked'] += 1"
+        counter_repl = "stats['checked'] += 1\n    if isinstance(x.get('read'), int):\n        stats['probe_bitswap_fallback_bytes' if x.get('transport') == 'bitswap_fallback' else 'probe_http_read_bytes'] += x['read']"
+        if counter_repl not in text:
+            if counter_needle not in text:
+                raise RuntimeError("field probe-byte patch point missing")
+            text = text.replace(counter_needle, counter_repl, 1)
+        ads.write_text(text)
         env["PYTHONPATH"] = f"{field_copy}:{RELEASE / 'services/fetchd/src'}"
         python = RELEASE / ".venv/bin/python"
         if not python.exists():

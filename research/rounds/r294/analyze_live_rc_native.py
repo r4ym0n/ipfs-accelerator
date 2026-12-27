@@ -138,6 +138,42 @@ def engine_log_summary(log_path, since_ts=None):
     return out
 
 
+def advertisements_summary(log_path, since_ts=None):
+    rows = []
+    try:
+        lines = Path(log_path).read_text(errors="replace").splitlines()
+    except OSError:
+        return {}
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("event") != "advertisements":
+            continue
+        ts = parse_time(row.get("at", ""))
+        if ts is not None:
+            rows.append((ts, row))
+    if not rows:
+        return {}
+    before = None
+    for ts, row in rows:
+        if since_ts is None or ts <= since_ts:
+            before = (ts, row)
+    after_ts, after = rows[-1]
+    if before is None:
+        before = (rows[0][0], {})
+    delta = {}
+    for key, value in after.items():
+        if isinstance(value, (int, float)) and key not in {"probe_queue", "probe_workers", "probe_rate_per_sec", "backfill_ads"}:
+            delta[key] = value - int((before[1] or {}).get(key, 0) or 0)
+    selected = {k: after.get(k, 0) for k in (
+        "checked", "probe_http_read_bytes", "probe_bitswap_fallback_bytes", "direct_image_bytes",
+        "meta_written", "image_candidate", "wantsniff_offered", "wantsniff_validated_offered",
+        "wantsniff_validated_admitted", "entry_hashes", "probe_enqueued", "probe_queue")}
+    return {"baseline_row_at": before[0], "final_row_at": after_ts, "delta": delta, "final_selected": selected}
+
+
 def analyze(events_path):
     rows = [json.loads(x) for x in Path(events_path).read_text().splitlines() if x.strip()]
     races = [r for r in rows if r.get("kind") == "race"]
@@ -209,6 +245,7 @@ def main():
     since = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
     if len(sys.argv) > 2:
         out["preheat_log"] = preheat_summary(sys.argv[2], since)
+        out["ipni_probe_log"] = advertisements_summary(sys.argv[2], since)
     if len(sys.argv) > 3:
         out["engine_log"] = engine_log_summary(sys.argv[3], since)
     print(json.dumps(out, indent=2, sort_keys=True))
