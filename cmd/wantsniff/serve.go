@@ -147,6 +147,18 @@ func (c *blockCache) size() (int, int) {
 }
 
 // fetcher dedupes and rate-limits HTTP gateway fetches for sighted wants.
+// R291: pinata replication lag is minutes-scale — 8/8 sighted-never-validated
+// mint metadata fetchable in 32-538ms when probed 25+ minutes after the window,
+// yet the flat 12s x 4 envelope (48s) converted only marginally (30.8% -> 32.8%
+// sighted-to-validated). The schedule now stretches across ~7.5 minutes.
+var retrySchedule = []time.Duration{
+	12 * time.Second,
+	30 * time.Second,
+	60 * time.Second,
+	2 * time.Minute,
+	4 * time.Minute,
+}
+
 type fetcher struct {
 	cache     *blockCache
 	inflight  sync.Map
@@ -374,7 +386,7 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 				// validated despite being fetchable in ~40ms minutes later).
 				// Hot-lane failures retrigger themselves a few times on the
 				// replication timescale instead.
-				if hot && tries < 4 {
+				if hot && tries < len(retrySchedule) {
 					f.negmu.Lock()
 					if f.retryPend[mhhex] {
 						// a repeat want can fail again before the original timer
@@ -387,7 +399,8 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 						f.negmu.Unlock()
 						mh := mhhex
 						p := peer
-						time.AfterFunc(12*time.Second, func() {
+						delay := retrySchedule[tries]
+						time.AfterFunc(delay, func() {
 							f.negmu.Lock()
 							delete(f.negcache, mh)
 							delete(f.retryPend, mh)
