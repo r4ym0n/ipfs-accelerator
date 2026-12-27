@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	msgio "github.com/libp2p/go-msgio"
+	multiaddr "github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
 	"google.golang.org/protobuf/proto"
 )
@@ -99,6 +100,8 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 			continue
 		}
 		if wl := m.GetWantlist(); wl != nil {
+			waitBudget := time.Duration(envInt("WANTSNIFF_SERVE_WAIT_MS", 150)) * time.Millisecond
+			deadline := time.Now().Add(waitBudget)
 			for _, e := range wl.GetEntries() {
 				if e.GetCancel() {
 					continue
@@ -117,6 +120,22 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 					f.trigger(mhstr, pid)
 				}
 				if wr != nil && cache != nil {
+					// fast-serve: brief wait for an in-flight fetch to land so we
+					// can win the want-have race instead of answering DontHave;
+					// one time budget shared across the whole wantlist message
+					if f != nil {
+						if _, flying := f.inflight.Load(mhstr); flying {
+							for time.Now().Before(deadline) {
+								if _, ok := cache.get(mhstr); ok {
+									break
+								}
+								if _, still := f.inflight.Load(mhstr); !still {
+									break
+								}
+								time.Sleep(8 * time.Millisecond)
+							}
+						}
+					}
 					serveEntry(wr, e.GetBlock(), e.GetWantType() == pb.Message_Wantlist_Have, cache, sendDontHave)
 				}
 				if !seen.fresh(mhstr) {
@@ -172,11 +191,15 @@ func main() {
 	scores := newPeerScores()
 	f.scores = scores
 	protected := sync.Map{}
+	hotAddrs := sync.Map{}
 	f.onHot = func(pid string) {
 		if id, err := peer.Decode(pid); err == nil {
 			if _, dup := protected.LoadOrStore(pid, true); !dup {
 				host.ConnManager().Protect(id, "hot-pump-peer")
 				printErr("hot peer protected: " + pid)
+			}
+			if addrs := host.Peerstore().Addrs(id); len(addrs) > 0 {
+				hotAddrs.Store(pid, addrs)
 			}
 		}
 	}
@@ -241,6 +264,23 @@ func main() {
 					cancel()
 				}
 			}
+			hotAddrs.Range(func(k, v interface{}) bool {
+				pid := k.(string)
+				id, err := peer.Decode(pid)
+				if err != nil {
+					return true
+				}
+				if host.Network().Connectedness(id) != network.Connected {
+					if addrs, ok := v.([]multiaddr.Multiaddr); ok {
+						ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
+						_ = host.Connect(ctx2, peer.AddrInfo{ID: id, Addrs: addrs})
+						cancel()
+					}
+				} else if addrs := host.Peerstore().Addrs(id); len(addrs) > 0 {
+					hotAddrs.Store(pid, addrs)
+				}
+				return true
+			})
 			if len(host.Network().Peers()) < maxPeers {
 				for i := 0; i < 4; i++ {
 					var randID [34]byte
