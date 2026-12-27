@@ -9,8 +9,8 @@ package main
 
 import (
 	"bufio"
-	"encoding/hex"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -19,10 +19,10 @@ import (
 	"time"
 
 	cid "github.com/ipfs/go-cid"
-	mh "github.com/multiformats/go-multihash"
-	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p"
+	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/peer"
+	mh "github.com/multiformats/go-multihash"
 )
 
 const (
@@ -116,9 +116,9 @@ func main() {
 	sc.Buffer(make([]byte, 1024*1024), 1024*1024)
 	for sc.Scan() {
 		var in struct {
-			MH     string `json:"mh"`
-			CID    string `json:"cid"`
-			TimeMs int64  `json:"time_ms"`
+			MH     string      `json:"mh"`
+			CID    string      `json:"cid"`
+			TimeMs json.Number `json:"time_ms"`
 		}
 		if err := json.Unmarshal(sc.Bytes(), &in); err != nil {
 			continue
@@ -155,7 +155,12 @@ func main() {
 		}
 		seen[cs] = true
 		seenMu.Unlock()
-		sightMs := in.TimeMs
+		sightMs := int64(0)
+		if in.TimeMs != "" {
+			if f, ferr := in.TimeMs.Float64(); ferr == nil {
+				sightMs = int64(f)
+			}
+		}
 		if sightMs == 0 {
 			sightMs = time.Now().UnixMilli()
 		}
