@@ -53,6 +53,43 @@ func emit(r row) {
 	outMu.Unlock()
 }
 
+// emitAny writes decay-forensics event rows (conn open/close, minutely stats)
+// into the same NDJSON stream; downstream consumers ignore unknown types.
+func emitAny(v map[string]any) {
+	v["time_ms"] = time.Now().UnixMilli()
+	outMu.Lock()
+	out.Encode(v)
+	outMu.Unlock()
+}
+
+// per-peer want entry counters for decay forensics: if hot peers stay
+// connected but stop sending wants, bot-side eviction is confirmed; if
+// connections churn, it is transport rot. Tracked peer IDs are capped:
+// the mesh is public input and an unbounded map is a memory-growth vector;
+// overflow collapses into the "other" bucket.
+const peerWantsCap = 4096
+
+var peerWants sync.Map
+var peerWantsLen atomic.Int64
+var wantEntries atomic.Int64
+
+func incPeerWant(pid string) {
+	if v, ok := peerWants.Load(pid); ok {
+		v.(*atomic.Int64).Add(1)
+		return
+	}
+	if peerWantsLen.Load() >= peerWantsCap {
+		v, _ := peerWants.LoadOrStore("other", new(atomic.Int64))
+		v.(*atomic.Int64).Add(1)
+		return
+	}
+	v, loaded := peerWants.LoadOrStore(pid, new(atomic.Int64))
+	if !loaded {
+		peerWantsLen.Add(1)
+	}
+	v.(*atomic.Int64).Add(1)
+}
+
 // seenFilter is a memory-bounded emit-once LRU for multihash hex strings.
 type seenFilter struct {
 	mu   sync.Mutex
@@ -110,6 +147,8 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 					continue
 				}
 				lastWant.Store(time.Now())
+				wantEntries.Add(1)
+				incPeerWant(pid)
 				var mhstr string
 				if c, err := cid.Cast(e.GetBlock()); err == nil {
 					mhstr = c.Hash().HexString()
@@ -213,6 +252,15 @@ func main() {
 		panic(err)
 	}
 
+	host.Network().Notify(&network.NotifyBundle{
+		ConnectedF: func(_ network.Network, c network.Conn) {
+			emitAny(map[string]any{"type": "conn", "event": "open", "peer": c.RemotePeer().String()})
+		},
+		DisconnectedF: func(_ network.Network, c network.Conn) {
+			emitAny(map[string]any{"type": "conn", "event": "close", "peer": c.RemotePeer().String()})
+		},
+	})
+
 	validatedSink = func(r validatedRow) {
 		r.TimeMs = time.Now().UnixMilli()
 		outMu.Lock()
@@ -251,6 +299,23 @@ func main() {
 		for {
 			time.Sleep(60 * time.Second)
 			printErr("serve-stats: " + serveStatsLine(cache, f))
+			serveCount.mu.Lock()
+			sb, sh, sd := serveCount.blocks, serveCount.haves, serveCount.dhaves
+			serveCount.mu.Unlock()
+			top := map[string]int64{}
+			peerWants.Range(func(k, v any) bool {
+				top[k.(string)] = v.(*atomic.Int64).Load()
+				return true
+			})
+			emitAny(map[string]any{
+				"type":          "stats",
+				"peers":         len(host.Network().Peers()),
+				"want_entries":  wantEntries.Load(),
+				"served_blocks": sb,
+				"served_haves":  sh,
+				"sent_donthave": sd,
+				"peer_wants":    top,
+			})
 		}
 	}()
 
