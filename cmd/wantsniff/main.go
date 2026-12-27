@@ -100,6 +100,8 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 			continue
 		}
 		if wl := m.GetWantlist(); wl != nil {
+			waitBudget := time.Duration(envInt("WANTSNIFF_SERVE_WAIT_MS", 150)) * time.Millisecond
+			deadline := time.Now().Add(waitBudget)
 			for _, e := range wl.GetEntries() {
 				if e.GetCancel() {
 					continue
@@ -118,6 +120,22 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 					f.trigger(mhstr, pid)
 				}
 				if wr != nil && cache != nil {
+					// fast-serve: brief wait for an in-flight fetch to land so we
+					// can win the want-have race instead of answering DontHave;
+					// one time budget shared across the whole wantlist message
+					if f != nil {
+						if _, flying := f.inflight.Load(mhstr); flying {
+							for time.Now().Before(deadline) {
+								if _, ok := cache.get(mhstr); ok {
+									break
+								}
+								if _, still := f.inflight.Load(mhstr); !still {
+									break
+								}
+								time.Sleep(8 * time.Millisecond)
+							}
+						}
+					}
 					serveEntry(wr, e.GetBlock(), e.GetWantType() == pb.Message_Wantlist_Have, cache, sendDontHave)
 				}
 				if !seen.fresh(mhstr) {
