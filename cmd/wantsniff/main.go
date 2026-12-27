@@ -72,6 +72,9 @@ const peerWantsCap = 4096
 var peerWants sync.Map
 var peerWantsLen atomic.Int64
 var wantEntries atomic.Int64
+var statsMinuteEntries atomic.Int64
+var statsMinuteEntriesBase atomic.Int64
+var lowMinutes atomic.Int64
 
 func incPeerWant(pid string) {
 	if v, ok := peerWants.Load(pid); ok {
@@ -307,14 +310,17 @@ func main() {
 				top[k.(string)] = v.(*atomic.Int64).Load()
 				return true
 			})
+			rate := wantEntries.Load() - statsMinuteEntriesBase.Swap(wantEntries.Load())
+			statsMinuteEntries.Store(rate)
 			emitAny(map[string]any{
-				"type":          "stats",
-				"peers":         len(host.Network().Peers()),
-				"want_entries":  wantEntries.Load(),
-				"served_blocks": sb,
-				"served_haves":  sh,
-				"sent_donthave": sd,
-				"peer_wants":    top,
+				"type":            "stats",
+				"peers":           len(host.Network().Peers()),
+				"want_entries":    wantEntries.Load(),
+				"entries_per_min": rate,
+				"served_blocks":   sb,
+				"served_haves":    sh,
+				"sent_donthave":   sd,
+				"peer_wants":      top,
 			})
 		}
 	}()
@@ -337,6 +343,20 @@ func main() {
 			stale := time.Since(last)
 			if peers >= 3 && stale > 4*time.Minute {
 				printErr(fmt.Sprintf("watchdog: no want entries for %v with %d peers connected, exiting for restart", stale.Round(time.Second), peers))
+				os.Exit(2)
+			}
+			// rate-based decay detection: bot-side eviction leaves a trickle of
+			// entries instead of total silence, so the stale check above never
+			// fires on the real decay mode. Healthy instances see hundreds of
+			// entries per minute; two consecutive minutes below threshold = deaf.
+			threshold := int64(envInt("WANTSNIFF_WATCHDOG_MIN_ENTRIES_PER_MIN", 30))
+			if peers >= 3 && statsMinuteEntries.Load() < threshold {
+				lowMinutes.Add(1)
+			} else {
+				lowMinutes.Store(0)
+			}
+			if lowMinutes.Load() >= 2 {
+				printErr(fmt.Sprintf("watchdog: want entry rate %d/min below %d with %d peers connected, exiting for restart", statsMinuteEntries.Load(), threshold, peers))
 				os.Exit(2)
 			}
 		}
