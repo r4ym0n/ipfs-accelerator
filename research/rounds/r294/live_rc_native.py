@@ -378,6 +378,8 @@ def main():
     outdir = Path(args.out).resolve()
     outdir.mkdir(parents=True, exist_ok=True)
     events_path = outdir / "events.jsonl"
+    if events_path.exists() or (outdir / "lab").exists():
+        raise SystemExit(f"refusing to reuse non-empty output directory: {outdir}")
     lock = threading.Lock()
     rows = []
     seen = set()
