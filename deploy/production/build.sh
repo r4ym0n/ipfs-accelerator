@@ -5,7 +5,7 @@ if [ -x .tools/go/bin/go ]; then
   export PATH="$PWD/.tools/go/bin:$PATH" GOPATH="$PWD/.tools/gopath" GOCACHE="$PWD/.tools/cache"
 fi
 export GOTOOLCHAIN=local GOOS=linux GOARCH=amd64
-stage=dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64
+stage=dist/ipfs-accelerator-0.4.0-rc.7-linux-amd64
 rm -rf "$stage"
 mkdir -p "$stage"
 CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o "$stage/acceleratord" ./cmd/accelerator
