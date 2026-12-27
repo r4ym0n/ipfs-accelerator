@@ -366,3 +366,107 @@ def test_chain_and_retry_tasks(monkeypatch):
         assert requests[-1]==dict(cid=CID,kind='image',source=src,priority=priority)
     service.f.direct_warm('socket','api',CID,service.f.MAX_IMAGE_BYTES,6,'platform',kind='unknown')
     assert requests[-1]==dict(cid=CID,kind='unknown',source='platform',priority='speculative')
+
+
+def test_ipni_checkpoint_roundtrip(tmp_path, monkeypatch):
+    key = 'baguqeera' + 'a' * 52
+    path = str(tmp_path / 'checkpoint.json')
+    assert ads.watch.load_checkpoint(path) == ''
+    ads.watch.save_checkpoint(path, key)
+    assert ads.watch.load_checkpoint(path) == key
+    ads.watch.save_checkpoint(path, 'not-an-ad-key')
+    assert ads.watch.load_checkpoint(path) == key
+    ads.watch.save_checkpoint('', key)
+    monkeypatch.setenv('INTAKE_IPNI_CHECKPOINT_FILE', '')
+    assert ads.watch.checkpoint_file() == ''
+
+
+class _HaltOnce:
+    def __init__(self):
+        self.state = False
+
+    def is_set(self):
+        return self.state
+
+    def wait(self, _seconds):
+        self.state = True
+        return True
+
+
+def _fake_chain(keys):
+    chain = {}
+    for index, key in enumerate(keys):
+        chain[key] = {
+            'Provider': ads.watch.peer,
+            'PreviousID': {'/': keys[index + 1]} if index + 1 < len(keys) else {},
+            'IsRm': True,
+            'Entries': {'/': keys[-1]},
+            'ContextID': {'/': {'bytes': ''}},
+            'Metadata': {'/': {'bytes': ''}},
+        }
+    return chain
+
+
+def test_ipni_checkpoint_bounds_walk_and_advances(tmp_path, monkeypatch):
+    keys = ['baguqeera' + c * 52 for c in 'abcdefghij']
+    chain = _fake_chain(keys)
+
+    def fake_get(key):
+        if key == 'head':
+            return {'head': {'/': keys[0]}}, 10
+        return chain[key], 10
+
+    path = str(tmp_path / 'checkpoint.json')
+    monkeypatch.setenv('INTAKE_IPNI_CHECKPOINT_FILE', path)
+    monkeypatch.setattr(ads.watch, 'get', fake_get)
+
+    scanned = []
+    real_log = ads.watch.log
+
+    def spy(kind, **row):
+        if kind == 'ad':
+            scanned.append(row['key'])
+
+    monkeypatch.setattr(ads.watch, 'log', spy)
+    try:
+        monkeypatch.setattr(ads.watch, 'halt', _HaltOnce())
+        ads.watch.run(60)
+        assert scanned == keys
+        assert ads.watch.load_checkpoint(path) == keys[1]
+
+        scanned.clear()
+        monkeypatch.setattr(ads.watch, 'halt', _HaltOnce())
+        ads.watch.run(60)
+        assert scanned == [keys[0]]
+        assert ads.watch.load_checkpoint(path) == keys[0]
+    finally:
+        monkeypatch.setattr(ads.watch, 'log', real_log)
+
+
+def test_ipni_checkpoint_first_run_deep_backfill(tmp_path, monkeypatch):
+    keys = ['baguqeera' + c * 52 for c in 'abcdefghij']
+    chain = _fake_chain(keys)
+
+    def fake_get(key):
+        if key == 'head':
+            return {'head': {'/': keys[0]}}, 10
+        return chain[key], 10
+
+    monkeypatch.setenv('INTAKE_IPNI_CHECKPOINT_FILE', str(tmp_path / 'missing.json'))
+    monkeypatch.setenv('INTAKE_IPNI_BACKFILL_ADS', '4')
+    monkeypatch.setattr(ads.watch, 'get', fake_get)
+
+    scanned = []
+    real_log = ads.watch.log
+
+    def spy(kind, **row):
+        if kind == 'ad':
+            scanned.append(row['key'])
+
+    monkeypatch.setattr(ads.watch, 'log', spy)
+    try:
+        monkeypatch.setattr(ads.watch, 'halt', _HaltOnce())
+        ads.watch.run(60)
+        assert scanned == keys[:4]
+    finally:
+        monkeypatch.setattr(ads.watch, 'log', real_log)
