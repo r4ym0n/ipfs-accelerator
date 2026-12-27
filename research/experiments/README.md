@@ -259,3 +259,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R277](../../docs/rounds/R277.md) IPNI+链侧 union 同窗实测与 image CID 协议拆解；入口为 research/rounds/r277/observe_union_lead.py、analyze_union_lead.py、observe_board_new.py、analyze_board_new.py。
 - [R278](../../docs/rounds/R278.md) trustless transport union 下载实测；入口为 research/rounds/r278/live_transport_union.py、analyze_transport_union.py、bench_transport_union.py。
 - [R279](../../docs/rounds/R279.md) 创建流程插件可预计算 image CID 的上传格式复核；入口为 research/rounds/r279/verify_prehash.py 和 hash_unixfs.go。
+- [R281](../../docs/rounds/R281.md) fallback 普通文件响应本地 readd；入口为 research/rounds/r281/probe_metadata_gateways.py、analyze_metadata_gateways.py，并复用 research/rounds/r278/live_transport_union.py、analyze_transport_union.py、bench_transport_union.py。

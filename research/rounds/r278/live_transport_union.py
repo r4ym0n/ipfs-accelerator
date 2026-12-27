@@ -58,6 +58,14 @@ def unix_request(path, method, target, payload=None, timeout=12):
         conn.close()
 
 
+def free_port():
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
 def get_json(port, path, timeout=3):
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as res:
@@ -95,8 +103,10 @@ class Arm:
         })
         env.pop("ACCELERATOR_DYNAMIC_PEERS", None)
         env.pop("ACCELERATOR_OBSERVE_PEERS", None)
+        self.gateway_port = free_port()
         self.proc = subprocess.Popen([
             str(binary), "-socket", str(self.socket), "-kubo", f"http://127.0.0.1:{self.port}",
+            "-gateway", f"http://127.0.0.1:{self.port}", "-gateway-port", str(self.gateway_port),
         ], cwd=self.work, stdout=self.log, stderr=subprocess.STDOUT, env=env)
 
     def wait_ready(self, timeout=12):
@@ -120,6 +130,15 @@ class Arm:
         try:
             url = f"http://127.0.0.1:{self.port}/api/v0/block/get?arg={c}"
             with urllib.request.urlopen(url, timeout=3) as res:
+                data = res.read(limit + 1)
+                return data if len(data) <= limit else None
+        except Exception:
+            return None
+
+    def gateway_get(self, c, limit=1 << 20):
+        try:
+            url = f"http://127.0.0.1:{self.gateway_port}/ipfs/{c}"
+            with urllib.request.urlopen(url, timeout=5) as res:
                 data = res.read(limit + 1)
                 return data if len(data) <= limit else None
         except Exception:
@@ -152,7 +171,8 @@ def race_arm(arm, event):
     if meta.get("http_status") != 200:
         out.update(status="metadata_failed", ready_ms=None, end_t=time.time())
         return out
-    body = arm.block_get(meta_cid)
+    body = arm.gateway_get(meta_cid)
+    out["metadata_read_wall_ms"] = round((time.time() - meta_done) * 1000, 2)
     obj, inline = ap.metadata_json(body or b"") if body else (None, False)
     image_ref = obj.get("image") if isinstance(obj, dict) else ""
     image_cid = ap.ipfs_root(image_ref or "")
