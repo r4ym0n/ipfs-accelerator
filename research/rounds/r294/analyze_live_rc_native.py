@@ -116,7 +116,8 @@ def preheat_summary(log_path, since_ts=None):
 def engine_log_summary(log_path, since_ts=None):
     out = {"writebacks": 0, "written_bytes": 0, "http_requests": 0, "http_payload_bytes": 0,
            "external_http_payload_bytes": 0, "http_by_lane": {}, "transfer_payload_bytes": 0,
-           "winner_counts": {}}
+           "winner_counts": {}, "speculative_writebacks": 0, "speculative_cids": 0}
+    speculative_cids = set()
     try:
         lines = Path(log_path).read_text(errors="replace").splitlines()
     except OSError:
@@ -133,6 +134,9 @@ def engine_log_summary(log_path, since_ts=None):
             continue
         out["writebacks"] += 1
         out["written_bytes"] += int(row.get("written") or 0)
+        if row.get("origin") == "speculative":
+            out["speculative_writebacks"] += 1
+            speculative_cids.add(str(row.get("cid") or ""))
         winner_key = str(row.get("origin") or "") + ":" + str(row.get("peer") or "")
         out["winner_counts"][winner_key] = out["winner_counts"].get(winner_key, 0) + 1
         for lane, tr in (row.get("http_transfers") or {}).items():
@@ -150,6 +154,7 @@ def engine_log_summary(log_path, since_ts=None):
         for peer, tr in (row.get("transfers") or {}).items():
             if isinstance(tr, dict):
                 out["transfer_payload_bytes"] += int(tr.get("bytes") or 0)
+    out["speculative_cids"] = len(speculative_cids)
     return out
 
 
