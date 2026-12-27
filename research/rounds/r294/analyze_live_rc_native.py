@@ -411,6 +411,7 @@ def main():
         out["ipni_probe_log"] = advertisements_summary(sys.argv[2], since)
     if len(sys.argv) > 3:
         out["engine_log"] = engine_log_summary(sys.argv[3], since)
+    out["wantsniff_usage"] = usage_file_summary(Path(events).parent / "wantsniff-usage.jsonl")
     print(json.dumps(out, indent=2, sort_keys=True))
 
 
