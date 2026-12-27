@@ -967,6 +967,11 @@ entries 作轮询输入。
 2026-12-27 UTC。16 实例 v20 fleet（429 退避 + 冷分区 + strikes 衰减）900 秒同窗：239 mints/236 paired。**两个成功标准达成**：want 体量 67234 行/103 peers（超 R293 的 22695/99，恢复并超越），sighted→validated 转化率 **89.4%（161/180）**；pinata 429 单实例 1589→**29**（55 倍下降），cold_partition_skip=27110 确认噪声全 fleet 仅取一次。覆盖恢复：metadata sighting 早于 T0 68.2%、≥500ms 45.3%（lead p50 1415ms），image sighting 覆盖 49.8%。但北极星 intake 上界仍仅 **12.4%**（pre-T0 7.3% + T0+5s 5.2%）——瓶颈已不是转化/覆盖而是到达时间结构：sighting 领先 p50 1.4s vs 验证 lag p50 20s（复制滞后），pre-T0 validated 对多数 mint 算术上不可能；未覆盖 v0_dagpb 倾斜 3.3 倍。合并 R298 负结果（downloader 接近结构化上限）后结论：**剩余长尾主杠杆只剩上传侧可见性**，upload-hint 成唯一主战线。
 
 
+
+## [R299 · 预链知识源证伪与链侧 CID 获取验证](rounds/R299.md)
+
+2026-12-27 UTC。25 分钟五链侧源+want fleet 同窗决定性实验：372 个精确匹配 mints 中 want 早于最早链可见 >200ms 仅 **1（0.3%）**，delta p50 -83ms——hot bot 是链同步抓取器（processed 级反应 -3~-6ms），**预链可订阅源不存在**，此前"98.8% pre-T0"全系 finalized 基线滞后假象。协议拆解同步结论：pump.fun 已废弃平台托管上传（创作者直传 Pinata），链前 CID 知识只剩创作者+Pinata 两方持有；four.meme 后端私有掌握。链侧验证（目标口径）：快速源覆盖 **775/775（100%）**，CID 获取领先公共 finalized WS p50 **2633ms**、**≥500ms 占 81.9%**、零负例——单通道即接近 90% 终点，剩余缺口是 finality 滞后结构上限，只有 upload-hint（创作者侧）可解。want fleet 边际价值归零，退役评估提上日程。
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
