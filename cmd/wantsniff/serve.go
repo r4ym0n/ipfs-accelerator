@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -205,7 +206,7 @@ func extractImageCID(b []byte) string {
 		b = b[idx:]
 	}
 	var o map[string]interface{}
-	if json.Unmarshal(b, &o) != nil {
+	if decodeFirstJSON(b, &o) != nil {
 		return ""
 	}
 	img, _ := o["image"].(string)
@@ -229,6 +230,16 @@ func extractImageCID(b []byte) string {
 		return ""
 	}
 	return img
+}
+
+// decodeFirstJSON unmarshals the first JSON object in b, tolerating
+// trailing bytes. dag-pb UnixFS file nodes wrap the payload in a protobuf
+// envelope whose filesize field trails the JSON — strict json.Unmarshal
+// rejects the trailing bytes, which made every v0/dag-pb-wrapped pump
+// metadata block unclassifiable (R293: 0/148 v0 converted vs 65/72 raw).
+func decodeFirstJSON(b []byte, o *map[string]interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	return dec.Decode(o)
 }
 
 // validatedEmit carries a pump-validated sighting downstream: the sniffer
@@ -261,6 +272,21 @@ func indexByteIn(b []byte, c byte) int {
 }
 
 func classifyBlockShape(b []byte) string {
+	// image magic at offset 0 is unambiguous and must win over the json
+	// scan: a small image carrying an embedded json text chunk otherwise
+	// misclassifies as json now that trailing bytes are tolerated.
+	if len(b) > 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+		return "image"
+	}
+	if len(b) > 2 && b[0] == 0xff && b[1] == 0xd8 {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "GIF8" {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "RIFF" {
+		return "image"
+	}
 	trim := b
 	for len(trim) > 0 && (trim[0] == ' ' || trim[0] == '\n' || trim[0] == '\t' || trim[0] == '\r') {
 		trim = trim[1:]
@@ -273,7 +299,7 @@ func classifyBlockShape(b []byte) string {
 	}
 	if len(trim) > 0 && trim[0] == '{' {
 		var o map[string]interface{}
-		if json.Unmarshal(trim, &o) == nil {
+		if decodeFirstJSON(trim, &o) == nil {
 			_, nok := o["name"].(string)
 			_, sok := o["symbol"].(string)
 			_, iok := o["image"].(string)
@@ -282,18 +308,6 @@ func classifyBlockShape(b []byte) string {
 			}
 			return "json"
 		}
-	}
-	if len(b) > 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
-		return "image"
-	}
-	if len(b) > 2 && b[0] == 0xff && b[1] == 0xd8 {
-		return "image"
-	}
-	if len(b) > 4 && string(b[:4]) == "GIF8" {
-		return "image"
-	}
-	if len(b) > 4 && string(b[:4]) == "RIFF" {
-		return "image"
 	}
 	return "other"
 }
