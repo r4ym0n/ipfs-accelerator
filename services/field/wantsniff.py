@@ -29,7 +29,25 @@ def feed_lines(lines, tracker, stats, halt):
         except (ValueError, TypeError):
             stats['wantsniff_bad_line'] += 1
             continue
-        if row.get('type') != 'want':
+        rtype = row.get('type')
+        if rtype == 'pump_meta':
+            mh = eligible_mh(row)
+            if mh:
+                stats['wantsniff_validated_offered'] += 1
+                offer = {'mh': [mh], 'ad': 'wantsniff', 'page': 0, 'depth': -1,
+                         'validated': 'pump_meta', 'cid': row.get('cid') or ''}
+                if row.get('image'):
+                    offer['image'] = row['image']
+                tracker.offer_page(offer)
+            continue
+        if rtype == 'pump_image':
+            mh = eligible_mh(row)
+            if mh:
+                stats['wantsniff_validated_offered'] += 1
+                tracker.offer_page({'mh': [mh], 'ad': 'wantsniff', 'page': 0, 'depth': -1,
+                                    'validated': 'pump_image', 'cid': row.get('cid') or ''})
+            continue
+        if rtype != 'want':
             continue
         mh = eligible_mh(row)
         if not mh:
