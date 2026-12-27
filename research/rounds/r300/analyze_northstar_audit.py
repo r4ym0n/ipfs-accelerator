@@ -80,7 +80,7 @@ def summarize(rows, preheat=None):
         arm = race.get("arm") or {}
         audit = audits.get(race.get("metadata_cid"))
         row = {"token": race.get("token"), "metadata_cid": race.get("metadata_cid"), "status": arm.get("status"),
-               "ms": arm.get("ms"), "metadata_ms": (arm.get("metadata") or {}).get("ms"),
+               "ms": arm.get("ms"), "raw_image_ref": arm.get("raw_image_ref"), "metadata_ms": (arm.get("metadata") or {}).get("ms"),
                "image_ms": (arm.get("image") or {}).get("ms"), "image_cid": arm.get("image_cid"),
                "audit": audit}
         if arm.get("status") == "unsupported_image_ref":
