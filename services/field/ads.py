@@ -134,6 +134,9 @@ class CandidateTracker:
                 'index': index,
                 'scan_t': scan_t,
             }
+            for extra in ('validated', 'image', 'cid'):
+                if row.get(extra):
+                    item[extra] = row[extra]
             with self.lock:
                 if mh in self.seen:
                     stats['entry_duplicates'] += 1
@@ -367,6 +370,23 @@ def probe_worker(index, tracker, intake, images, limiter, gate, fallback, store=
                         stats['classify_db_error'] += 1
                     continue
                 stats['classify_db_miss'] += 1
+            if item.get('validated'):
+                # sniffer-validated rows already proved content shape by
+                # fetching the block themselves: admit at speculative trust
+                # without spending probe budget or adding validation latency.
+                try:
+                    if item['validated'] == 'pump_meta':
+                        meta = item.get('cid') or probe.rawcid(item['mh'])
+                        intake.admit(service.f.KIND_METADATA, meta)
+                        if item.get('image'):
+                            intake.admit(service.f.KIND_IMAGE, item['image'])
+                        stats['wantsniff_validated_admitted'] += 1
+                    elif item['validated'] == 'pump_image':
+                        intake.admit(service.f.KIND_IMAGE, item.get('cid') or probe.rawcid(item['mh']))
+                        stats['wantsniff_validated_admitted'] += 1
+                except Exception:  # noqa: BLE001
+                    stats['wantsniff_validated_error'] += 1
+                continue
             limiter.acquire()
             if watch.halt.is_set():
                 return

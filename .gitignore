@@ -83,3 +83,4 @@ node_modules/
 # Release artifacts and packaging output
 dist/
 build/
+/wantsniff

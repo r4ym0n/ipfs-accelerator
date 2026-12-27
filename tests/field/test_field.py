@@ -547,3 +547,46 @@ def test_wantsniff_enabled_default_and_override(monkeypatch):
     assert wantsniff.enabled()
     monkeypatch.setenv('INTAKE_WANTSNIFF_ENABLED', '0')
     assert not wantsniff.enabled()
+
+
+def test_wantsniff_validated_rows_offered_with_passthrough():
+    class T:
+        def __init__(self):
+            self.pages = []
+        def offer_page(self, row):
+            self.pages.append(row)
+
+    import threading
+    tracker = T()
+    stats = Counter()
+    lines = [
+        json.dumps({'type': 'pump_meta', 'mh': '1220' + 'ab' * 32, 'cid': 'bafkreiabc',
+                    'image': 'bafkreiimg', 'peer': 'p1'}),
+        json.dumps({'type': 'pump_image', 'mh': '1220' + 'cd' * 32, 'cid': 'bafkreixyz'}),
+        json.dumps({'type': 'pump_meta', 'mh': 'bad'}),
+        json.dumps({'type': 'want', 'mh': '1220' + 'ef' * 32}),
+    ]
+    import wantsniff as ws_mod
+    ws_mod.feed_lines(iter(lines), tracker, stats, threading.Event())
+    assert stats['wantsniff_validated_offered'] == 2
+    assert stats['wantsniff_offered'] == 1
+    meta = tracker.pages[0]
+    assert meta['validated'] == 'pump_meta'
+    assert meta['image'] == 'bafkreiimg'
+    assert meta['cid'] == 'bafkreiabc'
+    img = tracker.pages[1]
+    assert img['validated'] == 'pump_image'
+    assert 'image' not in img
+
+
+def test_tracker_passthrough_validated_fields():
+    import ads
+    tracker = ads.new_tracker()
+    ads.reset_tracker(tracker)
+    mh = '1220' + 'ab' * 32
+    tracker.offer_page({'mh': [mh], 'ad': 'wantsniff', 'page': 0, 'depth': -1,
+                        'validated': 'pump_meta', 'image': 'bafkreiimg', 'cid': 'bafkreiabc'})
+    item = tracker.get(timeout=1)
+    assert item['validated'] == 'pump_meta'
+    assert item['image'] == 'bafkreiimg'
+    assert item['cid'] == 'bafkreiabc'

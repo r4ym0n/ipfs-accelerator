@@ -79,12 +79,16 @@ func (f *seenFilter) fresh(k string) bool {
 	return true
 }
 
-func handleStream(s network.Stream, seen *seenFilter) {
+func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetcher, sendDontHave bool) {
 	defer s.Close()
 	pid := s.Conn().RemotePeer().String()
 	protoID := string(s.Protocol())
 	s.SetReadDeadline(time.Now().Add(10 * time.Minute))
 	rdr := msgio.NewVarintReaderSize(s, 1<<20)
+	var wr *msgioWriter
+	if serveEnabled() {
+		wr = &msgioWriter{w: msgio.NewVarintWriter(s)}
+	}
 	for {
 		buf, err := rdr.ReadMsg()
 		if err != nil {
@@ -108,6 +112,12 @@ func handleStream(s network.Stream, seen *seenFilter) {
 				// downstream only accepts sha2-256 32-byte multihashes
 				if len(mhstr) != 68 || mhstr[:4] != "1220" {
 					continue
+				}
+				if fetchEnabled() && f != nil {
+					f.trigger(mhstr, pid)
+				}
+				if wr != nil && cache != nil {
+					serveEntry(wr, e.GetBlock(), e.GetWantType() == pb.Message_Wantlist_Have, cache, sendDontHave)
 				}
 				if !seen.fresh(mhstr) {
 					continue
@@ -150,7 +160,27 @@ func main() {
 		panic(err)
 	}
 
+	validatedSink = func(r validatedRow) {
+		r.TimeMs = time.Now().UnixMilli()
+		outMu.Lock()
+		out.Encode(r)
+		outMu.Unlock()
+	}
 	seen := newSeenFilter(envInt("WANTSNIFF_DEDUPE_ENTRIES", 200000))
+	cache := newBlockCache(envInt("WANTSNIFF_CACHE_MB", 256) * 1024 * 1024)
+	f := newFetcher(cache, gatewayList(), envInt("WANTSNIFF_FETCH_WORKERS", 8), envInt("WANTSNIFF_MAX_BLOCK", 2*1024*1024))
+	scores := newPeerScores()
+	f.scores = scores
+	protected := sync.Map{}
+	f.onHot = func(pid string) {
+		if id, err := peer.Decode(pid); err == nil {
+			if _, dup := protected.LoadOrStore(pid, true); !dup {
+				host.ConnManager().Protect(id, "hot-pump-peer")
+				printErr("hot peer protected: " + pid)
+			}
+		}
+	}
+	sendDontHave := envOn("WANTSNIFF_SEND_DONT_HAVE", "0")
 	for _, id := range []protocol.ID{
 		"/ipfs/bitswap/1.2.0",
 		"/ipfs/bitswap/1.1.0",
@@ -158,8 +188,14 @@ func main() {
 		"/ipfs/bitswap",
 	} {
 		id := id
-		host.SetStreamHandler(id, func(s network.Stream) { handleStream(s, seen) })
+		host.SetStreamHandler(id, func(s network.Stream) { handleStream(s, seen, cache, f, sendDontHave) })
 	}
+	go func() {
+		for {
+			time.Sleep(60 * time.Second)
+			printErr("serve-stats: " + serveStatsLine(cache, f))
+		}
+	}()
 
 	kad, err := dht.New(host,
 		dht.Mode(dht.ModeServer),
@@ -172,6 +208,24 @@ func main() {
 	}
 
 	printErr("peer id: ", host.ID().String())
+
+	// hot infrastructure peers: the pump/memecoin upload path pins to the
+	// Pinata fleet, so holding direct sessions with their public bitswap
+	// endpoint keeps us adjacent to fresh content at the source.
+	for _, ma := range []string{
+		"/dns4/bitswap-v3.pinata.cloud/tcp/443/wss/p2p/Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4",
+	} {
+		if ai, err := peer.AddrInfoFromString(ma); err == nil {
+			go func(ai peer.AddrInfo) {
+				ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
+				if err := host.Connect(ctx2, ai); err == nil {
+					printErr("hot infra peer connected")
+					host.ConnManager().Protect(ai.ID, "hot-infra")
+				}
+				cancel()
+			}(*ai)
+		}
+	}
 
 	maxPeers := envInt("WANTSNIFF_MAX_PEERS", 900)
 	go func() {
