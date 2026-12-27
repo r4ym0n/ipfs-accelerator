@@ -74,7 +74,6 @@ var peerWantsLen atomic.Int64
 var wantEntries atomic.Int64
 var statsMinuteEntries atomic.Int64
 var statsMinuteEntriesBase atomic.Int64
-var lowMinutes atomic.Int64
 
 func incPeerWant(pid string) {
 	if v, ok := peerWants.Load(pid); ok {
@@ -333,7 +332,8 @@ func main() {
 	lastWant.Store(time.Now())
 	go func() {
 		started := time.Now()
-		prevEntries := wantEntries.Load()
+		var hist [4]int64
+		histPos := 0
 		for {
 			time.Sleep(30 * time.Second)
 			if time.Since(started) < 6*time.Minute {
@@ -353,18 +353,19 @@ func main() {
 			// goroutine, which has been observed to wedge in production while
 			// the rest of the process stayed alive. Four consecutive low 30s
 			// samples = two sustained minutes below threshold.
+			// sustained-rate test over a 2-minute sliding window (4 checks):
+			// bursty trickles cannot spike a single 30s sample and reset the
+			// streak, because the window total is compared directly.
 			threshold := int64(envInt("WANTSNIFF_WATCHDOG_MIN_ENTRIES_PER_MIN", 30))
 			cur := wantEntries.Load()
-			perMin := (cur - prevEntries) * 2
-			prevEntries = cur
-			if peers >= 3 && perMin < threshold {
-				lowMinutes.Add(1)
-			} else {
-				lowMinutes.Store(0)
-			}
-			if lowMinutes.Load() >= 4 {
-				printErr(fmt.Sprintf("watchdog: want entry rate %d/min below %d with %d peers connected, exiting for restart", perMin, threshold, peers))
-				os.Exit(2)
+			hist[histPos%4] = cur
+			histPos++
+			if histPos >= 4 {
+				windowEntries := cur - hist[histPos%4]
+				if peers >= 3 && windowEntries < threshold*2 {
+					printErr(fmt.Sprintf("watchdog: want entries %d in 2min below %d/min with %d peers connected, exiting for restart", windowEntries, threshold, peers))
+					os.Exit(2)
+				}
 			}
 		}
 	}()
