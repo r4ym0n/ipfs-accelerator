@@ -125,7 +125,7 @@ def test_compose_template_coverage():
         return re.findall(r'^([A-Z_0-9]+)=', (root / path).read_text(), re.M)
     common = keys('.env.example')
     advanced = keys('.env.advanced.example')
-    assert len(common) == len(set(common)) == 20
+    assert len(common) == len(set(common)) == 21
     assert not set(common).intersection(advanced)
     compose_text = (root / 'compose.yaml').read_text()
     referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', compose_text))
@@ -196,3 +196,12 @@ def test_solana_grpc_sources_and_validation(configured):
     with pytest.raises(settings.ConfigError) as err:
         configured(INTAKE_SOLANA_GRPC_ENDPOINT='https://user@grpc-one.example', INTAKE_SOLANA_GRPC_TOKEN='token')
     assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_GRPC_ENDPOINT'
+
+
+def test_solana_preprocessed_sources_and_validation(configured):
+    x = configured(INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT='wss://beta-one.example/?api-key=secret,wss://beta-two.example')
+    assert x['preheat']['sources'][-2:] == ['solana_preprocessed', 'solana_preprocessed_2']
+    assert 'secret' not in str(x)
+    with pytest.raises(settings.ConfigError) as err:
+        configured(INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT='wss://beta-one.example,,wss://beta-two.example')
+    assert err.value.issues[0]['field'] == 'INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT'
