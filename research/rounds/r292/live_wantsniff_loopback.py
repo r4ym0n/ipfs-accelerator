@@ -124,6 +124,8 @@ def main():
     if not 1 <= args.sniffers <= 3:
         raise SystemExit("--sniffers must be 1..3 to stay within engine peer budget")
     work = Path(args.out).resolve()
+    if work.exists() and any(work.iterdir()):
+        raise SystemExit(f"output directory already contains recorded evidence: {work}")
     work.mkdir(parents=True, exist_ok=True)
     sniffers = [Sniffer(i, work / f"sniffer-{i}", args.wantsniff_binary) for i in range(args.sniffers)]
     meta = {"kind": "sniffers", "t": time.time(), "warmup": args.warmup,

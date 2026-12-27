@@ -127,6 +127,9 @@ def main():
     parser.add_argument("--new-binary", default=str(ROOT / "runs/r290/bin/acceleratord-main"))
     parser.add_argument("--out", default=str(ROOT / "runs/r290/live-extra-gateway"))
     args = parser.parse_args()
+    out = Path(args.out).resolve()
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"output directory already contains recorded evidence: {out}")
     mod.Arm = KuboArm
     mod.get_json = kubo_stats_json
     mod.run(args)
