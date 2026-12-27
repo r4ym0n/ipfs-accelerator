@@ -328,7 +328,19 @@ def one(h, key, intake, images=None, fallback=None):
     return x
 
 
-def probe_worker(index, tracker, intake, images, limiter, gate, fallback):
+def db_hit(intake, mh_hex, kind, image, images):
+    meta = advertised_cid(kind, mh_hex)
+    if kind in ('raw_image', 'pb_image'):
+        # Unlike a probe hit, a store hit has no block bytes to write back,
+        # so the admission is always needed regardless of the image worker.
+        intake.admit(service.f.KIND_IMAGE, meta)
+        return
+    intake.admit(service.f.KIND_METADATA, meta)
+    if image:
+        intake.admit(service.f.KIND_IMAGE, image)
+
+
+def probe_worker(index, tracker, intake, images, limiter, gate, fallback, store=None):
     h = http.client.HTTPSConnection('gateway-v3.pinata.cloud', timeout=3)
     try:
         while not watch.halt.is_set():
@@ -340,6 +352,20 @@ def probe_worker(index, tracker, intake, images, limiter, gate, fallback):
                 item = tracker.get(timeout=.5)
             except queue.Empty:
                 continue
+            if store is not None:
+                try:
+                    hit = store.lookup(bytes.fromhex(item['mh']))
+                except Exception:  # noqa: BLE001
+                    hit = None
+                    stats['classify_db_error'] += 1
+                if hit:
+                    stats['classify_db_hit'] += 1
+                    try:
+                        db_hit(intake, item['mh'], hit[0], hit[1], images)
+                    except Exception:  # noqa: BLE001
+                        stats['classify_db_error'] += 1
+                    continue
+                stats['classify_db_miss'] += 1
             limiter.acquire()
             if watch.halt.is_set():
                 return
@@ -352,6 +378,11 @@ def probe_worker(index, tracker, intake, images, limiter, gate, fallback):
                 row = one(h, item['mh'], intake, images, fallback=fallback)
                 if row.get('status') == 429:
                     limiter.backoff(60)
+                if store is not None and row.get('verified'):
+                    try:
+                        store.record(bytes.fromhex(item['mh']), row.get('kind') or '', row.get('image') or '')
+                    except Exception:  # noqa: BLE001
+                        stats['classify_db_error'] += 1
             except Exception:  # noqa: BLE001
                 stats['probe_worker_error'] += 1
                 h.close()
@@ -370,6 +401,16 @@ def run(source):
     if os.getenv('INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED', '1') == '1':
         connect_pinata(api)
         fallback = lambda cid: bitswap_block(api, cid)
+    store = None
+    store_file = ''
+    try:
+        from ipni_store import ClassifyStore, store_path
+        store_file = store_path()
+        if store_file:
+            store = ClassifyStore(store_file)
+    except Exception:  # noqa: BLE001
+        stats['classify_db_error'] += 1
+        store = None
     watch.log = event
     tracker = new_tracker()
     reset_tracker(tracker)
@@ -377,7 +418,7 @@ def run(source):
     rate = env_int('INTAKE_IPNI_PROBE_RATE_PER_SEC', 32, 1, 100)
     limiter = RateLimiter(rate)
     gate = IdleGate()
-    workers = [threading.Thread(target=probe_worker, args=(i, tracker, source, images, limiter, gate, fallback),
+    workers = [threading.Thread(target=probe_worker, args=(i, tracker, source, images, limiter, gate, fallback, store),
                                 daemon=True, name='ipni-probe-' + str(i)) for i in range(workers_n)]
     for worker in workers:
         worker.start()
@@ -402,3 +443,5 @@ def run(source):
     finally:
         if images is not None:
             images.close()
+        if store is not None:
+            store.close()
