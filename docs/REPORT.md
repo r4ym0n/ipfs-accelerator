@@ -966,3 +966,11 @@ entries 作轮询输入。
 
 2026-12-27 UTC。16 实例 v20 fleet（429 退避 + 冷分区 + strikes 衰减）900 秒同窗：239 mints/236 paired。**两个成功标准达成**：want 体量 67234 行/103 peers（超 R293 的 22695/99，恢复并超越），sighted→validated 转化率 **89.4%（161/180）**；pinata 429 单实例 1589→**29**（55 倍下降），cold_partition_skip=27110 确认噪声全 fleet 仅取一次。覆盖恢复：metadata sighting 早于 T0 68.2%、≥500ms 45.3%（lead p50 1415ms），image sighting 覆盖 49.8%。但北极星 intake 上界仍仅 **12.4%**（pre-T0 7.3% + T0+5s 5.2%）——瓶颈已不是转化/覆盖而是到达时间结构：sighting 领先 p50 1.4s vs 验证 lag p50 20s（复制滞后），pre-T0 validated 对多数 mint 算术上不可能；未覆盖 v0_dagpb 倾斜 3.3 倍。合并 R298 负结果（downloader 接近结构化上限）后结论：**剩余长尾主杠杆只剩上传侧可见性**，upload-hint 成唯一主战线。
 
+
+## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
+
+2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
+
+## [R298 · 大型 image DAG leaf/range HTTP 专项反证](rounds/R298.md)
+
+2026-12-27 UTC。VM 用 fresh PumpDev 同窗双臂验证大型多块 image DAG 的 leaf-level HTTP 专项，含初版 `format=raw`、reactive raw leaf 与 reactive byte-range 三种形态。20 分钟正式窗 **302 races/295 paired ok** 中 11 个多块 image pair 无 strict rescue，union image P50 **228.21ms vs baseline 182.59ms**；reactive raw pilot 2 个大图触发后仅 **16,545/10,401 bytes** 小错误页，byte-range pilot 触发案例 **18 requests/7,110 bytes**，三者 hash-verified leaf/range contributor 均为 **0**。机制上 direct Bitswap 本已 leaf-level 并行，fresh leaf 尚未复制到 gateway，HTTP 请求不能稳定触发正确 provider 复制；已复制/copycat 内容又本来几十毫秒完成。结论：不采纳、不开性能 PR，download chain-arm 暂不扩张 lane，剩余长尾回到上传侧可见性与预链输入；其中 12.4% 仅指 want 通道上限，IPNI probe fleet 分区仍是待验证被动杠杆。
