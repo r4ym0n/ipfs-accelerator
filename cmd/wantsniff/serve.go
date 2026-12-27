@@ -19,6 +19,7 @@ import (
 	"time"
 
 	pb "github.com/ipfs/boxo/bitswap/message/pb"
+	dagpb "github.com/ipfs/boxo/ipld/merkledag/pb"
 	cid "github.com/ipfs/go-cid"
 	msgio "github.com/libp2p/go-msgio"
 	"github.com/multiformats/go-multihash"
@@ -154,6 +155,7 @@ type fetcher struct {
 	gateways []string
 	client   *http.Client
 	sem      chan struct{}
+	losem    chan struct{}
 	maxBlock int
 	served   *int64
 	mu       sync.Mutex
@@ -169,6 +171,7 @@ func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fe
 		gateways: gateways,
 		client:   &http.Client{Timeout: 6 * time.Second},
 		sem:      make(chan struct{}, workers),
+		losem:    make(chan struct{}, 2),
 		maxBlock: maxBlock,
 		stats:    map[string]int64{},
 	}
@@ -304,6 +307,10 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if len(srcPeer) > 0 {
 		peer = srcPeer[0]
 	}
+	// priority: wants from positively-scored peers and their expansion/prewarm
+	// chains skip the noise lane; cold-peer wants are capped at losem workers
+	// so pump validation is never starved by unfetchable mesh noise.
+	hot := peer == "" || f.scores == nil || f.scores.get(peer) > 0
 	if _, ok := f.cache.get(mhhex); ok {
 		return
 	}
@@ -328,10 +335,18 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if _, loaded := f.inflight.LoadOrStore(mhhex, struct{}{}); loaded {
 		return
 	}
-	f.sem <- struct{}{}
+	if hot {
+		f.sem <- struct{}{}
+	} else {
+		f.losem <- struct{}{}
+	}
 	go func() {
 		defer func() {
-			<-f.sem
+			if hot {
+				<-f.sem
+			} else {
+				<-f.losem
+			}
 			f.inflight.Delete(mhhex)
 			if _, ok := f.cache.get(mhhex); !ok {
 				f.negmu.Lock()
@@ -383,6 +398,31 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			f.stat("fetch_ok")
 			shape := classifyBlockShape(body)
 			f.stat("shape_" + shape)
+			// recursive prewarm: a dag-pb root is useless for serving unless we
+			// also hold its leaves; pump images are one-level raw-leaf dags.
+			// gated on pump shape or a positively-scored peer so random mesh
+			// noise cannot amplify fetch traffic.
+			expand := shape == "pump_metadata" || shape == "image"
+			if !expand && f.scores != nil && peer != "" && f.scores.get(peer) > 0 {
+				expand = true
+			}
+			if expand {
+				var node dagpb.PBNode
+				if proto.Unmarshal(body, &node) == nil {
+					links := node.GetLinks()
+					if len(links) > 0 && len(links) <= 1024 {
+						f.stat("dagpb_expand")
+						for _, l := range links {
+							if lc, err := cid.Cast(l.GetHash()); err == nil {
+								lmh := multihash.Multihash(lc.Hash()).HexString()
+								if len(lmh) == 68 {
+									go f.trigger(lmh, peer)
+								}
+							}
+						}
+					}
+				}
+			}
 			if f.scores != nil && peer != "" {
 				if shape == "pump_metadata" || shape == "image" {
 					f.scores.hit(peer)
