@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/ipfs/go-cid"
 
@@ -180,11 +179,4 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		pinStateText, pinPending := pinning.State(p.pins.Current(c))
 		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "pin_state": pinStateText, "pin_pending": pinPending})
 	}
-}
-
-func remainingHedge(delay time.Duration, f *flight, now time.Time) time.Duration {
-	if f == nil || f.origin == "demand" || f.started.IsZero() {
-		return delay
-	}
-	return max(0, delay-max(0, now.Sub(f.started)))
 }

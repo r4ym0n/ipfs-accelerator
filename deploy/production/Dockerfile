@@ -6,13 +6,7 @@ COPY *.whl /tmp/
 RUN command -v openssl && python -m pip install --no-index --no-cache-dir /tmp/*.whl && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
 COPY --chown=10001:10001 *.py acceleratord bsc-blockfeed wantsniff /app/
 
-COPY logo-wheels/*.whl /tmp/logo-wheels/
-COPY logo.lock /tmp/
-RUN python -m pip install --no-index --no-cache-dir --find-links /tmp/logo-wheels --require-hashes -r /tmp/logo.lock
 USER 10001:10001
 ENTRYPOINT ["python","start.py"]
-
-FROM runtime AS logo
-ENTRYPOINT ["python","logo.py"]
 
 FROM runtime AS release

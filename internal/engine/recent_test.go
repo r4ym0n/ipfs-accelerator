@@ -268,7 +268,7 @@ func TestVerifiedHTTPHitRenewsGatewayCache(t *testing.T) {
 	}
 	g.copycat.gatewayTTL = 30 * time.Second
 	now := time.Now()
-	g.keepFile(b.Cid(), readResult{gatewayReply: gatewayReply{data: []byte("abcd"), status: 200}, winner: "pinata"}, now)
+	g.keepFile(b.Cid(), readResult{gatewayReply: gatewayReply{data: []byte("abcd"), status: 200}, winner: "filebase"}, now)
 	if got := g.cachedFile(b.Cid(), now.Add(29*time.Second)); string(got) != "abcd" {
 		t.Fatal("cached response missing before expiry")
 	}

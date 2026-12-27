@@ -69,8 +69,6 @@ LEGACY_INTAKE_ENV = {
     'PREHEAT_BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
     'BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
     'BSC_FLAP_STALL_SECONDS': 'INTAKE_BSC_FLAP_STALL_SECONDS',
-    'PREHEAT_LOGO': 'ACQ_LOGO_PREWARM_ENABLED',
-    'LOGO_PREHEAT': 'ACQ_LOGO_PREWARM_ENABLED',
     'PREHEAT_ADS': 'INTAKE_IPNI_ENABLED',
     'ENABLE_ADS': 'INTAKE_IPNI_ENABLED',
     'PREHEAT_AD_IMAGES': 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED',
@@ -181,7 +179,7 @@ def config():
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
-    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW', 'ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
+    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
                  'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED',
                  'INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED', 'INTAKE_UPLOAD_HINT_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
@@ -279,21 +277,6 @@ def config():
             except ValueError:
                 issues.append(dict(field='INTAKE_BSC_NEWBLOCK_TARGET', reason='invalid_endpoint',
                                    hint='expected comma-separated enode://128hex@host:port URLs without spaces'))
-    if os.getenv('ENABLE_GATEWAY')=='1':
-        if os.getenv('IPFS_ACCELERATION_MODE','standard') not in ('standard','aggressive'):
-            issues.append(dict(field='IPFS_ACCELERATION_MODE',reason='use_standard_or_aggressive'))
-        for field in ('ENABLE_PINATA','ACQ_LOGO_PREWARM_ENABLED'):
-            if os.getenv(field,'0') not in ('0','1'):
-                issues.append(dict(field=field,reason='invalid_flag'))
-        if os.getenv('ENABLE_PINATA')=='1' and os.getenv('PINATA_HOST') and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
-            issues.append(dict(field='PINATA_HOST',reason='expected_dedicated_pinata_host'))
-        for field,low,high,default in [('LOGO_SIZE',32,512,240),('LOGO_QUALITY',1,100,80),
-                ('PINATA_RPM',0,10000,60),('METADATA_DELAY_MS',0,300,25),('LOGO_DELAY_MS',0,300,50)]:
-            try:
-                if not low<=int(os.getenv(field,str(default)))<=high:
-                    raise ValueError()
-            except ValueError:
-                issues.append(dict(field=field,reason='invalid_range',hint=f'{low}..{high}'))
     if issues:
         raise ConfigError(issues)
     return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port
@@ -345,24 +328,9 @@ def effective_features():
     upload_hint = feed and on('INTAKE_UPLOAD_HINT_ENABLED')
     want_have = feed and on('INTAKE_WANTFEED_ENABLED')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
-    pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
-    logo = 'off'
-    if on('ACQ_LOGO_PREWARM_ENABLED') and sources:
-        if gateway:
-            logo = 'unified'
-        elif on('LOGO_METADATA'):
-            logo = 'legacy_target'
     inactive = {}
-    if not gateway:
-        for key in ('ENABLE_PINATA', 'ENABLE_FILEBASE_FALLBACK'):
-            if on(key):
-                inactive[key] = 'gateway_disabled'
-        if os.getenv('IPFS_ACCELERATION_MODE') == 'aggressive':
-            inactive['IPFS_ACCELERATION_MODE'] = 'gateway_disabled'
-    elif on('ENABLE_PINATA') and not pinata:
-        inactive['ENABLE_PINATA'] = 'zero_budget' if os.getenv('PINATA_HOST') else 'missing_pinata_host'
-    if on('ACQ_LOGO_PREWARM_ENABLED') and logo == 'off':
-        inactive['ACQ_LOGO_PREWARM_ENABLED'] = 'no_event_source' if not sources else 'no_logo_target'
+    if not gateway and on('ENABLE_FILEBASE_FALLBACK'):
+        inactive['ENABLE_FILEBASE_FALLBACK'] = 'gateway_disabled'
     if not feed and on('INTAKE_BSC_ENABLED'):
         inactive['INTAKE_BSC_ENABLED'] = 'feed_disabled'
     if on('INTAKE_UPLOAD_HINT_ENABLED') and not feed:
@@ -378,10 +346,9 @@ def effective_features():
         preheat_sources.append('want-have')
     return dict(
         app_mode=os.getenv('APP_MODE', 'auto'),
-        gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
-                     ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
+        gateway=dict(enabled=gateway, filebase_http=filebase,
                      read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None),
-        preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED'), logo_target=logo),
+        preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED')),
         shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", provider_cancel=os.getenv("ENGINE_PROVIDER_CANCEL","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
                     image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '8'))),
         inactive=inactive)

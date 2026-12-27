@@ -276,17 +276,6 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		paths.load = newPaths(n, public).load
 		public.paths = paths
 	}
-	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
-		public.pinata = pinataFallback(path)
-		if public.pinata != nil {
-			public.pinata.log = public.log
-			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
-		}
-		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
-			public.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewRequest{}, true)))
-		})
-		return mux, pool.obs.observe(UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive")), nil
-	}
 	return mux, pool.obs.observe(public), nil
 }
 
