@@ -64,12 +64,29 @@ func emitAny(v map[string]any) {
 
 // per-peer want entry counters for decay forensics: if hot peers stay
 // connected but stop sending wants, bot-side eviction is confirmed; if
-// connections churn, it is transport rot.
+// connections churn, it is transport rot. Tracked peer IDs are capped:
+// the mesh is public input and an unbounded map is a memory-growth vector;
+// overflow collapses into the "other" bucket.
+const peerWantsCap = 4096
+
 var peerWants sync.Map
+var peerWantsLen atomic.Int64
 var wantEntries atomic.Int64
 
 func incPeerWant(pid string) {
-	v, _ := peerWants.LoadOrStore(pid, new(atomic.Int64))
+	if v, ok := peerWants.Load(pid); ok {
+		v.(*atomic.Int64).Add(1)
+		return
+	}
+	if peerWantsLen.Load() >= peerWantsCap {
+		v, _ := peerWants.LoadOrStore("other", new(atomic.Int64))
+		v.(*atomic.Int64).Add(1)
+		return
+	}
+	v, loaded := peerWants.LoadOrStore(pid, new(atomic.Int64))
+	if !loaded {
+		peerWantsLen.Add(1)
+	}
 	v.(*atomic.Int64).Add(1)
 }
 
