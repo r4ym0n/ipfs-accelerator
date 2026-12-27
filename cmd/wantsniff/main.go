@@ -20,6 +20,7 @@ import (
 	logging "github.com/ipfs/go-log/v2"
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -169,12 +170,35 @@ func main() {
 	if port == "" {
 		port = "4101"
 	}
-	host, err := libp2p.New(
+	opts := []libp2p.Option{
 		libp2p.ListenAddrStrings(
 			"/ip4/0.0.0.0/tcp/"+port,
 			"/ip4/0.0.0.0/udp/"+port+"/quic-v1",
 		),
-	)
+	}
+	// stable identity: downstream engine peers want a static loopback
+	// multiaddr, which requires the peer id to survive restarts.
+	if keyPath := os.Getenv("WANTSNIFF_KEY_PATH"); keyPath != "" {
+		if raw, err := os.ReadFile(keyPath); err == nil {
+			if priv, err := crypto.UnmarshalPrivateKey(raw); err == nil {
+				opts = append(opts, libp2p.Identity(priv))
+			} else {
+				printErr("key unmarshal failed, ephemeral identity: " + err.Error())
+			}
+		} else {
+			priv, _, err := crypto.GenerateKeyPair(crypto.Ed25519, -1)
+			if err == nil {
+				if raw, err := crypto.MarshalPrivateKey(priv); err == nil {
+					if werr := os.WriteFile(keyPath, raw, 0o600); werr != nil {
+						printErr("key persist failed, ephemeral identity: " + werr.Error())
+					} else {
+						opts = append(opts, libp2p.Identity(priv))
+					}
+				}
+			}
+		}
+	}
+	host, err := libp2p.New(opts...)
 	if err != nil {
 		panic(err)
 	}
