@@ -171,7 +171,8 @@ def config():
             ('INTAKE_IPNI_PROBE_WORKERS', 1, 64, 24),
             ('INTAKE_IPNI_PROBE_RATE_PER_SEC', 1, 100, 32),
             ('INTAKE_IPNI_PROBE_QUEUE_ENTRIES', 128, 100000, 32768),
-            ('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 1024, 1000000, 100000)]:
+            ('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 1024, 1000000, 100000),
+            ('INTAKE_IPNI_CLASSIFY_DB_ENTRIES', 1024, 50000000, 500000)]:
         try:
             raw = os.getenv(field, str(default))
             if not re.fullmatch(r'[+-]?[0-9]+', raw):

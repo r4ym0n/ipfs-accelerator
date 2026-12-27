@@ -890,6 +890,12 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 
 2026-12-27 UTC。VM 对 R277 formal5/formal6 真实样本中的 image CID 做离线格式复核：709 个唯一 CID 中按 codec 分层抽 raw 100 + DAG-PB 100，200/200 下载成功且 200/200 可由标准 UnixFS importer 布局 exact 复算。raw 100/100 为 CIDv1 raw-leaves；DAG-PB 中 69/100 为 legacy CIDv0 DAG-PB leaves、30/100 为 CIDv1 raw-leaves、1/100 为 CIDv1 DAG-PB leaves。按输入总体 codec 分层外推，CIDv1 raw-leaves 约覆盖 78.67%；按 codec+multihash 归一化后，125/200 样本在同窗 IPNI entries exact 可见，其中 DAG-PB 可见部分仍混有 legacy CIDv0 46 个和 v1 raw 19 个，因此公开 entries 不能证明唯一当前上传布局。静态复核当前 pump 前端确认图片在点击创建后才上传，随后才上传 metadata 和进入签名交易；因此创建流程插件可在上传前/上传中本地预计算 CID，天然早于 Pinata webhook，但集成方必须按自己的上传实现选择/校验 importer 布局。决定：把创建流程插件 + PR #92 speculative upload-hint 作为 90%@500ms 主授权路径，不再优先做 Pinata webhook receiver；下一步必须用授权创建流程实测选择/点击、上传、metadata、交易广播的计时分布。
 
+## [R280 · 普通 Solana logsSubscribe baseline 的 passive union 复测与未命中分解](rounds/R280.md)
+
+2026-12-27 UTC。VM 用最新 main 对普通 Solana `logsSubscribe` baseline 复测 passive union/intake。两个 600 秒窗口证实 slack 分布窗口间波动极大（public−pumpdev P50 365ms vs 2218ms，≥500ms 占比 41.9% vs 80.6%），strict hit 43.0% vs 75.4% 不能跨窗归因于优化。同窗因果分析显示深回补（8→400 广告）边际收益 +2.2%。未命中分解：35% 为老上传/copycat 复用资产（cid.contact 16/16 有 provider 记录但窗内扫不到），31% 为临链上传受 Pinata entries→advertisement 批量发布延迟（约 6s）约束，passive 协议面无法覆盖。跨窗口 entries 重复率仅 0.7%，证明覆盖完全依赖 watcher 持续在线时长。决定：watcher checkpoint + 深回补作为运营正确性修复合入；下一轮实现持久化 entries 分类库攻击老上传群体；90%@500ms 的临链上传缺口只能由 upload-hint 授权路径覆盖。
+
+
 ## [R281 · fallback 普通文件响应本地 readd](rounds/R281.md)
 
 2026-12-27 UTC。VM 用 exact `afd52e8` baseline 与隔离 accelerator/fake Kubo 复测 fresh PumpDev metadata→image，并把 dag-pb fallback 按任务类型改为 selective plain-readd：image/demand 先读普通文件响应本地重算 UnixFS DAG，失败才顺序回退 CAR；metadata/unknown 仍直接使用 CAR。历史 19-link/4.85MB 对照 8/8 valid 更快，wall median 352.08→107.47ms、paired median -247.59ms。最终 600 秒实时窗口 220 个 race 两臂状态一致（各 219 ok、1 metadata_failed），metadata fetch P50 173→172ms；多块 dag-pb image 36 对 fetch P50 371→46ms、paired median -73ms、27/36 更快，end-to-end ready paired median -62.075ms。≥1MiB writeback 8/8 更快，multi total HTTP+Bitswap bytes paired median -33,404，未见持续放大。采纳 selective/sequential 形态；readd+CAR 常态并发 neutral/worse、不采纳，全部 dag-pb readd-only 因 metadata 回归、不采纳。
+||||||| parent of 68de7ab (intake: persist positive IPNI entry classifications across restarts)

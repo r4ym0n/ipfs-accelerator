@@ -470,3 +470,46 @@ def test_ipni_checkpoint_first_run_deep_backfill(tmp_path, monkeypatch):
         assert scanned == keys[:4]
     finally:
         monkeypatch.setattr(ads.watch, 'log', real_log)
+
+
+def test_ipni_classify_store_roundtrip_and_eviction(tmp_path):
+    from ipni_store import ClassifyStore
+    path = str(tmp_path / 'classify.db')
+    store = ClassifyStore(path, cap=4)
+    mh = bytes.fromhex('1220' + '%064x' % 1)
+    assert store.lookup(mh) is None
+    store.record(mh, 'raw_token_ipfs', 'bafkreiimage')
+    assert store.lookup(mh) == ('raw_token_ipfs', 'bafkreiimage')
+    store.record(mh, 'other', '')
+    assert store.lookup(mh) == ('raw_token_ipfs', 'bafkreiimage')
+    store.flush()
+    for index in range(2, 8):
+        store.record(bytes.fromhex('1220' + '%064x' % index), 'pb_image')
+    store.flush()
+    store.pending_evict = 512
+    store.record(bytes.fromhex('1220' + '%064x' % 9), 'pb_image')
+    store.flush()
+    rows = store.db.execute('SELECT COUNT(*) FROM entries').fetchone()[0]
+    assert rows <= 4
+    store.close()
+    reopened = ClassifyStore(path, cap=4)
+    assert reopened.lookup(bytes.fromhex('1220' + '%064x' % 9)) is not None
+    reopened.close()
+
+
+def test_ipni_db_hit_admits_metadata_and_image():
+    admitted = []
+
+    class Intake:
+        def admit(self, kind, cid):
+            admitted.append((kind, cid))
+
+    mh = '1220' + '%064x' % 7
+    ads.db_hit(Intake(), mh, 'raw_token_ipfs', 'bafkreiimage', None)
+    kinds = [kind for kind, _cid in admitted]
+    assert service.f.KIND_METADATA in kinds
+    assert ('image', 'bafkreiimage') in admitted or (service.f.KIND_IMAGE, 'bafkreiimage') in admitted
+
+    admitted.clear()
+    ads.db_hit(Intake(), mh, 'raw_image', '', None)
+    assert admitted == [(service.f.KIND_IMAGE, ads.probe.rawcid(mh))]
