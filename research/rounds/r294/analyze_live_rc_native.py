@@ -350,14 +350,16 @@ def analyze(events_path, engine_log_path=None):
     out["time_buckets_300s"] = bucket_rows
     # Model whether the harness measurement executor could have queued work.
     # Service time is approximated by the slower arm plus a small process overhead.
+    queue_races = sorted(
+        (race for race in races if isinstance(race.get("event_t"), (int, float))),
+        key=lambda race: race["event_t"],
+    )
     for overhead_ms in (0, 20, 100):
         ends = []
         delays = []
         max_concurrent = 0
-        for race in races:
-            event_t = race.get("event_t")
-            if not isinstance(event_t, (int, float)):
-                continue
+        for race in queue_races:
+            event_t = race["event_t"]
             arms = race.get("arms") or {}
             service_ms = max(
                 float(((arms.get("native") or {}).get("ms")) or 0),
