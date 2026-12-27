@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Analyze R294 live RC.6 vs native events."""
+import datetime as dt
+import json
+from pathlib import Path
+import statistics
+import sys
+
+
+def percentile(xs, q):
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    return round(xs[min(len(xs) - 1, int(len(xs) * q))], 2)
+
+
+def mean(xs):
+    xs = list(xs)
+    return round(sum(xs) / len(xs), 2) if xs else None
+
+
+def number(row, *keys):
+    for key in keys:
+        value = row.get(key) if isinstance(row, dict) else None
+        if isinstance(value, (int, float)):
+            return float(value)
+    return 0.0
+
+
+def snapshots(rows):
+    start = end = None
+    for row in rows:
+        if row.get("kind") in ("start", "measure_start"):
+            start = row.get("snapshot") or {}
+        if row.get("kind") == "end":
+            end = row.get("snapshot") or {}
+    return start or {}, end or {}
+
+
+def usage_delta(before, after):
+    out = {}
+    for name in ("native", "backing", "engine", "fetchd"):
+        b = (before.get("proc") or {}).get(name) or {}
+        a = (after.get("proc") or {}).get(name) or {}
+        out[name] = {
+            "cpu_s": round(max(0, number(a, "cpu_s") - number(b, "cpu_s")), 3),
+            "rss_kib_end": int(number(a, "rss_kib")),
+        }
+    for name in ("native", "backing"):
+        b = ((before.get("kubo") or {}).get(name) or {}).get("bw") or {}
+        a = ((after.get("kubo") or {}).get(name) or {}).get("bw") or {}
+        out[name].update({
+            "libp2p_in_bytes": int(max(0, number(a, "TotalIn") - number(b, "TotalIn"))),
+            "libp2p_out_bytes": int(max(0, number(a, "TotalOut") - number(b, "TotalOut"))),
+        })
+    eb = ((before.get("engine") or {}).get("bandwidth") or {})
+    ea = ((after.get("engine") or {}).get("bandwidth") or {})
+    out["engine"].update({
+        "bitswap_in_bytes": int(max(0, number(ea, "bitswap_in") - number(eb, "bitswap_in"))),
+        "bitswap_out_bytes": int(max(0, number(ea, "bitswap_out") - number(eb, "bitswap_out"))),
+        "total_in_bytes": int(max(0, number(ea, "total_in") - number(eb, "total_in"))),
+        "total_out_bytes": int(max(0, number(ea, "total_out") - number(eb, "total_out"))),
+    })
+    return out
+
+
+def parse_time(s):
+    try:
+        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def preheat_summary(log_path, since_ts=None):
+    out = {"ingress": 0, "accepted": 0, "preheat_rows": 0, "preheat_ok": 0, "ready_ms": {}, "meta_ms": {}, "image_stage_ms": {}}
+    ready, meta, image = [], [], []
+    try:
+        lines = Path(log_path).read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        row_ts = parse_time(row.get("at", ""))
+        if since_ts is not None and row_ts is not None and row_ts < since_ts:
+            continue
+        if row.get("event") == "ingress":
+            out["ingress"] += 1
+            out["accepted"] += int(bool(row.get("accepted")))
+        if row.get("event") == "preheat" and row.get("attempt") == 1:
+            out["preheat_rows"] += 1
+            if row.get("ok"):
+                out["preheat_ok"] += 1
+                for key, arr in (("ready_ms", ready), ("meta_ms", meta), ("image_stage_ms", image)):
+                    if isinstance(row.get(key), (int, float)):
+                        arr.append(float(row[key]))
+    for key, arr in (("ready_ms", ready), ("meta_ms", meta), ("image_stage_ms", image)):
+        out[key] = {"p50": percentile(arr, .5), "p90": percentile(arr, .9), "p95": percentile(arr, .95), "mean": mean(arr), "count": len(arr)}
+    return out
+
+
+def analyze(events_path):
+    rows = [json.loads(x) for x in Path(events_path).read_text().splitlines() if x.strip()]
+    races = [r for r in rows if r.get("kind") == "race"]
+    out = {"events": sum(1 for r in rows if r.get("kind") == "event"), "races": len(races)}
+    thresholds = [500, 1000, 3000, 5000, 10000]
+    for arm in ("native", "accelerator"):
+        vals, meta_ms, image_ms, sizes = [], [], [], []
+        status = {}
+        success = {str(x): 0 for x in thresholds}
+        for race in races:
+            row = (race.get("arms") or {}).get(arm) or {}
+            st = row.get("status", "missing")
+            status[st] = status.get(st, 0) + 1
+            if st == "ok":
+                ms = float(row.get("ms") or 0)
+                vals.append(ms)
+                if isinstance((row.get("metadata") or {}).get("ms"), (int, float)):
+                    meta_ms.append(float(row["metadata"]["ms"]))
+                if isinstance((row.get("image") or {}).get("ms"), (int, float)):
+                    image_ms.append(float(row["image"]["ms"]))
+                sizes.append(int((row.get("image") or {}).get("bytes") or 0))
+                for threshold in thresholds:
+                    if ms <= threshold:
+                        success[str(threshold)] += 1
+        out[arm] = {
+            "status": status,
+            "ready_success": success,
+            "ready_success_ratio": {k: round(v / len(races), 4) if races else None for k, v in success.items()},
+            "ready_ms": {"p50": percentile(vals, .5), "p90": percentile(vals, .9), "p95": percentile(vals, .95), "mean": mean(vals), "count": len(vals)},
+            "metadata_ms": {"p50": percentile(meta_ms, .5), "p90": percentile(meta_ms, .9), "p95": percentile(meta_ms, .95)},
+            "image_ms": {"p50": percentile(image_ms, .5), "p90": percentile(image_ms, .9), "p95": percentile(image_ms, .95)},
+            "image_bytes": {"p50": percentile(sizes, .5), "p95": percentile(sizes, .95)},
+        }
+    both = []
+    conflicts = []
+    acc_rescues, native_faster_unique = [], []
+    for race in races:
+        n = (race.get("arms") or {}).get("native") or {}
+        a = (race.get("arms") or {}).get("accelerator") or {}
+        if n.get("status") == a.get("status") == "ok":
+            both.append((race, float(n.get("ms") or 0), float(a.get("ms") or 0)))
+            if ((n.get("metadata") or {}).get("sha") != (a.get("metadata") or {}).get("sha")
+                    or (n.get("image") or {}).get("sha") != (a.get("image") or {}).get("sha")):
+                conflicts.append(race.get("metadata_cid"))
+        elif a.get("status") == "ok":
+            acc_rescues.append({"cid": race.get("metadata_cid"), "native_status": n.get("status"), "accelerator_ms": a.get("ms")})
+        elif n.get("status") == "ok":
+            native_faster_unique.append({"cid": race.get("metadata_cid"), "accelerator_status": a.get("status"), "native_ms": n.get("ms")})
+    deltas = [n - a for _, n, a in both]
+    out["paired"] = {
+        "both_ok": len(both),
+        "delta_native_minus_accelerator_ms": {"p50": percentile(deltas, .5), "mean": mean(deltas), "p90": percentile(deltas, .9)},
+        "accelerator_faster": sum(1 for x in deltas if x > 0),
+        "native_faster": sum(1 for x in deltas if x < 0),
+        "equal": sum(1 for x in deltas if x == 0),
+    }
+    out["digest_conflicts"] = conflicts
+    out["accelerator_strict_rescues"] = acc_rescues
+    out["native_strict_rescues"] = native_faster_unique
+    start, end = snapshots(rows)
+    out["cost_delta"] = usage_delta(start, end)
+    return out
+
+
+def main():
+    events = sys.argv[1]
+    out = analyze(events)
+    if len(sys.argv) > 2:
+        rows = [json.loads(x) for x in Path(events).read_text().splitlines() if x.strip()]
+        since = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
+        out["preheat_log"] = preheat_summary(sys.argv[2], since)
+    print(json.dumps(out, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
