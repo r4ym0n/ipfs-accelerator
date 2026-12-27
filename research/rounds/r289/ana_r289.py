@@ -23,30 +23,34 @@ def pct(vals, q):
     return vals[i]
 
 
-sys.path.insert(0, '/home/ubuntu/repos/ipfs-accelerator/services/fetchd/src')
-sys.path.insert(0, '/home/ubuntu/repos/ipfs-accelerator/services/field')
+import os
+_REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..', '..'))
+sys.path.insert(0, os.path.join(_REPO, 'services', 'fetchd', 'src'))
+sys.path.insert(0, os.path.join(_REPO, 'services', 'field'))
+
+
+from fetchd_core import decode_cid  # noqa: E402 — hard fail if repo layout moves
 
 
 def mh_bytes_from_cid(cidstr):
     """text CID -> full multihash bytes (sha2-256 assumed for 32B digests)."""
     try:
-        from fetchd_core import decode_cid
         parsed = decode_cid(cidstr)
-        if not parsed:
-            return None
-        _codec, mh_code, digest = parsed
-        if mh_code == 0x12 and len(digest) == 32:
-            return b'\x12\x20' + digest
-        return None
     except Exception:
         return None
+    if not parsed:
+        return None
+    _codec, mh_code, digest = parsed
+    if mh_code == 0x12 and len(digest) == 32:
+        return b'\x12\x20' + digest
+    return None
 
 
 def load_classify(dbpath):
     conn = sqlite3.connect(dbpath)
     entries = {}
-    for mh, kind, image in conn.execute('select mh, kind, image from entries'):
-        entries[bytes(mh)] = {'kind': kind, 'image': image}
+    for mh, kind, image, updated in conn.execute('select mh, kind, image, updated from entries'):
+        entries[bytes(mh)] = {'kind': kind, 'image': image, 'updated': updated}
     return entries
 
 
@@ -68,6 +72,8 @@ def main():
     def image_cid_of(v):
         if not v:
             return None
+        if v.startswith('ipfs://'):
+            return v[len('ipfs://'):].split('/')[0] or None
         if v.startswith('http'):
             parts = [p for p in v.split('/') if p]
             for i, part in enumerate(parts):
@@ -93,23 +99,33 @@ def main():
                 public_ev[m] = r['time_ms']
 
     # ---- classify DB hit rate over window mints ----
+    # causal correction: a classification only counts as a hit when its
+    # `updated` predates the mint's public event — otherwise it is the
+    # same-window scanner observing the same entries, not library knowledge.
     meta_hit = image_hit = total = 0
+    meta_hit_causal = image_hit_causal = 0
     kinds = defaultdict(int)
     for m in mints:
         cidstr = mint_meta.get(m)
         if not cidstr:
             continue
         total += 1
+        pt = public_ev.get(m)
         mh = mh_bytes_from_cid(cidstr)
         ent = classify.get(mh) if mh else None
         if ent:
             meta_hit += 1
             kinds[ent['kind']] += 1
+            if pt and ent.get('updated') and ent['updated'] * 1000 < pt:
+                meta_hit_causal += 1
         img = mint_image.get(m)
         if img:
             imh = mh_bytes_from_cid(img)
-            if imh and imh in classify:
+            ient = classify.get(imh) if imh else None
+            if ient:
                 image_hit += 1
+                if pt and ient.get('updated') and ient['updated'] * 1000 < pt:
+                    image_hit_causal += 1
 
     # ---- want coverage / lead vs public logs ----
     want_first = {}
@@ -158,9 +174,10 @@ def main():
     val_img_rows = []
     for r in union_rows:
         if r.get('type') == 'pump_meta' and r.get('cid'):
-            c = r['cid']
-            if c not in val_meta_first or r['time_ms'] < val_meta_first[c][0]:
-                val_meta_first[c] = (r['time_ms'], r.get('image') or '')
+            mhb = mh_bytes_from_cid(r['cid'])
+            key = mhb.hex() if mhb else r['cid']
+            if key not in val_meta_first or r['time_ms'] < val_meta_first[key][0]:
+                val_meta_first[key] = (r['time_ms'], r.get('image') or '')
         elif r.get('type') == 'pump_image':
             val_img_rows.append(r)
 
@@ -174,7 +191,8 @@ def main():
             continue
         vpaired += 1
         mc = mint_meta.get(m)
-        hit = val_meta_first.get(mc or '')
+        mhb = mh_bytes_from_cid(mc) if mc else None
+        hit = val_meta_first.get(mhb.hex() if mhb else '')
         if hit and pt - hit[0] > 0:
             vmeta_cover += 1
             lead = pt - hit[0]
@@ -183,7 +201,9 @@ def main():
                 vmeta500 += 1
             img_cid = hit[1]
             real_img = mint_image.get(m)
-            if img_cid and real_img and img_cid == real_img:
+            im1 = mh_bytes_from_cid(img_cid) if img_cid else None
+            im2 = mh_bytes_from_cid(real_img) if real_img else None
+            if im1 and im2 and im1 == im2:
                 vimg_cover += 1
                 vimg_leads.append(lead)
 
@@ -209,6 +229,10 @@ def main():
             'image_hit': image_hit,
             'image_total': len(mint_image),
             'image_hit_rate': round(image_hit / len(mint_image), 4) if mint_image else None,
+            'metadata_hit_causal': meta_hit_causal,
+            'metadata_hit_rate_causal': round(meta_hit_causal / total, 4) if total else None,
+            'image_hit_causal': image_hit_causal,
+            'image_hit_rate_causal': round(image_hit_causal / len(mint_image), 4) if mint_image else None,
             'kinds': dict(kinds),
         },
         'want': {

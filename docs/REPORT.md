@@ -920,7 +920,7 @@ entries 作轮询输入。
 
 ## [R289 · hot-peer fleet 同窗正式测量：want 覆盖与转化瓶颈分解](rounds/R289.md)
 
-2026-12-27，900 秒同窗正式测量（16 实例 wantsniff fleet：种子列表+fast-serve+pinata-only+negcache hot TTL+watchdog 全套）。union before public 54.1%（strict）/57.6%（cid）。want 通道核心：mint metadata sighting 覆盖 **63.7%** 早于 public（R287 塌陷期 1.5%），其中 **46.2% 领先 ≥500ms**（p50 1554ms/p90 7640ms）；image CID sighting 覆盖 53.4%、≥500ms 43.3%——90%@500ms 目标在 sighting 层首次过半。转化瓶颈分解：69% sighted mint 从未 validated，机制为负缓存被动过期+ bot 只 want 一次+ pinata 复制滞后 404 三者叠加，修复为主动有界重试（12s×4，见 wantsniff retry PR）；转化成功时 sight→validate 仅 p50 841ms。分类库因果命中 52.4%。种子解决连通性但 bot 广播纳入仍按实例 reciprocity 挣得，fleet 并集+老化是生产形态。
+2026-12-27，900 秒同窗正式测量（16 实例 wantsniff fleet：种子列表+fast-serve+pinata-only+negcache hot TTL+watchdog 全套）。union before public 54.1%（strict）/57.6%（cid）。want 通道核心：mint metadata sighting 覆盖 **64.9%** 早于 public（R287 塌陷期 1.5%），其中 **44.8% 领先 ≥500ms**（p50 1282ms/p90 7078ms）；image CID sighting 覆盖 51.9%、≥500ms 40.7%——90%@500ms 目标在 sighting 层首次过半。转化瓶颈分解：69% sighted mint 从未 validated，机制为负缓存被动过期+ bot 只 want 一次+ pinata 复制滞后 404 三者叠加，修复为主动有界重试（12s×4，见 wantsniff retry PR）；转化成功时 sight→validate 仅 p50 841ms。分类库因果命中 34.3%（朴素 53.8%）。种子解决连通性但 bot 广播纳入仍按实例 reciprocity 挣得，fleet 并集+老化是生产形态。
 
 ## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
 
