@@ -16,6 +16,8 @@ def pct(rows, p):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('events')
+    parser.add_argument('--extra-peer-id', action='append', default=[],
+                        help='direct peer ID that exists only in the union arm; repeatable')
     args = parser.parse_args()
     races = []
     end = None
@@ -44,7 +46,8 @@ def main():
                 peer = (arm.get(stage) or {}).get('root_peer')
                 if peer:
                     winners[(arm_name, stage, str(peer))] += 1
-                    if arm_name == 'union' and str(peer).startswith('http:fallback-2'):
+                    peer_text = str(peer)
+                    if arm_name == 'union' and (peer_text.startswith('http:fallback-2') or peer_text in args.extra_peer_id):
                         union_peers.append(stage)
         row = {
             'metadata_cid': race.get('metadata_cid'),
