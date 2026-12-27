@@ -898,10 +898,12 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 ## [R281 · fallback 普通文件响应本地 readd](rounds/R281.md)
 
 2026-12-27 UTC。VM 用 exact `afd52e8` baseline 与隔离 accelerator/fake Kubo 复测 fresh PumpDev metadata→image，并把 dag-pb fallback 按任务类型改为 selective plain-readd：image/demand 先读普通文件响应本地重算 UnixFS DAG，失败才顺序回退 CAR；metadata/unknown 仍直接使用 CAR。历史 19-link/4.85MB 对照 8/8 valid 更快，wall median 352.08→107.47ms、paired median -247.59ms。最终 600 秒实时窗口 220 个 race 两臂状态一致（各 219 ok、1 metadata_failed），metadata fetch P50 173→172ms；多块 dag-pb image 36 对 fetch P50 371→46ms、paired median -73ms、27/36 更快，end-to-end ready paired median -62.075ms。≥1MiB writeback 8/8 更快，multi total HTTP+Bitswap bytes paired median -33,404，未见持续放大。采纳 selective/sequential 形态；readd+CAR 常态并发 neutral/worse、不采纳，全部 dag-pb readd-only 因 metadata 回归、不采纳。
-||||||| parent of 68de7ab (intake: persist positive IPNI entry classifications across restarts)
-||||||| parent of f16a42f (research: probe passive P2P channels for pre-chain CID discovery)
+
 ## [R282 · P2P 被动通道：DHT provider 覆盖与 Bitswap wantlist 嗅探可行性](rounds/R282.md)
 
 2026-12-27 UTC。VM 探测链前 CID 获取的 P2P 协议面。推翻旧假设：新鲜 pump image CID 74%（182/246）在公共 Amino DHT 有 provider 记录且 provider 集中于 Pinata 集群；实时 probe 证明记录在 pin 完成时即发布，早于 IPNI 广告链约 6s 批量窗口，理论上可覆盖 IPNI 结构性扫不到的临链上传，但被动拦截需千实例级均匀网格且覆盖率本身只有 74%，列为二期。Bitswap wantlist 被动嗅探（不服务只记录）15 分钟捕获 5466 唯一 mh：窗口 17% mint 的 CID 曾入站，**配对样本中 want 领先普通 Solana logsSubscribe P50 2833ms、P90 6371ms**，而领先 pumpdev 仅 P50 33ms——want 是快源事件驱动的传播层，恰好在用户确认的 public-logs baseline 上构成大杠杆。决定：实现 wantlist 嗅探 speculative prewarm intake 并扩网，测 publish→chain 分布后再议 DHT 网格。
 
 
+## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
+
+2026-12-27 UTC。VM 用 127 个 fresh PumpDev dag-pb metadata 并发探测 Filebase/pump gateway，并用 206 个同窗 race 做集成 sanity。`?format=raw` exact root block payload 虽小于 CAR，但 paired latency delta P50 仅 -0.74ms，不采纳。Filebase plain 单独 P50 595.68ms 慢于 CAR 174.07ms，不能替代 CAR；但 plain 在 38/127 个样本更快，获胜子集优势 P50 85.755ms，同 CID `min(car, plain)` mean 低 28.84ms。最终只对显式 metadata 的公共 dag-pb fallback 并发 plain readd+CAR；image/demand 仍保持 readd-first 后顺序 CAR，unknown 仍 CAR-only，raw CID 不变。实时集成中 dag-pb 两臂状态一致（各 118 ok、2 metadata_failed），新增 lane 26 次成为 winner，HTTP 成本为每任务 +1 个小请求、payload paired median +132.5 bytes；raw 未变更对照组也呈现代谢改善，因此 live latency 不作为因果速度证据。采纳为小成本局部快速路径利用，不宣称解决冷复制长尾。

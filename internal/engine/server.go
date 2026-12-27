@@ -158,7 +158,9 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 				if f.origin == "demand" {
 					transportRace = demandHTTPRace(warmRace, os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1")
 				}
-				if !spec.FallbackReadd {
+				if spec.FallbackReaddCar {
+					transportRace = transportRace.readdCarFallback()
+				} else if !spec.FallbackReadd {
 					transportRace = transportRace.carOnlyFallback()
 				}
 				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, f.origin == "demand" && upstream == "", c, limit,
@@ -225,7 +227,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand, FallbackReadd: demand || !req.Metadata}))
+		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand, FallbackReadd: demand || !req.Metadata, FallbackReaddCar: !demand && req.Metadata}))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
