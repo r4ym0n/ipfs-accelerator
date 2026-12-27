@@ -103,7 +103,8 @@ def preheat_summary(log_path, since_ts=None):
 
 def engine_log_summary(log_path, since_ts=None):
     out = {"writebacks": 0, "written_bytes": 0, "http_requests": 0, "http_payload_bytes": 0,
-           "external_http_payload_bytes": 0, "http_by_lane": {}, "transfer_payload_bytes": 0}
+           "external_http_payload_bytes": 0, "http_by_lane": {}, "transfer_payload_bytes": 0,
+           "winner_counts": {}}
     try:
         lines = Path(log_path).read_text(errors="replace").splitlines()
     except OSError:
@@ -120,6 +121,8 @@ def engine_log_summary(log_path, since_ts=None):
             continue
         out["writebacks"] += 1
         out["written_bytes"] += int(row.get("written") or 0)
+        winner_key = str(row.get("origin") or "") + ":" + str(row.get("peer") or "")
+        out["winner_counts"][winner_key] = out["winner_counts"].get(winner_key, 0) + 1
         for lane, tr in (row.get("http_transfers") or {}).items():
             if not isinstance(tr, dict):
                 continue
