@@ -903,6 +903,11 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 
 2026-12-27 UTC。VM 探测链前 CID 获取的 P2P 协议面。推翻旧假设：新鲜 pump image CID 74%（182/246）在公共 Amino DHT 有 provider 记录且 provider 集中于 Pinata 集群；实时 probe 证明记录在 pin 完成时即发布，早于 IPNI 广告链约 6s 批量窗口，理论上可覆盖 IPNI 结构性扫不到的临链上传，但被动拦截需千实例级均匀网格且覆盖率本身只有 74%，列为二期。Bitswap wantlist 被动嗅探（不服务只记录）15 分钟捕获 5466 唯一 mh：窗口 17% mint 的 CID 曾入站，**配对样本中 want 领先普通 Solana logsSubscribe P50 2833ms、P90 6371ms**，而领先 pumpdev 仅 P50 33ms——want 是快源事件驱动的传播层，恰好在用户确认的 public-logs baseline 上构成大杠杆。决定：实现 wantlist 嗅探 speculative prewarm intake 并扩网，测 publish→chain 分布后再议 DHT 网格。
 
+## [R285 · wantlist 嗅探 intake 同窗实测（生产形态 want arm）](rounds/R285.md)
+
+2026-12-27 UTC。VM 中速窗口（slack P50 1085ms、61.9%≥500ms）900 秒实测生产版 wantsniff：分母 269，union before public 51.67%（strict）/55.39%（relaxed），被动侧对链侧加速臂增量 +24 mint（+8.9pt）。want channel probe 验证率 3.7% 为 entries 噪声的 2.6 倍，证实 depth -1 优先设计。本窗 want 臂增量约 +2pt 偏小：冷启动 mesh 覆盖低，且完整 probe 验证吃掉约一半领先（raw sighting 覆盖 5.1% vs 验证后 2.3%）——生产 prewarm 只需 hint 级 sighting，测量口径为保守下限。决定：sniffer 常驻扩网复测，评估 hint 级先行 prewarm 语义。
+
+
 
 ## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
 
