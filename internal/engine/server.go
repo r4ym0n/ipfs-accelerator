@@ -166,7 +166,10 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, f.origin == "demand" && upstream == "", c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
-					}, observe)
+					}, observe,
+					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
+						return fetchLocalKubo(raceCtx, cl, base, c, limit, racePublish)
+					})
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 			if spec.Pin && f.err == nil && f.writeErr == nil {
