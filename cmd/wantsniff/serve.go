@@ -155,6 +155,7 @@ type fetcher struct {
 	gateways []string
 	client   *http.Client
 	sem      chan struct{}
+	losem    chan struct{}
 	maxBlock int
 	served   *int64
 	mu       sync.Mutex
@@ -170,6 +171,7 @@ func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fe
 		gateways: gateways,
 		client:   &http.Client{Timeout: 6 * time.Second},
 		sem:      make(chan struct{}, workers),
+		losem:    make(chan struct{}, 2),
 		maxBlock: maxBlock,
 		stats:    map[string]int64{},
 	}
@@ -305,6 +307,10 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if len(srcPeer) > 0 {
 		peer = srcPeer[0]
 	}
+	// priority: wants from positively-scored peers and their expansion/prewarm
+	// chains skip the noise lane; cold-peer wants are capped at losem workers
+	// so pump validation is never starved by unfetchable mesh noise.
+	hot := peer == "" || f.scores == nil || f.scores.get(peer) > 0
 	if _, ok := f.cache.get(mhhex); ok {
 		return
 	}
@@ -329,10 +335,18 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if _, loaded := f.inflight.LoadOrStore(mhhex, struct{}{}); loaded {
 		return
 	}
-	f.sem <- struct{}{}
+	if hot {
+		f.sem <- struct{}{}
+	} else {
+		f.losem <- struct{}{}
+	}
 	go func() {
 		defer func() {
-			<-f.sem
+			if hot {
+				<-f.sem
+			} else {
+				<-f.losem
+			}
 			f.inflight.Delete(mhhex)
 			if _, ok := f.cache.get(mhhex); !ok {
 				f.negmu.Lock()
