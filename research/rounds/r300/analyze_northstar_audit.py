@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Summarize R300 metadata-CID north-star audit events."""
+import argparse
 import collections
 import json
 import statistics
-import sys
 
 
 def pct(values, q):
@@ -23,7 +23,31 @@ def wilson_lower(success, total, z=1.959964):
     return round(center - margin, 6)
 
 
-def summarize(rows):
+def preheat_rows(paths):
+    out = {}
+    for path in paths or []:
+        for line in open(path, errors="replace"):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("event") != "preheat":
+                continue
+            key = (row.get("token") or row.get("mint"), row.get("meta_cid"))
+            if not key[0] or not key[1]:
+                continue
+            cur = out.setdefault(key, {"attempts": 0, "failures": []})
+            cur["attempts"] += 1
+            if row.get("ok") and "ready_ms" not in cur:
+                cur.update({"ready_ms": row.get("ready_ms"), "ok_attempt": row.get("attempt"),
+                            "meta_ms": row.get("meta_ms"), "image_stage_ms": row.get("image_stage_ms")})
+            elif not row.get("ok"):
+                cur["failures"].append({"attempt": row.get("attempt"), "reason": row.get("reason"),
+                                        "meta_ms": row.get("meta_ms"), "image_stage_ms": row.get("image_stage_ms")})
+    return out
+
+
+def summarize(rows, preheat=None):
     races = [x for x in rows if x.get("kind") == "race"]
     audits = {x.get("metadata_cid"): x for x in rows if x.get("kind") == "audit"}
     end = next((x for x in reversed(rows) if x.get("kind") == "end"), {})
@@ -45,6 +69,9 @@ def summarize(rows):
             row["exclusion"] = audit.get("classification")
             nonexistent.append(row)
             continue
+        ph = (preheat or {}).get((row["token"], row["metadata_cid"]))
+        if ph:
+            row["preheat"] = ph
         valid.append(row)
     success = [x for x in valid if x["status"] == "ok" and x["ms"] is not None and x["ms"] <= 5000]
     errors = [x for x in valid if not (x["status"] == "ok" and x["ms"] is not None and x["ms"] <= 5000)]
@@ -55,6 +82,11 @@ def summarize(rows):
     success_ms = [x["ms"] for x in success]
     meta_ms = [x["metadata_ms"] for x in valid if x["metadata_ms"] is not None]
     image_ms = [x["image_ms"] for x in valid if x["image_ms"] is not None]
+    preheated = [x for x in valid if x.get("preheat")]
+    preheat_success = [x for x in preheated if isinstance((x["preheat"] or {}).get("ready_ms"), (int, float)) and x["preheat"]["ready_ms"] <= 5000]
+    preheat_ms = [x["preheat"]["ready_ms"] for x in preheat_success]
+    probe_success = set((x["token"], x["metadata_cid"]) for x in success)
+    preheat_ok = set((x["token"], x["metadata_cid"]) for x in preheat_success)
     return {
         "races": len(races),
         "duplicates": end.get("duplicates"),
@@ -70,6 +102,13 @@ def summarize(rows):
         "error_kinds": dict(sorted(error_kinds.items())),
         "ready_ms_p50": pct(success_ms, .5),
         "ready_ms_p95": pct(success_ms, .95),
+        "preheat_rows_matched": len(preheated),
+        "preheat_ready_5s": len(preheat_success),
+        "preheat_ready_5s_rate": round(len(preheat_success) / len(valid), 6) if valid else None,
+        "preheat_ready_ms_p50": pct(preheat_ms, .5),
+        "preheat_ready_ms_p95": pct(preheat_ms, .95),
+        "probe_success_preheat_not_ready_5s": len(probe_success - preheat_ok),
+        "probe_error_preheat_ready_5s": len(preheat_ok - probe_success),
         "metadata_ms_p50": pct(meta_ms, .5),
         "metadata_ms_p95": pct(meta_ms, .95),
         "image_ms_p50": pct(image_ms, .5),
@@ -86,8 +125,12 @@ def summarize(rows):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("events", nargs="+")
+    parser.add_argument("--fetchd-log", action="append", default=[])
+    args = parser.parse_args()
     rows = []
-    for path in sys.argv[1:]:
+    for path in args.events:
         for line in open(path, errors="replace"):
             try:
                 row = json.loads(line)
@@ -95,10 +138,11 @@ def main():
                 rows.append(row)
             except ValueError:
                 pass
-    out = summarize(rows)
+    preheat = preheat_rows(args.fetchd_log)
+    out = summarize(rows, preheat)
     out["windows"] = {}
     for source in sorted(set(x.get("source_file") for x in rows)):
-        out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source])
+        out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source], preheat)
     print(json.dumps(out, indent=2, sort_keys=True))
 
 
