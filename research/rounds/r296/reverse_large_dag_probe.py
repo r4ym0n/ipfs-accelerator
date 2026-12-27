@@ -135,6 +135,8 @@ def one(work, binary, cid):
 
 def main():
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("runs/r296/reverse-probe")
+    if out.exists() and any(out.iterdir()):
+        raise SystemExit(f"output directory already contains recorded evidence: {out}")
     out.mkdir(parents=True, exist_ok=True)
     repetitions = int(os.environ.get("R296_REPETITIONS", "2"))
     cid_list = list(CASES)
