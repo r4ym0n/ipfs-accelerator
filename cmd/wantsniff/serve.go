@@ -13,8 +13,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -177,6 +179,13 @@ type fetcher struct {
 	stats     map[string]int64
 	scores    *peerScores
 	onHot     func(peer string)
+	// gatewayBackoffUntil gates all gateway fetches after a 429: hammering a
+	// rate-limiting shared-IP gateway multiplies the limiter window (R295:
+	// 1589 429s in 40min per instance after the dag-pb fix multiplied fetch
+	// volume), and hot-lane retries already requeue the failure later.
+	backoffMu             sync.Mutex
+	gatewayBackoffUntil   time.Time
+	gatewayBackoffStrikes int
 }
 
 func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
@@ -192,6 +201,41 @@ func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fe
 		maxBlock:  maxBlock,
 		stats:     map[string]int64{},
 	}
+}
+
+// inGatewayBackoff reports whether gateway fetches are paused after a 429.
+func (f *fetcher) inGatewayBackoff() bool {
+	f.backoffMu.Lock()
+	defer f.backoffMu.Unlock()
+	return time.Now().Before(f.gatewayBackoffUntil)
+}
+
+// noteGateway429 escalates a bounded backoff: Retry-After when the gateway
+// sends one, otherwise 5s doubling per consecutive strike capped at 60s,
+// with up to 25% jitter so the fleet's instances do not synchronize their
+// retry bursts against the shared-IP limiter.
+func (f *fetcher) noteGateway429(retryAfter string) {
+	f.backoffMu.Lock()
+	defer f.backoffMu.Unlock()
+	var d time.Duration
+	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
+		d = time.Duration(secs) * time.Second
+	} else {
+		f.gatewayBackoffStrikes++
+		d = time.Duration(5<<uint(minInt(f.gatewayBackoffStrikes-1, 4))) * time.Second
+	}
+	jitter := time.Duration(rand.Int63n(int64(d/4) + 1))
+	until := time.Now().Add(d + jitter)
+	if until.After(f.gatewayBackoffUntil) {
+		f.gatewayBackoffUntil = until
+	}
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // classifyBlockShape reports pump-relevant shapes: token metadata JSON
@@ -437,6 +481,10 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 		if cs == "" {
 			return
 		}
+		if f.inGatewayBackoff() {
+			f.stat("fetch_backoff_skip")
+			return
+		}
 		for _, gw := range f.gateways {
 			url := strings.Replace(gw, "{cid}", cs, 1)
 			req, err := http.NewRequestWithContext(context.Background(), "GET", url, nil)
@@ -449,6 +497,13 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			if err != nil {
 				f.stat("fetch_error")
 				continue
+			}
+			if resp.StatusCode == 429 {
+				retryAfter := resp.Header.Get("Retry-After")
+				resp.Body.Close()
+				f.noteGateway429(retryAfter)
+				f.stat("fetch_429")
+				return
 			}
 			body, err := io.ReadAll(io.LimitReader(resp.Body, int64(f.maxBlock)+1))
 			resp.Body.Close()
