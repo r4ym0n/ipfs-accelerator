@@ -82,8 +82,8 @@ def parse_time(s):
 
 
 def preheat_summary(log_path, since_ts=None):
-    out = {"ingress": 0, "accepted": 0, "preheat_rows": 0, "preheat_ok": 0, "ready_ms": {}, "meta_ms": {}, "image_stage_ms": {}}
-    ready, meta, image = [], [], []
+    out = {"ingress": 0, "accepted": 0, "preheat_rows": 0, "preheat_ok": 0, "ready_ms": {}, "meta_ms": {}, "image_stage_ms": {}, "ingress_early_ms": {}}
+    ready, meta, image, early = [], [], [], []
     try:
         lines = Path(log_path).read_text(errors="replace").splitlines()
     except OSError:
@@ -99,6 +99,8 @@ def preheat_summary(log_path, since_ts=None):
         if row.get("event") == "ingress":
             out["ingress"] += 1
             out["accepted"] += int(bool(row.get("accepted")))
+            if row.get("accepted") and isinstance(row.get("early_ms"), (int, float)):
+                early.append(float(row["early_ms"]))
         if row.get("event") == "preheat" and row.get("attempt") == 1:
             out["preheat_rows"] += 1
             if row.get("ok"):
@@ -106,7 +108,7 @@ def preheat_summary(log_path, since_ts=None):
                 for key, arr in (("ready_ms", ready), ("meta_ms", meta), ("image_stage_ms", image)):
                     if isinstance(row.get(key), (int, float)):
                         arr.append(float(row[key]))
-    for key, arr in (("ready_ms", ready), ("meta_ms", meta), ("image_stage_ms", image)):
+    for key, arr in (("ready_ms", ready), ("meta_ms", meta), ("image_stage_ms", image), ("ingress_early_ms", early)):
         out[key] = {"p50": percentile(arr, .5), "p90": percentile(arr, .9), "p95": percentile(arr, .95), "mean": mean(arr), "count": len(arr)}
     return out
 
