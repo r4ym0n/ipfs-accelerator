@@ -10,6 +10,7 @@ or node is touched.
 import argparse
 import asyncio
 import concurrent.futures as cf
+import datetime as dt
 import hashlib
 import http.client
 import json
@@ -295,25 +296,32 @@ def measure_chain(name, port, metadata_cid, deadline=10):
     return out
 
 
-def measure_chain_full(name, port, metadata_cid, deadline=10):
-    started = time.monotonic()
+def measure_chain_full(name, port, metadata_cid, deadline=10, event_t=None):
+    wall_start = event_t if isinstance(event_t, (int, float)) else time.time()
     out = {"arm": name}
+
+    def total_ms():
+        return round(max(0.0, time.time() - wall_start) * 1000, 2)
+
+    def remaining_seconds():
+        return deadline - max(0.0, time.time() - wall_start)
+
     url = f"http://127.0.0.1:{port}/ipfs/{metadata_cid}"
     meta_body = b""
     meta_start = time.monotonic()
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "ipfs-accelerator-r294/1"})
-        with urllib.request.urlopen(req, timeout=deadline) as res:
+        with urllib.request.urlopen(req, timeout=max(.001, remaining_seconds())) as res:
             meta_body = res.read((1 << 20) + 1)
             if len(meta_body) > 1 << 20:
                 raise ValueError("metadata_too_large")
         meta_ms = round((time.monotonic() - meta_start) * 1000, 2)
         out["metadata"] = {"ms": meta_ms, "bytes": len(meta_body), "sha": hashlib.sha256(meta_body).hexdigest()}
     except urllib.error.HTTPError as e:
-        out.update(status="metadata_failed", error="http_" + str(e.code), ms=round((time.monotonic() - meta_start) * 1000, 2))
+        out.update(status="metadata_failed", error="http_" + str(e.code), ms=total_ms())
         return out
     except Exception as e:
-        out.update(status="metadata_failed", error=type(e).__name__, ms=round((time.monotonic() - meta_start) * 1000, 2))
+        out.update(status="metadata_failed", error=type(e).__name__, ms=total_ms())
         return out
     try:
         doc = json.loads(meta_body.decode())
@@ -321,21 +329,31 @@ def measure_chain_full(name, port, metadata_cid, deadline=10):
     except Exception:
         ref = ""
     if not ref:
-        out.update(status="unsupported_image_ref", ms=round((time.monotonic() - started) * 1000, 2))
+        out.update(status="unsupported_image_ref", ms=total_ms())
         return out
     cid, tail = fc.split_ipfs_ref(ref)
     read_ref = cid + tail
-    remaining = max(1, deadline - (time.monotonic() - started))
-    image = read_gateway(port, read_ref, timeout=remaining, limit=8 << 20)
+    remaining = remaining_seconds()
+    if remaining <= 0:
+        image = {"ref": read_ref, "error": "deadline_exceeded", "ms": 0}
+    else:
+        image = read_gateway(port, read_ref, timeout=remaining, limit=8 << 20)
     out["image"] = image
     out["image_ref"] = ref
     out["image_cid"] = cid
-    out["ms"] = round((time.monotonic() - started) * 1000, 2)
+    out["ms"] = total_ms()
     if "error" in image:
         out["status"] = "image_failed"
     else:
         out["status"] = "ok"
     return out
+
+
+def log_row_time(row):
+    try:
+        return dt.datetime.fromisoformat(str(row.get("at") or "").replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return time.time()
 
 
 def tail_ingress(path, end, callback):
@@ -360,7 +378,8 @@ def tail_ingress(path, end, callback):
             meta = row.get("metadata_cid")
             token = row.get("token") or row.get("mint")
             if meta and token:
-                callback(time.time(), token, meta)
+                early_s = float(row.get("early_ms") or 0) / 1000
+                callback(log_row_time(row) - early_s, token, meta)
 
 def percentile(xs, q):
     if not xs:
@@ -416,7 +435,7 @@ def main():
                     futs = {}
                     for arm in order:
                         port = lab.ports["native"]["gateway"] if arm == "native" else lab.ports["engine"]["gateway"]
-                        futs[pair.submit(measure_chain_full, arm, port, meta)] = arm
+                        futs[pair.submit(measure_chain_full, arm, port, meta, event_t=event_t)] = arm
                     for fut in cf.as_completed(futs):
                         row = fut.result()
                         results[row["arm"]] = row
