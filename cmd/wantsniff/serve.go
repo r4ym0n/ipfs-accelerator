@@ -148,34 +148,36 @@ func (c *blockCache) size() (int, int) {
 
 // fetcher dedupes and rate-limits HTTP gateway fetches for sighted wants.
 type fetcher struct {
-	cache    *blockCache
-	inflight sync.Map
-	negmu    sync.Mutex
-	negcache map[string]time.Time
-	retries  map[string]int
-	gateways []string
-	client   *http.Client
-	sem      chan struct{}
-	losem    chan struct{}
-	maxBlock int
-	served   *int64
-	mu       sync.Mutex
-	stats    map[string]int64
-	scores   *peerScores
-	onHot    func(peer string)
+	cache     *blockCache
+	inflight  sync.Map
+	negmu     sync.Mutex
+	negcache  map[string]time.Time
+	retries   map[string]int
+	retryPend map[string]bool
+	gateways  []string
+	client    *http.Client
+	sem       chan struct{}
+	losem     chan struct{}
+	maxBlock  int
+	served    *int64
+	mu        sync.Mutex
+	stats     map[string]int64
+	scores    *peerScores
+	onHot     func(peer string)
 }
 
 func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
 	return &fetcher{
-		negcache: map[string]time.Time{},
-		retries:  map[string]int{},
-		cache:    cache,
-		gateways: gateways,
-		client:   &http.Client{Timeout: 6 * time.Second},
-		sem:      make(chan struct{}, workers),
-		losem:    make(chan struct{}, 2),
-		maxBlock: maxBlock,
-		stats:    map[string]int64{},
+		negcache:  map[string]time.Time{},
+		retries:   map[string]int{},
+		retryPend: map[string]bool{},
+		cache:     cache,
+		gateways:  gateways,
+		client:    &http.Client{Timeout: 6 * time.Second},
+		sem:       make(chan struct{}, workers),
+		losem:     make(chan struct{}, 2),
+		maxBlock:  maxBlock,
+		stats:     map[string]int64{},
 	}
 }
 
@@ -332,7 +334,9 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if len(f.negcache) > 20000 {
 		for k := range f.negcache {
 			delete(f.negcache, k)
-			delete(f.retries, k)
+			// retries/retryPend deliberately survive pruning: a pending timer
+			// must not get a fresh budget when its entry is evicted. Successful
+			// fetches clear retries, and entries stop growing at the retry cap.
 			if len(f.negcache) <= 10000 {
 				break
 			}
@@ -372,17 +376,31 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 				// replication timescale instead.
 				if hot && tries < 4 {
 					f.negmu.Lock()
-					f.retries[mhhex] = tries + 1
-					f.negmu.Unlock()
-					mh := mhhex
-					p := peer
-					time.AfterFunc(12*time.Second, func() {
-						f.negmu.Lock()
-						delete(f.negcache, mh)
+					if f.retryPend[mhhex] {
+						// a repeat want can fail again before the original timer
+						// fires; the shared budget is spent per failure, so only the
+						// first timer is allowed to exist or retries compress.
 						f.negmu.Unlock()
-						f.trigger(mh, p)
-					})
+					} else {
+						f.retries[mhhex] = tries + 1
+						f.retryPend[mhhex] = true
+						f.negmu.Unlock()
+						mh := mhhex
+						p := peer
+						time.AfterFunc(12*time.Second, func() {
+							f.negmu.Lock()
+							delete(f.negcache, mh)
+							delete(f.retryPend, mh)
+							f.negmu.Unlock()
+							f.trigger(mh, p)
+						})
+					}
 				}
+			} else {
+				// success clears the retry budget so recovery does not leak entries
+				f.negmu.Lock()
+				delete(f.retries, mhhex)
+				f.negmu.Unlock()
 			}
 		}()
 		// raw codec first: pump metadata/images are raw-leaf or dag-pb; the
