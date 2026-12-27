@@ -47,3 +47,12 @@ func TestClassifyRawLeafPumpMetadata(t *testing.T) {
 		t.Fatalf("raw leaf classified %q, want pump_metadata", got)
 	}
 }
+
+func TestImageWithEmbeddedJSONCommentStaysImage(t *testing.T) {
+	// small png carrying a json text chunk: magic must win over the json scan
+	png := append([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a},
+		[]byte(`{"comment":"json inside image"}`)...)
+	if got := classifyBlockShape(png); got != "image" {
+		t.Fatalf("png with embedded json classified %q, want image", got)
+	}
+}

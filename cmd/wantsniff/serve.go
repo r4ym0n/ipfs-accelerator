@@ -272,6 +272,21 @@ func indexByteIn(b []byte, c byte) int {
 }
 
 func classifyBlockShape(b []byte) string {
+	// image magic at offset 0 is unambiguous and must win over the json
+	// scan: a small image carrying an embedded json text chunk otherwise
+	// misclassifies as json now that trailing bytes are tolerated.
+	if len(b) > 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+		return "image"
+	}
+	if len(b) > 2 && b[0] == 0xff && b[1] == 0xd8 {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "GIF8" {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "RIFF" {
+		return "image"
+	}
 	trim := b
 	for len(trim) > 0 && (trim[0] == ' ' || trim[0] == '\n' || trim[0] == '\t' || trim[0] == '\r') {
 		trim = trim[1:]
@@ -293,18 +308,6 @@ func classifyBlockShape(b []byte) string {
 			}
 			return "json"
 		}
-	}
-	if len(b) > 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
-		return "image"
-	}
-	if len(b) > 2 && b[0] == 0xff && b[1] == 0xd8 {
-		return "image"
-	}
-	if len(b) > 4 && string(b[:4]) == "GIF8" {
-		return "image"
-	}
-	if len(b) > 4 && string(b[:4]) == "RIFF" {
-		return "image"
 	}
 	return "other"
 }
