@@ -588,7 +588,14 @@ async def run(args):
         stop.set()
         for task in tasks:
             task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        # a source task blocking in a sync read can ignore cancellation and
+        # hang the gather forever — probes.close/fetcher.drain then never run
+        # and drain-window validations are silently lost (seen live in R291).
+        try:
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True),
+                                   timeout=max(5, args.fetch_grace * 2))
+        except (asyncio.TimeoutError, TimeoutError):
+            pass
         scanner.join(timeout=args.scanner_tail + args.scanner_grace)
         if scanner.is_alive():
             scanner.stop()
