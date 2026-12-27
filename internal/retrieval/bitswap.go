@@ -338,14 +338,14 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 		batchMode = "auto"
 	}
 	// R208: large gateway reads already have a competing Kubo transfer.
-	// Keep the original four-wide scheduler above 4 MiB on that path.
+	// Keep batching off above 4 MiB on that path.
 	batchAllowed := batchMode == "1" || batchMode == "auto"
 	for depth := 0; len(todo) > 0; depth++ {
 		if depth > 8 {
 			return nil, "", errors.New("depth")
 		}
 		var next []cid.Cid
-		width := 4
+		width := 8
 		useBatch := depth == 1 && len(todo) >= 3 && batchAllowed &&
 			(batchMode == "1" || rootLatency >= dagBatchAdaptiveRootLatency)
 		for _, c := range todo {
@@ -354,74 +354,85 @@ func (n *Network) fetch(ctx context.Context, root cid.Cid, limit int, gateway bo
 				break
 			}
 		}
-		if useBatch {
-			width = 8
-		}
-		for start := 0; start < len(todo); start += width {
-			part := todo[start:min(start+width, len(todo))]
-			ready := make(chan batchReply, len(part))
-			if useBatch {
-				id, _ := peer.Decode(winner)
-				go n.batch(ctx, part, id, 180*time.Millisecond, n.requestBatch, ready)
-			} else {
-				for _, c := range part {
-					go func() { r, e := n.Block(ctx, c); ready <- batchReply{c, r, e} }()
+		accept := func(x batchReply) error {
+			if x.err != nil {
+				return x.err
+			}
+			c, b := x.c, x.r.Block
+			if c.Equals(root) {
+				winner = x.r.ID.String()
+				if depth == 0 {
+					rootLatency = time.Since(started)
 				}
 			}
-			for range part {
+			total += len(b.RawData())
+			if total > encodedLimit {
+				return errors.New("size")
+			}
+			found[c] = b
+			if c.Type() == cid.DagProtobuf {
+				nd, e := dag.DecodeProtobuf(b.RawData())
+				if e != nil {
+					return e
+				}
+				f, e := unixfs.FSNodeFromBytes(nd.Data())
+				if depth == 0 && e == nil {
+					if f.Type() == unixfs.TFile || f.Type() == unixfs.TRaw {
+						writeLog.Info("unixfs_root", "cid", root.String(), "file_bytes", f.FileSize(), "root_bytes", len(b.RawData()), "links", len(nd.Links()), "over_limit", f.FileSize() > uint64(limit))
+					} else {
+						writeLog.Info("unixfs_root", "cid", root.String(), "type", f.Type().String(), "links", len(nd.Links()))
+					}
+				}
+				if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
+					return errors.New("unsupported file")
+				}
+				if gateway && depth == 0 && f.FileSize() > MaxBytes {
+					batchAllowed = false
+				}
+				if len(nd.Links()) > 64 {
+					return errors.New("too many links")
+				}
+				for _, l := range nd.Links() {
+					if !Supported(l.Cid) || depth == 8 {
+						return errors.New("unsupported child")
+					}
+					if !seen[l.Cid] {
+						seen[l.Cid] = true
+						next = append(next, l.Cid)
+					}
+				}
+				if len(seen) > maxNodes {
+					return errors.New("too many blocks")
+				}
+			}
+			return publish(b)
+		}
+		if useBatch {
+			for start := 0; start < len(todo); start += width {
+				part := todo[start:min(start+width, len(todo))]
+				ready := make(chan batchReply, len(part))
+				id, _ := peer.Decode(winner)
+				go n.batch(ctx, part, id, 180*time.Millisecond, n.requestBatch, ready)
+				for range part {
+					if err := accept(<-ready); err != nil {
+						return nil, "", err
+					}
+				}
+			}
+		} else {
+			ready := make(chan batchReply, len(todo))
+			active, launched := 0, 0
+			for launched < len(todo) || active > 0 {
+				for launched < len(todo) && active < width {
+					c := todo[launched]
+					launched++
+					active++
+					go func() { r, e := n.Block(ctx, c); ready <- batchReply{c, r, e} }()
+				}
 				x := <-ready
-				if x.err != nil {
-					return nil, "", x.err
-				}
-				c, b := x.c, x.r.Block
-				if c.Equals(root) {
-					winner = x.r.ID.String()
-					if depth == 0 {
-						rootLatency = time.Since(started)
-					}
-				}
-				total += len(b.RawData())
-				if total > encodedLimit {
-					return nil, "", errors.New("size")
-				}
-				found[c] = b
-				if c.Type() == cid.DagProtobuf {
-					nd, e := dag.DecodeProtobuf(b.RawData())
-					if e != nil {
-						return nil, "", e
-					}
-					f, e := unixfs.FSNodeFromBytes(nd.Data())
-					if depth == 0 && e == nil {
-						if f.Type() == unixfs.TFile || f.Type() == unixfs.TRaw {
-							writeLog.Info("unixfs_root", "cid", root.String(), "file_bytes", f.FileSize(), "root_bytes", len(b.RawData()), "links", len(nd.Links()), "over_limit", f.FileSize() > uint64(limit))
-						} else {
-							writeLog.Info("unixfs_root", "cid", root.String(), "type", f.Type().String(), "links", len(nd.Links()))
-						}
-					}
-					if e != nil || (f.Type() != unixfs.TFile && f.Type() != unixfs.TRaw) || f.FileSize() > uint64(limit) {
-						return nil, "", errors.New("unsupported file")
-					}
-					if gateway && depth == 0 && f.FileSize() > MaxBytes {
-						batchAllowed = false
-					}
-					if len(nd.Links()) > 64 {
-						return nil, "", errors.New("too many links")
-					}
-					for _, l := range nd.Links() {
-						if !Supported(l.Cid) || depth == 8 {
-							return nil, "", errors.New("unsupported child")
-						}
-						if !seen[l.Cid] {
-							seen[l.Cid] = true
-							next = append(next, l.Cid)
-						}
-					}
-					if len(seen) > maxNodes {
-						return nil, "", errors.New("too many blocks")
-					}
-				}
-				if e := publish(b); e != nil {
-					return nil, "", e
+				active--
+				if err := accept(x); err != nil {
+					return nil, "", err
 				}
 			}
 		}
