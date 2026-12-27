@@ -11,6 +11,7 @@ from collections import Counter, OrderedDict
 
 import probe
 import watch
+import wantsniff
 import service
 from telemetry import emit
 
@@ -414,6 +415,8 @@ def run(source):
     watch.log = event
     tracker = new_tracker()
     reset_tracker(tracker)
+    if wantsniff.enabled():
+        wantsniff.Reader(tracker, stats).start()
     workers_n = env_int('INTAKE_IPNI_PROBE_WORKERS', 24, 1, 64)
     rate = env_int('INTAKE_IPNI_PROBE_RATE_PER_SEC', 32, 1, 100)
     limiter = RateLimiter(rate)

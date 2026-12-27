@@ -1,0 +1,210 @@
+// wantsniff passively observes inbound Bitswap wantlists on the public IPFS
+// network. It never serves blocks and never initiates fetches: it emits one
+// NDJSON row per unique sha2-256 want multihash, for the field intake probe
+// pipeline to classify speculatively. A want means some peer is actively
+// fetching the content right now; for fast-feed-driven indexers that is
+// seconds before ordinary Solana logsSubscribe delivers the event.
+package main
+
+import (
+	"context"
+	"fmt"
+	"crypto/rand"
+	"encoding/json"
+	"os"
+	"sync"
+	"time"
+
+	msgio "github.com/libp2p/go-msgio"
+	cid "github.com/ipfs/go-cid"
+	pb "github.com/ipfs/boxo/bitswap/message/pb"
+	logging "github.com/ipfs/go-log/v2"
+	"github.com/libp2p/go-libp2p"
+	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/multiformats/go-multihash"
+	"google.golang.org/protobuf/proto"
+)
+
+type row struct {
+	Type     string `json:"type"`
+	TimeMs   int64  `json:"time_ms"`
+	Peer     string `json:"peer"`
+	MH       string `json:"mh"`
+	WantType string `json:"want_type"`
+	Proto    string `json:"proto"`
+}
+
+var (
+	outMu sync.Mutex
+	out   = json.NewEncoder(os.Stdout)
+)
+
+func emit(r row) {
+	r.TimeMs = time.Now().UnixMilli()
+	outMu.Lock()
+	out.Encode(r)
+	outMu.Unlock()
+}
+
+// seenFilter is a memory-bounded emit-once LRU for multihash hex strings.
+type seenFilter struct {
+	mu   sync.Mutex
+	cap  int
+	keys map[string]struct{}
+	ring []string
+	pos  int
+}
+
+func newSeenFilter(capacity int) *seenFilter {
+	return &seenFilter{cap: capacity, keys: map[string]struct{}{}, ring: make([]string, 0, capacity)}
+}
+
+func (f *seenFilter) fresh(k string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.keys[k]; ok {
+		return false
+	}
+	if len(f.ring) < f.cap {
+		f.ring = append(f.ring, k)
+	} else {
+		delete(f.keys, f.ring[f.pos])
+		f.ring[f.pos] = k
+		f.pos = (f.pos + 1) % f.cap
+	}
+	f.keys[k] = struct{}{}
+	return true
+}
+
+func handleStream(s network.Stream, seen *seenFilter) {
+	defer s.Close()
+	pid := s.Conn().RemotePeer().String()
+	protoID := string(s.Protocol())
+	s.SetReadDeadline(time.Now().Add(10 * time.Minute))
+	rdr := msgio.NewVarintReaderSize(s, 1<<20)
+	for {
+		buf, err := rdr.ReadMsg()
+		if err != nil {
+			return
+		}
+		var m pb.Message
+		if err := proto.Unmarshal(buf, &m); err != nil {
+			continue
+		}
+		if wl := m.GetWantlist(); wl != nil {
+			for _, e := range wl.GetEntries() {
+				if e.GetCancel() {
+					continue
+				}
+				var mhstr string
+				if c, err := cid.Cast(e.GetBlock()); err == nil {
+					mhstr = c.Hash().HexString()
+				} else {
+					mhstr = multihash.Multihash(e.GetBlock()).HexString()
+				}
+				// downstream only accepts sha2-256 32-byte multihashes
+				if len(mhstr) != 68 || mhstr[:4] != "1220" {
+					continue
+				}
+				if !seen.fresh(mhstr) {
+					continue
+				}
+				wt := "block"
+				if e.GetWantType() == pb.Message_Wantlist_Have {
+					wt = "have"
+				}
+				emit(row{Type: "want", Peer: pid, MH: mhstr, WantType: wt, Proto: protoID})
+			}
+		}
+	}
+}
+
+func envInt(key string, def int) int {
+	if v := os.Getenv(key); v != "" {
+		var n int
+		if _, err := fmt.Sscanf(v, "%d", &n); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
+func main() {
+	logging.SetLogLevel("*", "warn")
+	ctx := context.Background()
+
+	port := os.Getenv("SNIFF_PORT")
+	if port == "" {
+		port = "4101"
+	}
+	host, err := libp2p.New(
+		libp2p.ListenAddrStrings(
+			"/ip4/0.0.0.0/tcp/"+port,
+			"/ip4/0.0.0.0/udp/"+port+"/quic-v1",
+		),
+	)
+	if err != nil {
+		panic(err)
+	}
+
+	seen := newSeenFilter(envInt("WANTSNIFF_DEDUPE_ENTRIES", 200000))
+	for _, id := range []protocol.ID{
+		"/ipfs/bitswap/1.2.0",
+		"/ipfs/bitswap/1.1.0",
+		"/ipfs/bitswap/1.0.0",
+		"/ipfs/bitswap",
+	} {
+		id := id
+		host.SetStreamHandler(id, func(s network.Stream) { handleStream(s, seen) })
+	}
+
+	kad, err := dht.New(host,
+		dht.Mode(dht.ModeServer),
+		dht.BootstrapPeers(dht.GetDefaultBootstrapPeerAddrInfos()...),
+	)
+	if err != nil {
+		printErr("dht:", err)
+	} else {
+		go kad.Bootstrap(ctx)
+	}
+
+	printErr("peer id: ", host.ID().String())
+
+	maxPeers := envInt("WANTSNIFF_MAX_PEERS", 900)
+	go func() {
+		for {
+			time.Sleep(30 * time.Second)
+			if kad == nil {
+				continue
+			}
+			for _, p := range kad.RoutingTable().ListPeers() {
+				if host.Network().Connectedness(p) != network.Connected {
+					ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
+					_ = host.Connect(ctx2, peer.AddrInfo{ID: p})
+					cancel()
+				}
+			}
+			if len(host.Network().Peers()) < maxPeers {
+				for i := 0; i < 4; i++ {
+					var randID [34]byte
+					_, _ = rand.Read(randID[:])
+					mh, _ := multihash.Sum(randID[:], multihash.SHA2_256, -1)
+					ctx2, cancel := context.WithTimeout(ctx, 10*time.Second)
+					if pi, err := kad.FindPeer(ctx2, peer.ID(mh)); err == nil {
+						_ = host.Connect(ctx2, pi)
+					}
+					cancel()
+				}
+			}
+		}
+	}()
+
+	select {}
+}
+
+func printErr(args ...interface{}) {
+	fmt.Fprintln(os.Stderr, args...)
+}

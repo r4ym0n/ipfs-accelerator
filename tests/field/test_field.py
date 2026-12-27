@@ -1,5 +1,6 @@
 import hashlib
 import json
+from collections import Counter
 import threading
 import time
 
@@ -513,3 +514,36 @@ def test_ipni_db_hit_admits_metadata_and_image():
     admitted.clear()
     ads.db_hit(Intake(), mh, 'raw_image', '', None)
     assert admitted == [(service.f.KIND_IMAGE, ads.probe.rawcid(mh))]
+
+
+def test_wantsniff_feed_offers_eligible_rows_at_higher_priority():
+    import wantsniff
+    import threading
+    ads.stats.clear()
+    stats = Counter()
+    tracker = ads.CandidateTracker(maxsize=8, seen_entries=16)
+    entry = '1220' + ('%064x' % 7)
+    want = '1220' + ('%064x' % 8)
+    tracker.offer_page({'mh': [entry], 'ad': 'a', 'page': 0})
+    rows = [
+        json.dumps({'type': 'want', 'mh': want}),
+        json.dumps({'type': 'want', 'mh': 'zz'}),
+        json.dumps({'type': 'peer', 'mh': '1220' + ('%064x' % 9)}),
+        'not json',
+    ]
+    wantsniff.feed_lines(rows, tracker, stats, threading.Event())
+    first = tracker.get(0)
+    assert first['mh'] == want
+    assert first['depth'] == -1
+    assert tracker.get(0)['mh'] == entry
+    assert stats['wantsniff_offered'] == 1
+    assert stats['wantsniff_ineligible'] == 1
+    assert stats['wantsniff_bad_line'] == 1
+
+
+def test_wantsniff_enabled_default_and_override(monkeypatch):
+    import wantsniff
+    monkeypatch.delenv('INTAKE_WANTSNIFF_ENABLED', raising=False)
+    assert wantsniff.enabled()
+    monkeypatch.setenv('INTAKE_WANTSNIFF_ENABLED', '0')
+    assert not wantsniff.enabled()
