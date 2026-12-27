@@ -66,7 +66,17 @@ def usage_delta(before, after):
 
 def parse_time(s):
     try:
-        return dt.datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+        text = s.replace("Z", "+00:00")
+        if "." in text:
+            head, tail = text.split(".", 1)
+            frac, zone = tail, ""
+            for marker in ("+", "-"):
+                if marker in tail:
+                    frac, zone = tail.split(marker, 1)
+                    zone = marker + zone
+                    break
+            text = head + "." + frac[:6].ljust(6, "0") + zone
+        return dt.datetime.fromisoformat(text).timestamp()
     except Exception:
         return None
 
