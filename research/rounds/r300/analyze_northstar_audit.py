@@ -93,14 +93,14 @@ def usage_delta(rows):
 
 def summarize(rows):
     races = [x for x in rows if x.get("kind") == "race"]
-    audits = {x.get("metadata_cid"): x for x in rows if x.get("kind") == "audit"}
+    audits = {(x.get("source_file"), x.get("metadata_cid")): x for x in rows if x.get("kind") == "audit"}
     end = next((x for x in reversed(rows) if x.get("kind") == "end"), {})
     unsupported = []
     nonexistent = []
     valid = []
     for race in races:
         arm = race.get("arm") or {}
-        audit = audits.get(race.get("metadata_cid"))
+        audit = audits.get((race.get("source_file"), race.get("metadata_cid")))
         row = {"token": race.get("token"), "metadata_cid": race.get("metadata_cid"), "status": arm.get("status"),
                "ms": arm.get("ms"), "raw_image_ref": arm.get("raw_image_ref"), "metadata_ms": (arm.get("metadata") or {}).get("ms"),
                "image_ms": (arm.get("image") or {}).get("ms"), "image_cid": arm.get("image_cid"), "image_ref": arm.get("image_ref"),

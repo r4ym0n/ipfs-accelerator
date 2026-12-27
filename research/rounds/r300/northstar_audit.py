@@ -30,6 +30,7 @@ AB_KUBO = Path(os.environ.get("R300_AB_KUBO", "/home/ubuntu/repos/ipfs-accelerat
 ACCELERATORD = Path(os.environ.get("R300_ACCELERATORD", ROOT / "bin/acceleratord")).resolve()
 MAIN_VENV_PYTHON = Path(os.environ.get("R300_PYTHON", "/home/ubuntu/repos/ipfs-accelerator/.venv/bin/python"))
 sys.path.insert(0, str(ROOT / "services/fetchd/src"))
+os.environ.setdefault("ENABLE_UNIXFS_PATHS", "1")
 import fetchd_core as fc  # noqa: E402
 
 
@@ -212,6 +213,7 @@ def read_gateway(port, ref, timeout=5, limit=8 << 20):
         req = urllib.request.Request(url, headers={"User-Agent": "ipfs-accelerator-r300/1"})
         with urllib.request.urlopen(req, timeout=timeout) as res:
             row["status"] = res.status
+            row["content_type"] = res.headers.get("Content-Type", "")
             row["ttfb_ms"] = round((time.monotonic() - start) * 1000, 2)
             while size <= limit:
                 chunk = res.read(65536)
@@ -274,7 +276,10 @@ def measure_chain(port, metadata_cid, deadline, event_t):
     if remaining <= 0:
         image = {"ref": read_ref, "error": "deadline_exceeded", "ms": 0}
     else:
-        image = strip_body(read_gateway(port, read_ref, timeout=remaining, limit=8 << 20))
+        image = read_gateway(port, read_ref, timeout=remaining, limit=8 << 20)
+        image_body = image.pop("body_prefix", b"")
+        if "error" not in image and not fc.looks_like_image(image_body, image.get("content_type") or ""):
+            image["error"] = "non_image_content"
     out["image"] = image
     out["image_ref"] = ref
     out["image_cid"] = cid
@@ -360,11 +365,16 @@ def audit_event(event, ports, audit_timeout=25):
     if not image_ref:
         out["classification"] = "unsupported_image_ref"
         return out
+    try:
+        image_cid, image_tail = fc.split_ipfs_ref(image_ref)
+    except Exception:
+        image_cid, image_tail = "", ""
     if not image_cid:
         out["classification"] = "unsupported_image_ref"
         return out
-    image = fetch_existence(ports, image_cid, timeout=audit_timeout, limit=8 << 20)
+    image = fetch_existence(ports, image_cid + image_tail, timeout=audit_timeout, limit=8 << 20)
     out["image_cid"] = image_cid
+    out["image_path"] = image_tail
     out["image_audit"] = {k: v for k, v in image.items() if k != "metadata_body"}
     out["classification"] = "exists_but_late_or_failed" if image["exists"] else "nonexistent_image"
     return out
