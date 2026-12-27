@@ -46,10 +46,6 @@ def run():
     commands = {'engine':['/app/acceleratord','-socket',os.environ['ACCELERATOR_SOCKET'],'-kubo',api],
                 'fetchd':[sys.executable,'service.py']}
     if os.getenv('ENABLE_GATEWAY') == '1':
-        os.environ['UNIFIED_SOCKET']='/run/acc/unified.sock'
-        commands={'unified':[sys.executable,'unified.py'],**commands}
-        emit('unified_enabled',mode=os.getenv('IPFS_ACCELERATION_MODE','standard'),
-             pinata=features['gateway']['pinata_http'],preheat=features['preheat']['logo_target']=='unified')
         read_port = int(os.getenv('GATEWAY_PORT','18080'))
         commands['engine'].extend(['-gateway',gate,'-gateway-port',str(read_port)])
         emit('gateway_enabled',max_file_mib=int(os.getenv('GATEWAY_MAX_FILE_MB','4')),filebase_fallback=os.getenv('ENABLE_FILEBASE_FALLBACK')=='1',bind=os.getenv('GATEWAY_BIND','127.0.0.1'),port=read_port)

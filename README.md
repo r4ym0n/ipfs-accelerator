@@ -10,9 +10,9 @@
 
 新部署默认 full，通过 [APP_MODE](deploy/production/README.md#选择部署模式) 选择 preheat、gateway 或 full。Intake/Acquisition 环境变量已按层重命名为 `INTAKE_*` / `ACQ_*`，旧 `PREHEAT_*` 不再兼容。其余选项见 [.env.advanced.example](.env.advanced.example)。
 
-[配置按作用域速查](deploy/production/README.md#配置按作用域速查)列出只预热、只开网关和双链增强展示的最少改动。
+[配置按作用域速查](deploy/production/README.md#配置按作用域速查)列出只预热、只开网关和双链预热的最少改动。
 
-选择 APP_MODE=gateway 或 full 后，同一端口可用 /ipfs/{CID} 读取原始内容，或用 /ipfs_v2/{CID} 自动识别 metadata 与 Logo。Logo 专用节点可设置 GATEWAY_MODE=aggressive 让 /ipfs/ 也返回缩略图。默认 standard，专属 Pinata 开关默认开启，域名留空时跳过。[单端口配置和回退](deploy/production/README.md#单端口增强网关)。
+选择 APP_MODE=gateway 或 full 后，同一端口用 /ipfs/{CID} 读取原始内容；首图关键路径只交付 hash-verified 原图。`/ipfs_v2/`、统一缩略图 worker、旧 logo profile 和专属 Pinata 转换/raw 竞速已移除，不再把 WebP 转换放在读取关键路径。[配置和回退](deploy/production/README.md)。
 
 [独立双节点测速](deploy/production/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 

@@ -190,7 +190,7 @@ func TestGatewayDeadline504Metric(t *testing.T) {
 	}
 	recorder := httptest.NewRecorder()
 	g.obs.handler.ServeHTTP(recorder, httptest.NewRequest("GET", "/v1/metrics", nil))
-	if !strings.Contains(recorder.Body.String(), `deadline_504_total{direct="busy",flight="busy",pinata="false"} 1`) {
+	if !strings.Contains(recorder.Body.String(), `deadline_504_total{direct="busy",flight="busy"} 1`) {
 		t.Fatal(recorder.Body.String())
 	}
 }
@@ -399,5 +399,19 @@ func TestGatewayWinnerReflectsTrustlessHTTPLane(t *testing.T) {
 		if result.status != 200 || result.winner != want {
 			t.Fatalf("%s winner=%s status=%d", peer, result.winner, result.status)
 		}
+	}
+}
+
+func TestIPFSv2RouteRemoved(t *testing.T) {
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs_v2/bafkreifjjcie6lypi6ny7amxnfftagclbuxndqonfipmb64f2km2devei4", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatal(w.Code)
 	}
 }

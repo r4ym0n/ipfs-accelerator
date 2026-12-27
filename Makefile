@@ -19,7 +19,6 @@ package-smoke:
 	test -x dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64/acceleratord
 	test -x dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64/bsc-blockfeed
 	test -f dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64/service.py
-	test -f dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64/logo.lock
 	PYTHONPATH=dist/ipfs-accelerator-0.4.0-rc.6-linux-amd64 $(TEST_PYTHON) -c "import service, fetchd, watch, probe, ads, geyser_pb2"
 
 check: test compose-config package-smoke

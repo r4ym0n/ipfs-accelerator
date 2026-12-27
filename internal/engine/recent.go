@@ -278,7 +278,7 @@ func (g *gatewayReader) dropFile() {
 // Called under g.mu when publishing the result to waiting readers.
 func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
 	cfg := g.cacheConfig()
-	if r.status != 200 || (r.winner != "pinata" && r.winner != "filebase") || len(r.data) == 0 || int64(len(r.data)) > cfg.gatewayBytes || len(r.data) > g.limit {
+	if r.status != 200 || r.winner != "filebase" || len(r.data) == 0 || int64(len(r.data)) > cfg.gatewayBytes || len(r.data) > g.limit {
 		return
 	}
 	for len(g.verified) >= cfg.gatewayEntries || int64(g.verifiedBytes+len(r.data)) > cfg.gatewayBytes {

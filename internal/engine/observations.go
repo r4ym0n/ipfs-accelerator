@@ -12,7 +12,7 @@ import (
 
 type observations struct {
 	admissions, promotions, finishes, responses, delivered       *prometheus.CounterVec
-	fallbackTriggered, fallbackWon, fallbackResults, deadline504 *prometheus.CounterVec
+	deadline504                                                 *prometheus.CounterVec
 	pinEvents                                                    *prometheus.CounterVec
 	readAdmissions, warmJoins                                    *prometheus.CounterVec
 	active, copycatEntries, copycatBytes, readers                *prometheus.GaugeVec
@@ -33,10 +33,7 @@ func newObservations() *observations {
 		promotions:        counter("promotions_total", "Priority increases for an existing CID.", "from", "to"),
 		finishes:          counter("flights_total", "Completed direct engine tasks by initial priority and outcome.", "initial", "result"),
 		responses:         counter("gateway_requests_total", "Public requests, including failed writes.", "route", "status", "flight"),
-		fallbackTriggered: counter("fallback_triggered_total", "External HTTP fallback reads started.", "peer"),
-		fallbackWon:       counter("fallback_won_total", "External HTTP fallback reads that supplied the winning response.", "peer"),
-		fallbackResults:   counter("fallback_results_total", "External HTTP fallback read outcomes.", "peer", "result"),
-		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "flight", "direct", "pinata"),
+		deadline504:       counter("deadline_504_total", "Shared gateway reads reaching the internal deadline.", "flight", "direct"),
 		pinEvents:         counter("pin_events_total", "Engine-owned preheat pin lifecycle events.", "event"),
 		readAdmissions:    counter("gateway_read_admissions_total", "Shared gateway read admission outcomes.", "result"),
 		warmJoins:         counter("warm_joins_total", "Gateway reads joining or reusing an existing engine flight by readiness.", "state", "readiness"),
@@ -76,8 +73,6 @@ func (o *observations) observe(next http.Handler) http.Handler {
 		route := "other"
 		if strings.HasPrefix(r.URL.Path, "/ipfs/") {
 			route = "ipfs"
-		} else if strings.HasPrefix(r.URL.Path, "/ipfs_v2/") {
-			route = "ipfs_v2"
 		}
 		stats := &responseStats{ResponseWriter: w}
 		next.ServeHTTP(stats, r)
@@ -97,7 +92,7 @@ func (o *observations) observe(next http.Handler) http.Handler {
 		if r.Method == "GET" && (status == "200" || status == "206") {
 			winner := w.Header().Get("X-Accelerator-Winner")
 			switch winner {
-			case "kubo", "bitswap", "kubo_stream", "kubo_network", "filebase", "pinata", "cache", "upstream":
+			case "kubo", "bitswap", "kubo_stream", "kubo_network", "filebase", "cache", "upstream":
 			default:
 				winner = "other"
 			}

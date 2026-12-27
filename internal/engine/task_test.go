@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	dag "github.com/ipfs/boxo/ipld/merkledag"
-	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -201,20 +199,6 @@ func TestTaskValidation(t *testing.T) {
 		}
 	}
 }
-func TestHedgeUsesElapsedPreheat(t *testing.T) {
-	now := time.Now()
-	d := 1500 * time.Millisecond
-	for _, x := range []struct{ age, want time.Duration }{{0, d}, {time.Second, 500 * time.Millisecond}, {2 * time.Second, 0}} {
-		f := &flight{origin: "speculative", started: now.Add(-x.age)}
-		if got := remainingHedge(d, f, now); got != x.want {
-			t.Fatal(got)
-		}
-		f.origin = "demand"
-		if remainingHedge(d, f, now) != d {
-			t.Fatal("fresh request shortened")
-		}
-	}
-}
 func TestPublicMetricsBoundary(t *testing.T) {
 	private, public, err := Handlers(nil, "unix:///test/kubo.sock", "http://127.0.0.1:8080")
 	if err != nil {
@@ -231,53 +215,5 @@ func TestPublicMetricsBoundary(t *testing.T) {
 	private.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `gateway_duration_seconds_count{route="other"} 3`) {
 		t.Fatal(w.Body.String())
-	}
-}
-
-func TestJoinedFlightHedge(t *testing.T) {
-	b := dag.NewRawNode([]byte("waiting"))
-	for _, ready := range []bool{false, true} {
-		up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
-		f := &flight{origin: "speculative", started: time.Now().Add(-2 * time.Second), ready: make(chan struct{})}
-		if ready {
-			f.blocks = []blocks.Block{b}
-			close(f.ready)
-		}
-		g, e := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return f, "join_speculative" })
-		if e != nil {
-			t.Fatal(e)
-		}
-		g.pinata = newFallback()
-		g.pinata.host = "test.mypinata.cloud"
-		g.pinata.reserve = func(context.Context) bool { return true }
-		g.pinata.delay = 1500 * time.Millisecond
-		g.obs = newObservations()
-		var calls atomic.Int32
-		g.pinata.client.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
-			calls.Add(1)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("waiting"))}, nil
-		})
-		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-		result := g.fetch(ctx, b.Cid())
-		cancel()
-		up.Close()
-		if result.status != 200 || string(result.data) != "waiting" {
-			t.Fatalf("failed hedge %+v", result)
-		}
-		if ready && (calls.Load() != 0 || result.winner != "bitswap") {
-			t.Fatal("redundant hedge")
-		}
-		if !ready && (calls.Load() != 1 || result.winner != "pinata") {
-			t.Fatal("missed hedge")
-		}
-		w := httptest.NewRecorder()
-		g.obs.handler.ServeHTTP(w, httptest.NewRequest("GET", "/v1/metrics", nil))
-		metrics := w.Body.String()
-		if ready && strings.Contains(metrics, `fallback_triggered_total{peer="pinata"}`) {
-			t.Fatal("counted redundant hedge")
-		}
-		if !ready && (!strings.Contains(metrics, `fallback_triggered_total{peer="pinata"} 1`) || !strings.Contains(metrics, `fallback_won_total{peer="pinata"} 1`)) {
-			t.Fatal(metrics)
-		}
 	}
 }

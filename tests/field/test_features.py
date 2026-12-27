@@ -20,36 +20,25 @@ def configured():
 def test_default_and_shared(configured):
     x = configured(ENABLE_UNIXFS_PATHS='1')
     assert x['preheat']['sources'] == ['pumpdev']
-    assert x['gateway']['mode'] == 'off'
+    assert x['gateway']['enabled'] is False
     assert x['shared'] == dict(provider_race=True, provider_cancel=True, warm_http_race=True, unixfs_paths=True, dag_batch=True, image_prefetch_mib=8)
     assert not x['inactive']
     assert configured(ENABLE_UNIXFS_PATHS='1', ENABLE_DAG_BATCH='0')['shared']['dag_batch'] is False
 
 
-def test_unified_without_feed(configured):
-    x = configured(ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1', ENABLE_GATEWAY='1',
-                   ACQ_LOGO_PREWARM_ENABLED='1', ENABLE_PINATA='1', PINATA_HOST='example.mypinata.cloud',
-                   PINATA_RPM='0')
-    assert x['gateway']['ipfs_v2'] and not x['gateway']['pinata_http']
-    assert x['preheat'] == dict(ads=True, sources=[], logo_target='off')
-    assert set(x['inactive']) == {'ACQ_LOGO_PREWARM_ENABLED', 'ENABLE_PINATA'}
-    assert 'mypinata' not in str(x)
-
-
-def test_combined_routes(configured):
-    x = configured(ENABLE_GATEWAY='1', INTAKE_BSC_ENABLED='1', INTAKE_BSC_FLAP_WSS_ENDPOINT='', ACQ_LOGO_PREWARM_ENABLED='1',
-                   IPFS_ACCELERATION_MODE='aggressive', ENABLE_PINATA='1',
-                   PINATA_HOST='example.mypinata.cloud', ENABLE_FILEBASE_FALLBACK='1')
-    assert x['preheat'] == dict(sources=['pumpdev', 'flap_rpc'], ads=False, logo_target='unified')
-    assert x['gateway'] == dict(mode='aggressive', pinata_raw=False, ipfs_v2=True, pinata_http=True,
-                                filebase_http=True, read_deadline_ms=5000)
+def test_gateway_without_feed(configured):
+    x = configured(ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1', ENABLE_GATEWAY='1')
+    assert x['gateway']['enabled'] and not x['gateway']['filebase_http']
+    assert x['preheat'] == dict(ads=True, sources=[])
     assert not x['inactive']
 
 
-def test_legacy_target(configured):
-    x = configured(ACQ_LOGO_PREWARM_ENABLED='1', LOGO_METADATA='1', ENABLE_PINATA='1')
-    assert x['preheat']['logo_target'] == 'legacy_target'
-    assert x['inactive'] == {'ENABLE_PINATA': 'gateway_disabled'}
+def test_combined_routes(configured):
+    x = configured(ENABLE_GATEWAY='1', INTAKE_BSC_ENABLED='1', INTAKE_BSC_FLAP_WSS_ENDPOINT='',
+                   ENABLE_FILEBASE_FALLBACK='1')
+    assert x['preheat'] == dict(sources=['pumpdev', 'flap_rpc'], ads=False)
+    assert x['gateway'] == dict(enabled=True, filebase_http=True, read_deadline_ms=5000)
+    assert not x['inactive']
 
 
 @pytest.mark.parametrize('name,value', [('IMAGE_PREFETCH_MB', '17'), ('IMAGE_PREFETCH_MB', '04'),
@@ -122,7 +111,7 @@ def test_multiple_solana_websockets(configured):
 ])
 def test_app_mode(configured, mode, gw, sources, ads):
     x = configured(APP_MODE=mode, ENABLE_GATEWAY='0', ENABLE_FEED='0', INTAKE_IPNI_ENABLED='1')
-    assert x['gateway']['ipfs_v2'] is gw
+    assert x['gateway']['enabled'] is gw
     assert x['preheat']['sources'] == sources
     assert x['preheat']['ads'] is ads
     assert x['app_mode'] == mode
@@ -143,7 +132,7 @@ def test_compose_template_coverage():
         return re.findall(r'^([A-Z_0-9]+)=', (root / path).read_text(), re.M)
     common = keys('.env.example')
     advanced = keys('.env.advanced.example')
-    assert len(common) == len(set(common)) == 21
+    assert len(common) == len(set(common)) == 14
     assert not set(common).intersection(advanced)
     compose_text = (root / 'compose.yaml').read_text()
     referenced = set(re.findall(r'\$\{([A-Z_0-9]+)', compose_text))
@@ -162,18 +151,10 @@ def test_compose_template_coverage():
     assert not re.search(r'PREHEAT_[A-Z0-9]', (root / '.env.advanced.example').read_text())
 
 
-def test_pinata_domain_required_for_traffic(configured):
-    x = configured(APP_MODE='full', ENABLE_PINATA='1', PINATA_HOST='')
-    assert not x['gateway']['pinata_http']
-    assert x['inactive']['ENABLE_PINATA'] == 'missing_pinata_host'
-    with pytest.raises(settings.ConfigError):
-        configured(PINATA_HOST='https://example.org')
-
-
 def test_compose_default_and_gateway_override(configured):
     x = configured(APP_MODE='auto', ENABLE_GATEWAY='', ENABLE_FEED='', INTAKE_IPNI_ENABLED='1')
     assert x['app_mode'] == 'full'
-    assert x['gateway']['ipfs_v2'] and x['preheat']['ads']
+    assert x['gateway']['enabled'] and x['preheat']['ads']
     x = configured(APP_MODE='gateway')
     assert not x['preheat']['ads'] and not x['preheat']['sources']
 
