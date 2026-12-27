@@ -73,13 +73,26 @@ def summarize(rows):
     for row in rows:
         by[(row["source"], row["cid"], row.get("rep", 0))][row["arm"]] = row
     pairs = []
-    invalid_pairs = 0
+    invalid_pair_rows = []
     for (source, cid, rep), arms in sorted(by.items()):
         if "base" not in arms or "reverse" not in arms:
             continue
         base, reverse = arms["base"], arms["reverse"]
         if not verified(base) or not verified(reverse):
-            invalid_pairs += 1
+            invalid_pair_rows.append({
+                "source": source,
+                "rep": rep,
+                "cid": cid,
+                "class": klass(cid),
+                "base_status": base.get("status"),
+                "reverse_status": reverse.get("status"),
+                "base_error": base.get("error"),
+                "reverse_error": reverse.get("error"),
+                "base_sha_ok": base.get("sha_ok"),
+                "reverse_sha_ok": reverse.get("sha_ok"),
+                "base_size_ok": base.get("size_ok"),
+                "reverse_size_ok": reverse.get("size_ok"),
+            })
             continue
         pairs.append({
             "source": source,
@@ -96,7 +109,8 @@ def summarize(rows):
     return {
         "rows": len(rows),
         "pairs": len(pairs),
-        "excluded_invalid_pairs": invalid_pairs,
+        "excluded_invalid_pairs": len(invalid_pair_rows),
+        "excluded_invalid_pair_rows": invalid_pair_rows,
         "all": group(pairs),
         "by_class": {name: group([x for x in pairs if x["class"] == name]) for name in classes},
         "pair_rows": pairs,
