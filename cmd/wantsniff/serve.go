@@ -316,7 +316,14 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	}
 	f.negmu.Lock()
 	negAt, neg := f.negcache[mhhex]
-	if neg && time.Since(negAt) > 2*time.Minute {
+	// replication-lag 404s clear within seconds on pinata; hot-lane content
+	// (scored pump bots) retries quickly or validation of fresh mints dies to
+	// a two-minute penalty for a fetch that simply ran ahead of replication.
+	negTTL := 2 * time.Minute
+	if hot {
+		negTTL = 10 * time.Second
+	}
+	if neg && time.Since(negAt) > negTTL {
 		delete(f.negcache, mhhex)
 		neg = false
 	}
