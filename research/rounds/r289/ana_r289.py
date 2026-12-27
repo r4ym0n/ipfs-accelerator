@@ -73,7 +73,12 @@ def main():
         if not v:
             return None
         if v.startswith('ipfs://'):
-            return v[len('ipfs://'):].split('/')[0] or None
+            rest = v[len('ipfs://'):]
+            if '/' in rest:
+                # pathed form addresses an image inside a directory DAG; the
+                # CID is the directory root, not the image block
+                return None
+            return rest or None
         if v.startswith('http'):
             parts = [p for p in v.split('/') if p]
             for i, part in enumerate(parts):
@@ -104,6 +109,8 @@ def main():
     # same-window scanner observing the same entries, not library knowledge.
     meta_hit = image_hit = total = 0
     meta_hit_causal = image_hit_causal = 0
+    total_paired = [0]
+    img_total_paired = [0]
     kinds = defaultdict(int)
     for m in mints:
         cidstr = mint_meta.get(m)
@@ -118,9 +125,13 @@ def main():
             kinds[ent['kind']] += 1
             if pt and ent.get('updated') and ent['updated'] * 1000 < pt:
                 meta_hit_causal += 1
+        if pt:
+            total_paired[0] += 1
         img = mint_image.get(m)
         if img:
             imh = mh_bytes_from_cid(img)
+            if pt:
+                img_total_paired[0] += 1
             ient = classify.get(imh) if imh else None
             if ient:
                 image_hit += 1
@@ -230,9 +241,9 @@ def main():
             'image_total': len(mint_image),
             'image_hit_rate': round(image_hit / len(mint_image), 4) if mint_image else None,
             'metadata_hit_causal': meta_hit_causal,
-            'metadata_hit_rate_causal': round(meta_hit_causal / total, 4) if total else None,
+            'metadata_hit_rate_causal': round(meta_hit_causal / total_paired[0], 4) if total_paired[0] else None,
             'image_hit_causal': image_hit_causal,
-            'image_hit_rate_causal': round(image_hit_causal / len(mint_image), 4) if mint_image else None,
+            'image_hit_rate_causal': round(image_hit_causal / img_total_paired[0], 4) if img_total_paired[0] else None,
             'kinds': dict(kinds),
         },
         'want': {
