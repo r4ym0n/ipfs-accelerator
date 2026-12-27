@@ -269,3 +269,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R287](../../docs/rounds/R287.md) 分类库因果命中、want 网格稳定性与 DHT 时延同窗测量；入口为 research/rounds/r287/dhtpoll、analyze_r287_extra.py，复用 research/rounds/r277/observe_union_lead.py。
 - [R289](../../docs/rounds/R289.md) hot-peer fleet 同窗正式测量：want 覆盖 63.7%、sighting ≥500ms 达标 46.2%、转化瓶颈分解；入口为 research/rounds/r277/obs_r289.py（observer patch：fleet 行原始时间戳）与 analyze 扩展，复用 analyze_union_lead.py。
 - [R288](../../docs/rounds/R288.md) 在线 Kubo 网络竞速与 4MiB+ copycat 覆盖；入口为 research/rounds/r288/live_kubo_network.py、analyze_kubo_network.py，并复用 research/rounds/r286/bench_local_lane.py 与 research/rounds/r269/bench_stream_readd.py。
+- [R294](../../docs/rounds/R294.md) RC.6 生产形 30 分钟原生对照；入口为 research/rounds/r294/live_rc_native.py 和 analyze_live_rc_native.py。
