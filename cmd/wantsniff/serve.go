@@ -152,6 +152,7 @@ type fetcher struct {
 	inflight sync.Map
 	negmu    sync.Mutex
 	negcache map[string]time.Time
+	retries  map[string]int
 	gateways []string
 	client   *http.Client
 	sem      chan struct{}
@@ -167,6 +168,7 @@ type fetcher struct {
 func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
 	return &fetcher{
 		negcache: map[string]time.Time{},
+		retries:  map[string]int{},
 		cache:    cache,
 		gateways: gateways,
 		client:   &http.Client{Timeout: 6 * time.Second},
@@ -330,6 +332,7 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if len(f.negcache) > 20000 {
 		for k := range f.negcache {
 			delete(f.negcache, k)
+			delete(f.retries, k)
 			if len(f.negcache) <= 10000 {
 				break
 			}
@@ -358,7 +361,28 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			if _, ok := f.cache.get(mhhex); !ok {
 				f.negmu.Lock()
 				f.negcache[mhhex] = time.Now()
+				tries := f.retries[mhhex]
 				f.negmu.Unlock()
+				// active bounded retry: bots want-have fresh content exactly
+				// once, so a passive negative-cache expiry never re-fires the
+				// fetch — replication-lag 404s then permanently kill validation
+				// of fresh mints (live: 69% of sighted mint metadata never
+				// validated despite being fetchable in ~40ms minutes later).
+				// Hot-lane failures retrigger themselves a few times on the
+				// replication timescale instead.
+				if hot && tries < 4 {
+					f.negmu.Lock()
+					f.retries[mhhex] = tries + 1
+					f.negmu.Unlock()
+					mh := mhhex
+					p := peer
+					time.AfterFunc(12*time.Second, func() {
+						f.negmu.Lock()
+						delete(f.negcache, mh)
+						f.negmu.Unlock()
+						f.trigger(mh, p)
+					})
+				}
 			}
 		}()
 		// raw codec first: pump metadata/images are raw-leaf or dag-pb; the
