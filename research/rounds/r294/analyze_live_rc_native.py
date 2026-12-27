@@ -232,6 +232,8 @@ def writeback_index(log_path):
             continue
         if row.get("msg") != "bitswap_writeback":
             continue
+        if row.get("result") != "verified" or row.get("write_ok") is not True:
+            continue
         ts = parse_time(str(row.get("time", "")))
         if ts is None:
             continue
