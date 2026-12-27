@@ -3,6 +3,7 @@
 !go.sum
 !cmd/accelerator/*.go
 !cmd/bsc-blockfeed/*.go
+!cmd/wantsniff/*.go
 !internal/engine/*.go
 !internal/chainfeed/*.go
 !internal/chainfeed/**/*.go
