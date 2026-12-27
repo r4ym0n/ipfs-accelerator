@@ -261,6 +261,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R279](../../docs/rounds/R279.md) 创建流程插件可预计算 image CID 的上传格式复核；入口为 research/rounds/r279/verify_prehash.py 和 hash_unixfs.go。
 - [R280](../../docs/rounds/R280.md) 普通 Solana logsSubscribe baseline 的 passive union 复测与未命中分解；入口为 research/rounds/r277/observe_union_lead.py、analyze_union_lead.py。
 - [R281](../../docs/rounds/R281.md) fallback 普通文件响应本地 readd；入口为 research/rounds/r281/probe_metadata_gateways.py、analyze_metadata_gateways.py，并复用 research/rounds/r278/live_transport_union.py、analyze_transport_union.py、bench_transport_union.py。
-||||||| parent of 68de7ab (intake: persist positive IPNI entry classifications across restarts)
-||||||| parent of f16a42f (research: probe passive P2P channels for pre-chain CID discovery)
 - [R282](../../docs/rounds/R282.md) P2P 被动通道探测：Amino DHT provider 覆盖与 Bitswap wantlist 嗅探；入口为 research/rounds/r282-p2p/dhtprobe 和 research/rounds/r282-p2p/wantsniff。
+- [R283](../../docs/rounds/R283.md) metadata fallback plain+CAR 小负载竞速；入口为 research/rounds/r283/probe_metadata_fallbacks.py、analyze_metadata_fallbacks.py、analyze_metadata_race.py，并复用 research/rounds/r278/live_transport_union.py。

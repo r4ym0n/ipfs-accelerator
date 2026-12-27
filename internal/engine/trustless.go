@@ -33,11 +33,12 @@ var errHTTPResponseSize = errors.New("response size")
 // warmHTTPRace owns the operator-configured trustless HTTP candidates that used
 // to live in fetchd. Upstream keys are symbolic, never caller-selected URLs.
 type warmHTTPRace struct {
-	enabled         bool
-	client          *http.Client
-	upstreams       map[string]string
-	fallbacks       []string
-	fallbackCarOnly bool
+	enabled          bool
+	client           *http.Client
+	upstreams        map[string]string
+	fallbacks        []string
+	fallbackCarOnly  bool
+	fallbackReaddCar bool
 }
 
 type warmHTTPCandidate struct {
@@ -190,6 +191,21 @@ func (r *warmHTTPRace) carOnlyFallback() *warmHTTPRace {
 	}
 	limited := *r
 	limited.fallbackCarOnly = true
+	limited.fallbackReaddCar = false
+	return &limited
+}
+
+// readdCarFallback returns a copy whose public fallback DAG path races the
+// plain-response local reimport with trustless CAR. This is appropriate for
+// small single-block metadata: the duplicate payload is tiny, while the two
+// gateway paths have mostly independent cold-tail behavior.
+func (r *warmHTTPRace) readdCarFallback() *warmHTTPRace {
+	if r == nil {
+		return nil
+	}
+	limited := *r
+	limited.fallbackCarOnly = false
+	limited.fallbackReaddCar = true
 	return &limited
 }
 
@@ -234,11 +250,17 @@ func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bo
 			add(fmt.Sprintf("fallback-%d", i), base, "raw", false)
 			continue
 		}
+		name := fmt.Sprintf("fallback-%d", i)
+		if r.fallbackReaddCar {
+			add(name, base, "readd", false)
+			add(name, base, "car", false)
+			continue
+		}
 		mode := "readd"
 		if r.fallbackCarOnly {
 			mode = "car"
 		}
-		add(fmt.Sprintf("fallback-%d", i), base, mode, true)
+		add(name, base, mode, true)
 	}
 	return out
 }
