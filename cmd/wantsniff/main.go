@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	pb "github.com/ipfs/boxo/bitswap/message/pb"
@@ -108,6 +109,7 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 				if e.GetCancel() {
 					continue
 				}
+				lastWantMs.Store(time.Now().UnixMilli())
 				var mhstr string
 				if c, err := cid.Cast(e.GetBlock()); err == nil {
 					mhstr = c.Hash().HexString()
@@ -162,6 +164,11 @@ func envInt(key string, def int) int {
 	}
 	return def
 }
+
+// lastWantMs tracks the newest want entry actually processed; the watchdog
+// uses it to detect half-open-connection freezes where the mesh looks
+// connected but no want traffic arrives anymore.
+var lastWantMs atomic.Int64
 
 func main() {
 	logging.SetLogLevel("*", "warn")
@@ -242,6 +249,28 @@ func main() {
 		for {
 			time.Sleep(60 * time.Second)
 			printErr("serve-stats: " + serveStatsLine(cache, f))
+		}
+	}()
+
+	// watchdog: half-open TCP connections after a network blip leave the mesh
+	// looking connected while want traffic silently stops (live incident: all
+	// fleet instances froze within the same minute and never recovered). If
+	// entries stop arriving while peers remain connected, exit non-zero so
+	// the supervising restart re-establishes fresh connections.
+	lastWantMs.Store(time.Now().UnixMilli())
+	go func() {
+		started := time.Now()
+		for {
+			time.Sleep(30 * time.Second)
+			if time.Since(started) < 6*time.Minute {
+				continue
+			}
+			peers := len(host.Network().Peers())
+			stale := time.Since(time.UnixMilli(lastWantMs.Load()))
+			if peers >= 3 && stale > 4*time.Minute {
+				printErr(fmt.Sprintf("watchdog: no want entries for %v with %d peers connected, exiting for restart", stale.Round(time.Second), peers))
+				os.Exit(2)
+			}
 		}
 	}()
 
