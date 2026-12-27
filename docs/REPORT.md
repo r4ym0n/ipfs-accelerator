@@ -944,7 +944,7 @@ entries 作轮询输入。
 
 ## [R292 · wantsniff loopback cache 的 engine 边际收益反证](rounds/R292.md)
 
-2026-12-27 UTC。VM 用 1 个 hot-seed wantsniff 预热 600 秒后，在 600 秒 fast PumpDev 实时窗内对照同一 engine 二进制：baseline 不加 peer，union 只加 loopback wantsniff Bitswap peer。211 个 fresh race 中 baseline 211/211 ok、union 210 ok+1 metadata_failed；wantsniff direct winner **0**、strict rescue **0**，union verified writeback 来自 sniffer **0 blocks/0 bytes**。want 只在事件前覆盖 **6/211**、race 内 **13/211**、窗内最终 **37/211**；hash-validated exact cache 命中下界事件前 **4/211**、最终 **15/211**。唯一 union metadata_failed 的长尾样本对应 metadata/image 在 sniffer 中 0 条 want，证明 fast intake 下真正冷的内容通常尚未进 mesh；热/copycat 样本又被毫秒级 HTTP fallback 抢先。单 sniffer 结束 cache **255.95MiB**、RSS **597.4MiB**、累计 CPU **59.78s**。结论：不采纳 engine loopback wantsniff peering，也不做 2–3 sniffer 放大版；这不否定 wantsniff 作为普通 logsSubscribe baseline 的 L1 提前源，该问题由 Intake 单独评估。
+2026-12-27 UTC。VM 用 1 个 hot-seed wantsniff 预热 600 秒后，在 600 秒 fast PumpDev 实时窗内对照同一 engine 二进制：baseline 不加 peer，union 只加 loopback wantsniff Bitswap peer。211 个 fresh race 中 baseline 211/211 ok、union 210 ok+1 metadata_failed；wantsniff direct winner **0**、strict rescue **0**，union verified writeback 来自 sniffer **0 blocks/0 bytes**。want 只在事件前覆盖 **6/211**、race 内 **8/211**、窗内最终 **37/211**；hash-validated exact cache 命中下界事件前 **4/211**、race 内 **0/211**、最终 **15/211**。唯一 union metadata_failed 的长尾样本对应 metadata/image 在 sniffer 中 0 条 want，证明 fast intake 下真正冷的内容通常尚未进 mesh；热/copycat 样本又被毫秒级 HTTP fallback 抢先。单 sniffer 结束 cache **255.95MiB**、RSS **597.4MiB**、累计 CPU **59.78s**。结论：不采纳 engine loopback wantsniff peering，也不做 2–3 sniffer 放大版；这不否定 wantsniff 作为普通 logsSubscribe baseline 的 L1 提前源，该问题由 Intake 单独评估。
 
 ## [R294 · RC.6 生产形 30 分钟原生对照](rounds/R294.md)
 
