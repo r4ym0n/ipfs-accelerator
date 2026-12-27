@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -170,6 +171,57 @@ func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fe
 	}
 }
 
+// classifyBlockShape reports pump-relevant shapes: token metadata JSON
+// (name/symbol/image string keys) or image magic bytes. Hot-peer scoring
+// uses this — pinata-fetchability alone is too weak, since general
+// indexers fetch plenty of pinata-hosted noise.
+func indexByteIn(b []byte, c byte) int {
+	for i, x := range b {
+		if x == c {
+			return i
+		}
+	}
+	return -1
+}
+
+func classifyBlockShape(b []byte) string {
+	trim := b
+	for len(trim) > 0 && (trim[0] == ' ' || trim[0] == '\n' || trim[0] == '\t' || trim[0] == '\r') {
+		trim = trim[1:]
+	}
+	if len(trim) > 0 && trim[0] != '{' && len(b) < 8192 {
+		// dag-pb wrapped small json: the payload sits inside protobuf bytes
+		if idx := indexByteIn(b, '{'); idx >= 0 && idx < 512 {
+			trim = b[idx:]
+		}
+	}
+	if len(trim) > 0 && trim[0] == '{' {
+		var o map[string]interface{}
+		if json.Unmarshal(trim, &o) == nil {
+			_, nok := o["name"].(string)
+			_, sok := o["symbol"].(string)
+			_, iok := o["image"].(string)
+			if nok && sok && iok {
+				return "pump_metadata"
+			}
+			return "json"
+		}
+	}
+	if len(b) > 4 && b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' {
+		return "image"
+	}
+	if len(b) > 2 && b[0] == 0xff && b[1] == 0xd8 {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "GIF8" {
+		return "image"
+	}
+	if len(b) > 4 && string(b[:4]) == "RIFF" {
+		return "image"
+	}
+	return "other"
+}
+
 func cidStringFromMH(mhhex string, codec uint64) string {
 	b, err := hex.DecodeString(mhhex)
 	if err != nil {
@@ -211,7 +263,7 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 		if cs == "" {
 			return
 		}
-		for gi, gw := range f.gateways {
+		for _, gw := range f.gateways {
 			url := strings.Replace(gw, "{cid}", cs, 1)
 			req, err := http.NewRequestWithContext(context.Background(), "GET", url, nil)
 			if err != nil {
@@ -247,8 +299,9 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			f.cache.put(mhhex, body)
 			f.stat("fetch_ok")
 			if f.scores != nil && peer != "" {
-				if gi == 0 {
-					// first gateway is the pinata trustless host: pump-relevant
+				shape := classifyBlockShape(body)
+				f.stat("shape_" + shape)
+				if shape == "pump_metadata" || shape == "image" {
 					f.scores.hit(peer)
 					if f.onHot != nil && f.scores.get(peer) >= 3 {
 						f.onHot(peer)
