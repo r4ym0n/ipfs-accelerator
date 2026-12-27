@@ -149,6 +149,8 @@ func (c *blockCache) size() (int, int) {
 type fetcher struct {
 	cache    *blockCache
 	inflight sync.Map
+	negmu    sync.Mutex
+	negcache map[string]time.Time
 	gateways []string
 	client   *http.Client
 	sem      chan struct{}
@@ -162,6 +164,7 @@ type fetcher struct {
 
 func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
 	return &fetcher{
+		negcache: map[string]time.Time{},
 		cache:    cache,
 		gateways: gateways,
 		client:   &http.Client{Timeout: 6 * time.Second},
@@ -304,12 +307,38 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	if _, ok := f.cache.get(mhhex); ok {
 		return
 	}
+	f.negmu.Lock()
+	negAt, neg := f.negcache[mhhex]
+	if neg && time.Since(negAt) > 2*time.Minute {
+		delete(f.negcache, mhhex)
+		neg = false
+	}
+	if len(f.negcache) > 20000 {
+		for k := range f.negcache {
+			delete(f.negcache, k)
+			if len(f.negcache) <= 10000 {
+				break
+			}
+		}
+	}
+	f.negmu.Unlock()
+	if neg {
+		return
+	}
 	if _, loaded := f.inflight.LoadOrStore(mhhex, struct{}{}); loaded {
 		return
 	}
 	f.sem <- struct{}{}
 	go func() {
-		defer func() { <-f.sem; f.inflight.Delete(mhhex) }()
+		defer func() {
+			<-f.sem
+			f.inflight.Delete(mhhex)
+			if _, ok := f.cache.get(mhhex); !ok {
+				f.negmu.Lock()
+				f.negcache[mhhex] = time.Now()
+				f.negmu.Unlock()
+			}
+		}()
 		// raw codec first: pump metadata/images are raw-leaf or dag-pb; the
 		// gateway path is multihash-keyed for trustless retrieval, so codec
 		// choice only shapes the URL, not what we verify.
