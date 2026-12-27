@@ -1638,3 +1638,12 @@ def test_path_image_uses_engine_pin_without_legacy_pin(tmp_path, monkeypatch):
     assert ("engine", CID) in calls
     wait = next(c for c in calls if c[0] == "wait")
     assert wait[1] and wait[2] is None and wait[3:] == (CID, args.pin_wait)
+
+
+def test_unixfs_path_ref_uses_gateway_canonical_escaping(monkeypatch):
+    monkeypatch.setenv("ENABLE_UNIXFS_PATHS", "1")
+    root = "QmUNLLsPACCz1vLxQVkXqqLX5R1X345qqfHbsf67hvA3Nn"
+    assert fetchd.image_path_ref("ipfs://" + root + "/logo%2Bdark.png") == "ipfs://" + root + "/logo+dark.png"
+    assert fetchd.image_path_ref("ipfs://" + root + "/logo dark.png") == "ipfs://" + root + "/logo%20dark.png"
+    assert fetchd.image_path_ref("ipfs://" + root + "/l'oiseau.png") == "ipfs://" + root + "/l%27oiseau.png"
+    assert fetchd.image_path_ref("ipfs://" + root + "/a,b;c=d@e:f$g&h.png") == "ipfs://" + root + "/a,b;c=d@e:f$g&h.png"
