@@ -44,9 +44,12 @@ def idle():
     # when the path is present.
     data_path = os.environ.get('FIELD_IDLE_STATVFS_PATH') or os.environ.get('FIELD_DATA_PATH') or '/data'
     try:
-        if os.path.exists(data_path):
-            if os.statvfs(data_path).f_bavail * os.statvfs(data_path).f_frsize < (2 << 30):
-                return False
+        try:
+            vfs = os.statvfs(data_path)
+        except FileNotFoundError:
+            vfs = None
+        if vfs is not None and vfs.f_bavail * vfs.f_frsize < (2 << 30):
+            return False
         port = int(os.environ.get('PORT') or os.environ.get('API_PORT', '18711'))
     except (OSError, ValueError):
         return False
