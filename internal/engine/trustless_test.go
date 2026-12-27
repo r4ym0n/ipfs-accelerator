@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,6 +128,157 @@ func TestWarmHTTPCarPublishesBeforeBodyCompletes(t *testing.T) {
 	out := <-answer
 	if out.err != nil || out.lane != "fallback-0-car" || len(out.bs) != 2 {
 		t.Fatalf("%v %s %d", out.err, out.lane, len(out.bs))
+	}
+}
+
+func TestWarmHTTPCarRejectsWrongBlockHash(t *testing.T) {
+	root, leaf := fileFixture(t, "car-image")
+	wrongLeaf, err := blocks.NewBlockWithCid([]byte("wrong-car-image"), leaf.Cid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := frame(t, root.Cid(), root, wrongLeaf)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car)
+	}))
+	defer srv.Close()
+	if bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false); err == nil || len(bs) != 0 {
+		t.Fatal("accepted CAR block with wrong bytes")
+	}
+}
+
+func TestUnionHarvestIgnoresUnrelatedAndOutOfOrderBlocks(t *testing.T) {
+	root, leaf := fileFixture(t, "union-image")
+	stray := dag.NewRawNode([]byte("valid-but-unrelated"))
+	u := newUnionHarvest(root.Cid(), maxBytes)
+	u.note("http", stray)
+	u.note("bitswap", leaf)
+	u.note("http", root)
+	select {
+	case <-u.done:
+	case <-time.After(time.Second):
+		t.Fatal("union did not complete")
+	}
+	bs, peer := u.result()
+	if len(bs) != 2 || peer != "union:bitswap+http" {
+		t.Fatalf("len=%d peer=%s", len(bs), peer)
+	}
+}
+
+func TestUnionHarvestLeavesSingleBlockDAGToTransportLane(t *testing.T) {
+	prefix, err := dag.PrefixForCidVersion(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := unixFSFileLeaf([]byte("single-block"), prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := blocks.NewBlockWithCid(node.RawData(), node.Cid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	union := newUnionHarvest(block.Cid(), 1<<20)
+	union.note("bitswap", block)
+	select {
+	case <-union.done:
+		t.Fatal("single-block DAG bypassed transport validation")
+	default:
+	}
+}
+
+func TestUnionHarvestActivatesNestedBlocksInOrder(t *testing.T) {
+	leaf := dag.NewRawNode([]byte("nested-union-leaf"))
+	innerFS := unixfs.NewFSNode(unixfs.TFile)
+	innerFS.AddBlockSize(uint64(len(leaf.RawData())))
+	innerData, err := innerFS.GetBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inner := dag.NodeWithData(innerData)
+	if err = inner.AddNodeLink("", leaf); err != nil {
+		t.Fatal(err)
+	}
+	rootFS := unixfs.NewFSNode(unixfs.TFile)
+	rootFS.AddBlockSize(uint64(len(leaf.RawData())))
+	rootData, err := rootFS.GetBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := dag.NodeWithData(rootData)
+	if err = root.AddNodeLink("", inner); err != nil {
+		t.Fatal(err)
+	}
+	u := newUnionHarvest(root.Cid(), maxBytes)
+	u.note("bitswap", leaf)
+	u.note("http", inner)
+	select {
+	case <-u.done:
+		t.Fatal("union completed before root")
+	default:
+	}
+	u.note("bitswap", root)
+	select {
+	case <-u.done:
+	case <-time.After(time.Second):
+		t.Fatal("nested union did not complete")
+	}
+	bs, _ := u.result()
+	if len(bs) != 3 {
+		t.Fatal(len(bs))
+	}
+}
+
+func TestRaceTransportsUnionsPartialHTTPAndBitswapBlocks(t *testing.T) {
+	parts := [][]byte{[]byte("first-union-part-0123456789"), []byte("second-union-part-0123456789")}
+	root, fixtureNodes := fixtureDAG(t, parts...)
+	links := root.Links()
+	if len(links) != 2 {
+		t.Fatal(len(links))
+	}
+	first := fixtureNodes.nodes[links[0].Cid]
+	second := fixtureNodes.nodes[links[1].Cid]
+	fixture := frame(t, root.Cid(), root, first, second)
+	rootEnd := bytes.Index(fixture.Car, root.RawData()) + len(root.RawData())
+	split := bytes.Index(fixture.Car[rootEnd:], first.RawData()) + rootEnd + len(first.RawData())
+	if split <= rootEnd {
+		t.Fatal("first leaf not found in CAR")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car[:split])
+		if flusher, ok := w.(http.Flusher); ok {
+			flusher.Flush()
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		_, _ = w.Write(fixture.Car[split:])
+	}))
+	defer srv.Close()
+	bit := func(ctx context.Context, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+		if err := publish(second); err != nil {
+			return nil, "", err
+		}
+		<-ctx.Done()
+		return nil, "", ctx.Err()
+	}
+	var published atomic.Int32
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	started := time.Now()
+	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv), "", false, root.Cid(), maxBytes, bit,
+		func(blocks.Block) error { published.Add(1); return nil })
+	if err != nil || peer != "union:bitswap+fallback-0-car" || len(bs) != 3 || published.Load() != 3 {
+		t.Fatalf("err=%v peer=%s len=%d published=%d", err, peer, len(bs), published.Load())
+	}
+	if time.Since(started) > 700*time.Millisecond {
+		t.Fatal("union waited for a complete transport lane")
 	}
 }
 

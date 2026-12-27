@@ -52,11 +52,15 @@ func TestValidateBeforeWrite(t *testing.T) {
 	}
 	wrong := good
 	wrong.CID = extra.Cid().String()
+	wrongLeaf, err := blocks.NewBlockWithCid([]byte("wrong-bytes"), leaf.Cid())
+	if err != nil {
+		t.Fatal(err)
+	}
 	bad := good
 	bad.Car = bytes.Clone(good.Car)
 	bad.Car[len(bad.Car)-1] ^= 1
 	for name, j := range map[string]job{
-		"wrong root": wrong, "damaged": bad, "missing": frame(t, root.Cid(), root),
+		"wrong root": wrong, "wrong leaf hash": frame(t, root.Cid(), root, wrongLeaf), "damaged": bad, "missing": frame(t, root.Cid(), root),
 		"extra": frame(t, root.Cid(), root, leaf, extra), "absent root": frame(t, root.Cid(), leaf),
 		"too large": {CID: root.Cid().String(), Car: make([]byte, maxBytes+65537)},
 	} {

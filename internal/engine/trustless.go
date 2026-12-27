@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -220,6 +221,16 @@ func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bo
 }
 
 func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstream string, allUpstreams bool, publish ...func(blocks.Block) error) ([]blocks.Block, string, error) {
+	plain := firstBlockPublisher(publish)
+	return r.fetchTagged(ctx, root, limit, upstream, allUpstreams, func(_ string, b blocks.Block) error {
+		if plain == nil {
+			return nil
+		}
+		return plain(b)
+	})
+}
+
+func (r *warmHTTPRace) fetchTagged(ctx context.Context, root cid.Cid, limit int, upstream string, allUpstreams bool, publish func(string, blocks.Block) error) ([]blocks.Block, string, error) {
 	candidates := r.candidates(root, upstream, allUpstreams)
 	if len(candidates) == 0 {
 		return nil, "", errors.New("no_trustless_source")
@@ -229,7 +240,12 @@ func (r *warmHTTPRace) fetch(ctx context.Context, root cid.Cid, limit int, upstr
 	answers := make(chan warmHTTPResult, len(candidates))
 	for _, candidate := range candidates {
 		candidate := candidate
-		go func() { answers <- r.fetchCandidate(ctx, candidate, root, limit, firstBlockPublisher(publish)) }()
+		go func() {
+			lane := candidate.name + "-" + candidate.mode
+			answers <- r.fetchCandidate(ctx, candidate, root, limit, func(b blocks.Block) error {
+				return publish(lane, b)
+			})
+		}()
 	}
 	errs := make([]error, 0, len(candidates))
 	for range candidates {
@@ -866,15 +882,145 @@ type transportOutcome struct {
 
 type bitswapFetch func(context.Context, func(blocks.Block) error) ([]blocks.Block, string, error)
 
+// unionHarvest validates blocks as either transport publishes them. CAR and
+// Bitswap often cover complementary prefixes while they race; waiting for one
+// complete lane discards that overlap. Callers may only note blocks whose hash
+// the transport has already verified. Membership is proven from the verified
+// root before a child joins the union, so speculative readd leaves from a
+// non-matching HTTP body cannot poison validation.
+type unionHarvest struct {
+	root         cid.Cid
+	limit        int
+	mu           sync.Mutex
+	members      map[cid.Cid]bool
+	pending      []unionPendingBlock
+	found        map[cid.Cid]blocks.Block
+	expected     int
+	contributors map[string]bool
+	ordered      []blocks.Block
+	complete     bool
+	done         chan struct{}
+}
+
+type unionPendingBlock struct {
+	source string
+	block  blocks.Block
+}
+
+func newUnionHarvest(root cid.Cid, limit int) *unionHarvest {
+	return &unionHarvest{
+		root:         root,
+		limit:        limit,
+		members:      map[cid.Cid]bool{root: true},
+		found:        map[cid.Cid]blocks.Block{},
+		expected:     1,
+		contributors: map[string]bool{},
+		done:         make(chan struct{}),
+	}
+}
+
+func (u *unionHarvest) activateLocked(item unionPendingBlock) (bool, error) {
+	c := item.block.Cid()
+	if !u.members[c] {
+		return false, nil
+	}
+	if c.Type() == cid.DagProtobuf {
+		nd, err := dag.DecodeProtobuf(item.block.RawData())
+		if err != nil {
+			return false, err
+		}
+		fs, err := unixfs.FSNodeFromBytes(nd.Data())
+		if err != nil || (fs.Type() != unixfs.TFile && fs.Type() != unixfs.TRaw) || fs.FileSize() > uint64(u.limit) || len(nd.Links()) > 64 {
+			return false, errors.New("unsupported file")
+		}
+		for _, link := range nd.Links() {
+			if !u.members[link.Cid] {
+				u.members[link.Cid] = true
+				u.expected++
+			}
+		}
+	}
+	u.found[c] = item.block
+	u.contributors[item.source] = true
+	return true, nil
+}
+
+func (u *unionHarvest) note(source string, b blocks.Block) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.complete {
+		return
+	}
+	active, err := u.activateLocked(unionPendingBlock{source: source, block: b})
+	if err != nil {
+		return
+	}
+	if !active {
+		u.pending = append(u.pending, unionPendingBlock{source: source, block: b})
+		return
+	}
+	for progress := true; progress && len(u.pending) > 0; {
+		progress = false
+		rest := u.pending[:0]
+		for _, item := range u.pending {
+			active, err := u.activateLocked(item)
+			if err != nil {
+				continue
+			}
+			if active {
+				progress = true
+			} else {
+				rest = append(rest, item)
+			}
+		}
+		u.pending = rest
+	}
+	if len(u.found) != u.expected || u.expected == 1 {
+		return
+	}
+	ordered, err := validateLimit(u.root, u.found, u.limit)
+	if err != nil {
+		return
+	}
+	u.ordered = ordered
+	u.complete = true
+	close(u.done)
+}
+
+func (u *unionHarvest) result() ([]blocks.Block, string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var parts []string
+	if u.contributors["bitswap"] {
+		parts = append(parts, "bitswap")
+	}
+	var httpLanes []string
+	for name := range u.contributors {
+		if name != "bitswap" {
+			httpLanes = append(httpLanes, name)
+		}
+	}
+	sort.Strings(httpLanes)
+	parts = append(parts, httpLanes...)
+	return u.ordered, "union:" + strings.Join(parts, "+")
+}
+
 // raceTransports starts configured trustless HTTP lanes beside Bitswap. Both
-// sides publish through one deduplicated writer; partial verified Bitswap
-// blocks already written remain useful even when a complete HTTP DAG wins.
+// sides publish through one deduplicated writer. Multi-block DAGs also enter a
+// membership-checked union, so complementary verified blocks from the loser
+// still shorten the critical path instead of only becoming writeback overlap.
 func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allUpstreams bool, root cid.Cid, limit int, bit bitswapFetch, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var union *unionHarvest
+	var unionDone <-chan struct{}
+	if root.Type() == cid.DagProtobuf {
+		union = newUnionHarvest(root, limit)
+		unionDone = union.done
+	}
 	var mu sync.Mutex
 	published := map[cid.Cid]bool{}
-	publishOnce := func(b blocks.Block) error {
+	publishOnce := func(source string, b blocks.Block) error {
 		mu.Lock()
 		if published[b.Cid()] {
 			mu.Unlock()
@@ -882,7 +1028,13 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allU
 		}
 		published[b.Cid()] = true
 		mu.Unlock()
-		return publish(b)
+		if err := publish(b); err != nil {
+			return err
+		}
+		if union != nil {
+			union.note(source, b)
+		}
+		return nil
 	}
 	lanes := 1
 	if tr != nil && tr.enabled && len(tr.candidates(root, upstream, allUpstreams)) > 0 {
@@ -890,15 +1042,15 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allU
 	}
 	answers := make(chan transportOutcome, lanes)
 	go func() {
-		bs, peer, err := bit(raceCtx, publishOnce)
+		bs, peer, err := bit(raceCtx, func(b blocks.Block) error { return publishOnce("bitswap", b) })
 		answers <- transportOutcome{blocks: bs, peer: peer, err: err}
 	}()
 	if lanes == 2 {
 		go func() {
-			bs, lane, err := tr.fetch(raceCtx, root, limit, upstream, allUpstreams, publishOnce)
+			bs, lane, err := tr.fetchTagged(raceCtx, root, limit, upstream, allUpstreams, func(source string, b blocks.Block) error { return publishOnce(source, b) })
 			if err == nil {
 				for _, b := range bs {
-					if err = publishOnce(b); err != nil {
+					if err = publishOnce(lane, b); err != nil {
 						break
 					}
 				}
@@ -907,13 +1059,20 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allU
 		}()
 	}
 	errs := make([]error, 0, lanes)
-	for range lanes {
-		outcome := <-answers
-		if outcome.err == nil {
+	for finished := 0; finished < lanes; {
+		select {
+		case outcome := <-answers:
+			finished++
+			if outcome.err == nil {
+				cancel()
+				return outcome.blocks, outcome.peer, nil
+			}
+			errs = append(errs, outcome.err)
+		case <-unionDone:
 			cancel()
-			return outcome.blocks, outcome.peer, nil
+			blocks, peer := union.result()
+			return blocks, peer, nil
 		}
-		errs = append(errs, outcome.err)
 	}
 	return nil, "", errors.Join(errs...)
 }
