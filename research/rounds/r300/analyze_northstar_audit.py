@@ -13,6 +13,16 @@ def pct(values, q):
     return round(values[min(len(values) - 1, int(len(values) * q))], 2)
 
 
+def wilson_lower(success, total, z=1.959964):
+    if not total:
+        return None
+    phat = success / total
+    denom = 1 + z * z / total
+    center = (phat + z * z / (2 * total)) / denom
+    margin = z * ((phat * (1 - phat) / total + z * z / (4 * total * total)) ** .5) / denom
+    return round(center - margin, 6)
+
+
 def summarize(rows):
     races = [x for x in rows if x.get("kind") == "race"]
     audits = {x.get("metadata_cid"): x for x in rows if x.get("kind") == "audit"}
@@ -53,6 +63,7 @@ def summarize(rows):
         "valid_ipfs_denominator": len(valid),
         "success_5s": len(success),
         "success_5s_rate": round(len(success) / len(valid), 6) if valid else None,
+        "success_5s_rate_wilson95_lower": wilson_lower(len(success), len(valid)),
         "errors": len(errors),
         "error_rate": round(len(errors) / len(valid), 6) if valid else None,
         "status_counts": dict(sorted(statuses.items())),
@@ -79,10 +90,16 @@ def main():
     for path in sys.argv[1:]:
         for line in open(path, errors="replace"):
             try:
-                rows.append(json.loads(line))
+                row = json.loads(line)
+                row["source_file"] = path
+                rows.append(row)
             except ValueError:
                 pass
-    print(json.dumps(summarize(rows), indent=2, sort_keys=True))
+    out = summarize(rows)
+    out["windows"] = {}
+    for source in sorted(set(x.get("source_file") for x in rows)):
+        out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source])
+    print(json.dumps(out, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
