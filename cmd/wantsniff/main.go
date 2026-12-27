@@ -8,22 +8,22 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
 
-	msgio "github.com/libp2p/go-msgio"
-	cid "github.com/ipfs/go-cid"
 	pb "github.com/ipfs/boxo/bitswap/message/pb"
+	cid "github.com/ipfs/go-cid"
 	logging "github.com/ipfs/go-log/v2"
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	msgio "github.com/libp2p/go-msgio"
 	"github.com/multiformats/go-multihash"
 	"google.golang.org/protobuf/proto"
 )
