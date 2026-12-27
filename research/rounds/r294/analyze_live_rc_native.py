@@ -340,6 +340,20 @@ def analyze(events_path, engine_log_path=None):
                 })
         out["speculative_writeback_overlaps"] = overlaps
         out["speculative_overlap_count"] = len(overlaps)
+        overlap_tokens = {x["token"] for x in overlaps}
+        ov, non = [], []
+        for race, nms, ams in both:
+            (ov if race.get("token") in overlap_tokens else non).append((nms, ams))
+        def effect(rows):
+            deltas = [n - a for n, a in rows]
+            return {
+                "count": len(rows),
+                "native_p50": percentile([n for n, _ in rows], .5),
+                "accelerator_p50": percentile([a for _, a in rows], .5),
+                "delta_p50": percentile(deltas, .5),
+                "accelerator_le_50ms": sum(a <= 50 for _, a in rows),
+            }
+        out["speculative_overlap_effect"] = {"overlap": effect(ov), "no_overlap": effect(non)}
     start, end = snapshots(rows)
     out["cost_delta"] = usage_delta(start, end)
     return out
