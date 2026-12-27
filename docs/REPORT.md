@@ -982,6 +982,11 @@ entries 作轮询输入。
 
 2026-12-27 UTC。v21 instrumentation（conn 事件+分钟级 stats）现场捕获完整衰减周期+受控重启实验：手动重启实例 6 秒内 want 恢复，对照实例持续归零 10+ 分钟——**衰减是 bot 侧按身份逐 peer 降权 evict 出 bitswap 广播会话，传输腐化假设死亡**（衰减后连接 churn 活跃、hot seed 重连成功、entries 渐进归零 8 分钟时标）。机制量化：bitswap 连接寿命中位 31 秒、我们 fast-serve 应答率仅 0.5-1%（6 haves/min vs 1000 wants/min，served_blocks=0）——对 bot 是纯索取 peer，降权是理性行为；重启有效因为 fleet 身份每次随机重生成。watchdog 失效根因：衰减留细流非零沉默。修复：rate-based watchdog（连续 2 分钟 <30 entries/min 退出重启）+ DontHave 响应 A/B 实验（一半实例每个 want 都给响应测对端评分改善）。
 
+## [R303 · DHT provider 记录链前发布实证与拦截网格成本模型](rounds/R303.md)
+
+2026-12-27 UTC。DHT 探针直连测量 463 个新鲜 pump mint 的 provider 记录可见时机：**463/463 命中零超时，链事件后 lag p50 433ms/p90 1133ms，96.8% 在 2 秒内可见**——Amino PUT 传播需数秒，此分布只有在链前（pin 完成=上传时刻）发布才可能，**被动预链 CID 载体实证存在且唯一**（不依赖商务关系）。拦截网格成本模型：覆盖率≈1-(1-f)^20，500 轻量节点在 50k 全网假设下约 18%（不确定区间 2-3 倍，全网规模未实测）。决定：列二期候选暂不投入——upload-hint 商务路径严格占优，网格投入前须先实测全网规模；与链侧 intake 互补关系明确（链侧管全部 mint 秒级提前，网格管部分 mint 分钟级提前）。
+
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
