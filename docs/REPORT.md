@@ -977,6 +977,11 @@ entries 作轮询输入。
 
 2026-12-27 UTC。78 分钟长窗（13181 行/1396 matched mints）验证链侧 CID 获取领先的多窗稳定性：三个完整 15 分钟子窗 ≥500ms 占比 82.6%/86.4%/91.5%，全窗汇总 **p50 2453ms、p90 5619ms、≥500ms 占 85.0%、覆盖率 100%、零负例**——R299 的 81.9% 非单窗侥幸。分母拆分：pump 84.7% vs 非 pump 85.5% 几乎无差（链侧通道平台中立，相对被动 want 通道非 pump 覆盖 13.5% 的结构性优势），分母口径决策对链侧路径不再敏感。image CID 口径直接测量（accelerated vs public-ws arm 661 对）：p50 2326ms/≥500ms 78.8%，负例 8.8% 全为 fetch 噪声臂差（metadata 口径零负例）。生产 smoke 确认：`INTAKE_SOLANA_LOGS_WSS_ENDPOINT` 指向 helius 后 solana-helius-logs-ws source 端到端 admission→prewarm→image ok 链路工作，落地=纯配置。附带修复 fetchd 独立运行时的 source_startup NameError（生产 field 路径不受影响）。
 
+
+## [R302 · want fleet 衰减根因取证：bot 逐 peer 降权确认，rate-based watchdog 修复](rounds/R302.md)
+
+2026-12-27 UTC。v21 instrumentation（conn 事件+分钟级 stats）现场捕获完整衰减周期+受控重启实验：手动重启实例 6 秒内 want 恢复，对照实例持续归零 10+ 分钟——**衰减是 bot 侧按身份逐 peer 降权 evict 出 bitswap 广播会话，传输腐化假设死亡**（衰减后连接 churn 活跃、hot seed 重连成功、entries 渐进归零 8 分钟时标）。机制量化：bitswap 连接寿命中位 31 秒、我们 fast-serve 应答率仅 0.5-1%（6 haves/min vs 1000 wants/min，served_blocks=0）——对 bot 是纯索取 peer，降权是理性行为；重启有效因为 fleet 身份每次随机重生成。watchdog 失效根因：衰减留细流非零沉默。修复：rate-based watchdog（连续 2 分钟 <30 entries/min 退出重启）+ DontHave 响应 A/B 实验（一半实例每个 want 都给响应测对端评分改善）。
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
