@@ -233,6 +233,23 @@ def analyze(events_path):
         "native_faster": sum(1 for x in deltas if x < 0),
         "equal": sum(1 for x in deltas if x == 0),
     }
+    large = []
+    for race, nms, ams in both:
+        n = (race.get("arms") or {}).get("native") or {}
+        a = (race.get("arms") or {}).get("accelerator") or {}
+        size = max(int((n.get("image") or {}).get("bytes") or 0), int((a.get("image") or {}).get("bytes") or 0))
+        if size >= 1024 * 1024:
+            large.append((size, nms, ams))
+    large_deltas = [n - a for _, n, a in large]
+    out["large_image_pairs"] = {
+        "count": len(large),
+        "bytes_p50": percentile([x[0] for x in large], .5),
+        "native_ready_ms": {"p50": percentile([x[1] for x in large], .5), "p95": percentile([x[1] for x in large], .95)},
+        "accelerator_ready_ms": {"p50": percentile([x[2] for x in large], .5), "p95": percentile([x[2] for x in large], .95)},
+        "delta_native_minus_accelerator_ms": {"p50": percentile(large_deltas, .5), "mean": mean(large_deltas)},
+        "accelerator_faster": sum(1 for x in large_deltas if x > 0),
+        "native_faster": sum(1 for x in large_deltas if x < 0),
+    }
     out["digest_conflicts"] = conflicts
     out["accelerator_strict_rescues"] = acc_rescues
     out["native_strict_rescues"] = native_faster_unique
