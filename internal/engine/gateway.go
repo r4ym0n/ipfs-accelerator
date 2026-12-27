@@ -470,6 +470,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 					out.winner = "filebase"
 				} else if strings.HasPrefix(f.peer, "http:upstream") {
 					out.winner = "upstream"
+				} else if strings.HasPrefix(f.peer, "union:") {
+					out.winner = "union"
 				}
 				if out.state == "recent" {
 					out.winner = "cache"

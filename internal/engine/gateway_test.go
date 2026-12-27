@@ -382,8 +382,9 @@ func TestGatewayLargeDAG(t *testing.T) {
 
 func TestGatewayWinnerReflectsTrustlessHTTPLane(t *testing.T) {
 	for peer, want := range map[string]string{
-		"http:fallback-0-car": "filebase",
-		"http:upstream-readd": "upstream",
+		"http:fallback-0-car":          "filebase",
+		"http:upstream-readd":          "upstream",
+		"union:bitswap+fallback-0-car": "union",
 	} {
 		b := dag.NewRawNode([]byte("lane"))
 		up := httptest.NewServer(http.NotFoundHandler())
