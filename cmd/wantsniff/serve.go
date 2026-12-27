@@ -7,6 +7,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -205,7 +206,7 @@ func extractImageCID(b []byte) string {
 		b = b[idx:]
 	}
 	var o map[string]interface{}
-	if json.Unmarshal(b, &o) != nil {
+	if decodeFirstJSON(b, &o) != nil {
 		return ""
 	}
 	img, _ := o["image"].(string)
@@ -229,6 +230,16 @@ func extractImageCID(b []byte) string {
 		return ""
 	}
 	return img
+}
+
+// decodeFirstJSON unmarshals the first JSON object in b, tolerating
+// trailing bytes. dag-pb UnixFS file nodes wrap the payload in a protobuf
+// envelope whose filesize field trails the JSON — strict json.Unmarshal
+// rejects the trailing bytes, which made every v0/dag-pb-wrapped pump
+// metadata block unclassifiable (R293: 0/148 v0 converted vs 65/72 raw).
+func decodeFirstJSON(b []byte, o *map[string]interface{}) error {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	return dec.Decode(o)
 }
 
 // validatedEmit carries a pump-validated sighting downstream: the sniffer
@@ -273,7 +284,7 @@ func classifyBlockShape(b []byte) string {
 	}
 	if len(trim) > 0 && trim[0] == '{' {
 		var o map[string]interface{}
-		if json.Unmarshal(trim, &o) == nil {
+		if decodeFirstJSON(trim, &o) == nil {
 			_, nok := o["name"].(string)
 			_, sok := o["symbol"].(string)
 			_, iok := o["image"].(string)
