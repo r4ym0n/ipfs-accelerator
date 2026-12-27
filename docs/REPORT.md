@@ -961,3 +961,8 @@ entries 作轮询输入。
 ## [R295 · dag-pb 修复验证与限流覆盖塌陷](rounds/R295.md)
 
 2026-12-27 UTC。16 实例 v17 fleet（dag-pb 分类修复）900 秒同窗：**sighted→validated 转化率 80.0%（128/160），对比 R293 的 29.5%——修复在规模上确认**。但同时覆盖塌陷：want 体量 22695→7578（3 倍下降）、sighting 早于 T0 比例 70%→21%、北极星 intake 上界 45.6%→18.8%。机制：修复成功使每验证触发 image 投机预取+dag-pb 子块扇出，单 IP 对 pinata 约 187 次/秒持续，单实例 40 分钟 1589 次 429，fetch_miss 加速，fast-serve 失能 → bot 广播集剔除。另测结构性结论：want 通道对 public T0 领先预算 p50 仅 125ms、>5s 仅 11.4%——被动通道即使完美转化也无法独立支撑 90%@500ms，upload-hint 分钟级领先是唯一结构路径，被动通道价值在 T0 附近 error budget 压缩。下一杠杆：429 感知退避（PR #129）+ fleet 内块共享评估。
+
+## [R297 · 覆盖恢复验证：429 压垮式下降与被动通道结构上限](rounds/R297.md)
+
+2026-12-27 UTC。16 实例 v20 fleet（429 退避 + 冷分区 + strikes 衰减）900 秒同窗：239 mints/236 paired。**两个成功标准达成**：want 体量 67234 行/103 peers（超 R293 的 22695/99，恢复并超越），sighted→validated 转化率 **89.4%（161/180）**；pinata 429 单实例 1589→**29**（55 倍下降），cold_partition_skip=27110 确认噪声全 fleet 仅取一次。覆盖恢复：metadata sighting 早于 T0 68.2%、≥500ms 45.3%（lead p50 1415ms），image sighting 覆盖 49.8%。但北极星 intake 上界仍仅 **12.4%**（pre-T0 7.3% + T0+5s 5.2%）——瓶颈已不是转化/覆盖而是到达时间结构：sighting 领先 p50 1.4s vs 验证 lag p50 20s（复制滞后），pre-T0 validated 对多数 mint 算术上不可能；未覆盖 v0_dagpb 倾斜 3.3 倍。合并 R298 负结果（downloader 接近结构化上限）后结论：**剩余长尾主杠杆只剩上传侧可见性**，upload-hint 成唯一主战线。
+
