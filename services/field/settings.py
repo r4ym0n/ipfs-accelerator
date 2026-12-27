@@ -166,7 +166,12 @@ def config():
             ('INTAKE_UNBOUND_DEDUPE_SECONDS', 0, 3600, 60),
             ('INTAKE_UNBOUND_DEDUPE_ENTRIES', 1, 100000, 10000),
             ('INTAKE_UNBOUND_RATE_PER_SEC', 0, 1000, 8),
-            ('INTAKE_UNBOUND_BURST', 1, 1000, 16)]:
+            ('INTAKE_UNBOUND_BURST', 1, 1000, 16),
+            ('INTAKE_IPNI_BACKFILL_ADS', 1, 64, 24),
+            ('INTAKE_IPNI_PROBE_WORKERS', 1, 64, 24),
+            ('INTAKE_IPNI_PROBE_RATE_PER_SEC', 1, 100, 32),
+            ('INTAKE_IPNI_PROBE_QUEUE_ENTRIES', 128, 100000, 32768),
+            ('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 1024, 1000000, 100000)]:
         try:
             raw = os.getenv(field, str(default))
             if not re.fullmatch(r'[+-]?[0-9]+', raw):
@@ -176,7 +181,8 @@ def config():
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
     for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW', 'ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
-                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED'):
+                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED',
+                 'INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
