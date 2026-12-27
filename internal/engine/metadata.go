@@ -46,6 +46,8 @@ func logoRoot(b blocks.Block) cid.Cid {
 		key = u.Host
 	case (u.Scheme == "https" || u.Scheme == "http") && u.Host != "" && strings.HasPrefix(u.Path, "/ipfs/"):
 		key = strings.TrimPrefix(u.Path, "/ipfs/")
+	case u.Scheme == "" && u.Host == "":
+		key = strings.TrimPrefix(u.Path, "/ipfs/")
 	default:
 		return cid.Undef
 	}
