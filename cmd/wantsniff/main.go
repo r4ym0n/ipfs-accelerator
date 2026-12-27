@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -275,11 +276,49 @@ func main() {
 	}
 
 	maxPeers := envInt("WANTSNIFF_MAX_PEERS", 900)
+	// hot peer seedlist: the pump indexer bot population is small and
+	// enumerable, and coverage per instance is a connection lottery. Seeded
+	// peers are resolved through the DHT and dialed until connected, then
+	// protected; combined with fast-serve reciprocity this removes most of
+	// the per-instance coverage variance.
+	hotSeeds := []peer.ID{}
+	for _, pidstr := range strings.Split(os.Getenv("WANTSNIFF_HOT_PEERS"), ",") {
+		pidstr = strings.TrimSpace(pidstr)
+		if pidstr == "" {
+			continue
+		}
+		if id, err := peer.Decode(pidstr); err == nil {
+			hotSeeds = append(hotSeeds, id)
+		}
+	}
 	go func() {
 		for {
 			time.Sleep(30 * time.Second)
 			if kad == nil {
 				continue
+			}
+			for _, id := range hotSeeds {
+				if host.Network().Connectedness(id) == network.Connected {
+					host.ConnManager().Protect(id, "hot-seed")
+					if addrs := host.Peerstore().Addrs(id); len(addrs) > 0 {
+						hotAddrs.Store(id.String(), addrs)
+					}
+					continue
+				}
+				go func(id peer.ID) {
+					ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
+					ai, err := kad.FindPeer(ctx2, id)
+					cancel()
+					if err != nil || len(ai.Addrs) == 0 {
+						return
+					}
+					ctx3, cancel3 := context.WithTimeout(ctx, 10*time.Second)
+					if err := host.Connect(ctx3, ai); err == nil {
+						printErr("hot seed connected: " + id.String())
+						host.ConnManager().Protect(id, "hot-seed")
+					}
+					cancel3()
+				}(id)
 			}
 			for _, p := range kad.RoutingTable().ListPeers() {
 				if host.Network().Connectedness(p) != network.Connected {
