@@ -333,6 +333,7 @@ func main() {
 	lastWant.Store(time.Now())
 	go func() {
 		started := time.Now()
+		prevEntries := wantEntries.Load()
 		for {
 			time.Sleep(30 * time.Second)
 			if time.Since(started) < 6*time.Minute {
@@ -347,16 +348,22 @@ func main() {
 			}
 			// rate-based decay detection: bot-side eviction leaves a trickle of
 			// entries instead of total silence, so the stale check above never
-			// fires on the real decay mode. Healthy instances see hundreds of
-			// entries per minute; two consecutive minutes below threshold = deaf.
+			// fires on the real decay mode. The rate is computed locally from
+			// wantEntries deltas per check rather than read from the stats
+			// goroutine, which has been observed to wedge in production while
+			// the rest of the process stayed alive. Four consecutive low 30s
+			// samples = two sustained minutes below threshold.
 			threshold := int64(envInt("WANTSNIFF_WATCHDOG_MIN_ENTRIES_PER_MIN", 30))
-			if peers >= 3 && statsMinuteEntries.Load() < threshold {
+			cur := wantEntries.Load()
+			perMin := (cur - prevEntries) * 2
+			prevEntries = cur
+			if peers >= 3 && perMin < threshold {
 				lowMinutes.Add(1)
 			} else {
 				lowMinutes.Store(0)
 			}
-			if lowMinutes.Load() >= 2 {
-				printErr(fmt.Sprintf("watchdog: want entry rate %d/min below %d with %d peers connected, exiting for restart", statsMinuteEntries.Load(), threshold, peers))
+			if lowMinutes.Load() >= 4 {
+				printErr(fmt.Sprintf("watchdog: want entry rate %d/min below %d with %d peers connected, exiting for restart", perMin, threshold, peers))
 				os.Exit(2)
 			}
 		}
