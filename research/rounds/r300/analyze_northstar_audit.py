@@ -2,6 +2,7 @@
 """Summarize R300 metadata-CID north-star audit events."""
 import argparse
 import collections
+import datetime as dt
 import json
 import statistics
 
@@ -45,6 +46,27 @@ def preheat_rows(paths):
                 cur["failures"].append({"attempt": row.get("attempt"), "reason": row.get("reason"),
                                         "meta_ms": row.get("meta_ms"), "image_stage_ms": row.get("image_stage_ms")})
     return out
+
+
+def heartbeat_stats(paths):
+    times = []
+    for path in paths or []:
+        for line in open(path, errors="replace"):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("event") != "heartbeat":
+                continue
+            try:
+                times.append(dt.datetime.fromisoformat(str(row.get("at") or "").replace("Z", "+00:00")).timestamp())
+            except ValueError:
+                pass
+    times.sort()
+    gaps = [round(b - a, 3) for a, b in zip(times, times[1:])]
+    large = [x for x in gaps if x >= 120]
+    return {"heartbeat_rows": len(times), "heartbeat_gap_max_s": max(gaps) if gaps else 0,
+            "heartbeat_gaps_over_120s": len(large), "suspected_vm_sleep": bool(large)}
 
 
 def number(row, key):
@@ -177,6 +199,27 @@ def main():
     out["windows"] = {}
     for source in sorted(set(x.get("source_file") for x in rows)):
         out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source])
+        log = (dict(zip(args.events, args.fetchd_log)).get(source) if args.fetchd_log else None)
+        if log:
+            out["windows"][source].update(heartbeat_stats([log]))
+    windows = list(out["windows"].values())
+    if len(windows) > 1:
+        out["duplicates"] = sum(x.get("duplicates") or 0 for x in windows)
+        out["submitted"] = sum(x.get("submitted") or 0 for x in windows)
+        out["healthy"] = all(x.get("healthy") for x in windows)
+        out["bad"] = {source: window.get("bad") for source, window in out["windows"].items() if window.get("bad")}
+        costs = {}
+        for window in windows:
+            for name, row in (window.get("costs") or {}).items():
+                cur = costs.setdefault(name, {"cpu_s": 0.0, "rss_kib_end": 0})
+                cur["cpu_s"] += number(row, "cpu_s")
+                cur["rss_kib_end"] = max(cur["rss_kib_end"], int(number(row, "rss_kib_end")))
+                for key in ("libp2p_in_bytes", "libp2p_out_bytes"):
+                    if key in row:
+                        cur[key] = cur.get(key, 0) + int(number(row, key))
+        for row in costs.values():
+            row["cpu_s"] = round(row["cpu_s"], 3)
+        out["costs"] = costs
     print(json.dumps(out, indent=2, sort_keys=True))
 
 
