@@ -81,7 +81,7 @@ def post_task(sock, cid):
     return row
 
 
-def sample(binary, cid, gateway, work):
+def sample(binary, cid, gateway, work, restart=True):
     work = pathlib.Path(work)
     kubo = kubo_log = None
     engine = engine_log = None
@@ -91,10 +91,11 @@ def sample(binary, cid, gateway, work):
         warm = post_task(sock, cid)
         if warm.get('http_status') != 200:
             raise RuntimeError('warm failed: ' + json.dumps(warm, sort_keys=True))
-        stop(engine, engine_log)
-        engine = engine_log = None
-        time.sleep(0.05)
-        engine, engine_log, sock = start_engine(binary, work, rpc_port, 'engine2.sock', gateway)
+        if restart:
+            stop(engine, engine_log)
+            engine = engine_log = None
+            time.sleep(0.05)
+            engine, engine_log, sock = start_engine(binary, work, rpc_port, 'engine2.sock', gateway)
         repeat = post_task(sock, cid)
         return {'warm': warm, 'repeat': repeat}
     finally:
@@ -113,6 +114,7 @@ def main():
     ap.add_argument('--pairs', type=int, default=6)
     ap.add_argument('--chunk-delay-ms', type=int, default=2)
     ap.add_argument('--out', default=str(ROOT / 'runs/r286/local-lane.json'))
+    ap.add_argument('--no-restart', action='store_true')
     args = ap.parse_args()
     body = pathlib.Path(args.body_file).read_bytes()
     upstream = mod.ThrottledUpstream(args.cid, body, chunk_delay_ms=args.chunk_delay_ms)
@@ -128,7 +130,7 @@ def main():
                     one = pathlib.Path(tmp) / f'{i}-{arm}'
                     one.mkdir()
                     try:
-                        pair[arm] = sample(binary, args.cid, gateway, one)
+                        pair[arm] = sample(binary, args.cid, gateway, one, restart=not args.no_restart)
                     except Exception as exc:
                         pair[arm] = {'error': str(exc)}
                     print(json.dumps({'pair': i, 'arm': arm, 'result': pair[arm]}, sort_keys=True), flush=True)

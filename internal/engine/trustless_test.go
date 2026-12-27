@@ -535,6 +535,29 @@ func TestFetchLocalKuboMultiBlockV0(t *testing.T) {
 	}
 }
 
+func TestFetchNetworkKuboOmitsOffline(t *testing.T) {
+	body := []byte("network-raw")
+	root := dag.NewRawNode(body).Cid()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v0/block/get" || r.URL.Query().Get("arg") != root.String() || r.URL.Query().Has("offline") {
+			http.Error(w, "unexpected", 404)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	stats := newHTTPTransferStats()
+	ctx := withHTTPTransferStats(context.Background(), stats)
+	bs, lane, err := fetchNetworkKubo(ctx, srv.Client(), srv.URL, root, len(body), nil)
+	if err != nil || lane != "kubo-network" || len(bs) != 1 || !bytes.Equal(bs[0].RawData(), body) {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+	row := stats.Snapshot()["kubo-network"]
+	if row.Requests != 1 || row.PayloadBytes != int64(len(body)) {
+		t.Fatalf("%+v", row)
+	}
+}
+
 func TestFetchLocalKuboMiss(t *testing.T) {
 	root := dag.NewRawNode([]byte("missing")).Cid()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

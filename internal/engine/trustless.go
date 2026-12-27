@@ -959,16 +959,27 @@ func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []by
 	return nil, errors.New("readd_mismatch")
 }
 
-// fetchLocalKubo races the already-written local repository without allowing
-// Kubo to use the network. raw roots are exact block reads; dag-pb files use an
-// offline cat byte stream plus the same deterministic UnixFS reconstruction as
-// plain gateway responses. A layout the standard importer cannot reproduce is
-// simply a local miss and leaves the external lanes running.
-func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+// fetchKubo retrieves through the colocated Kubo API. Offline mode races the
+// already-written local repository; online mode additionally lets Kubo use its
+// own Bitswap/provider discovery as an independent network lane. raw roots are
+// exact block reads; dag-pb files use a cat byte stream plus the same
+// deterministic UnixFS reconstruction as plain gateway responses. A layout the
+// standard importer cannot reproduce is simply a miss and leaves the other
+// lanes running.
+func fetchKubo(ctx context.Context, cl *http.Client, base string, root cid.Cid, limit int, publish func(blocks.Block) error, offline bool) ([]blocks.Block, string, error) {
 	if cl == nil || base == "" {
 		return nil, "", errors.New("local Kubo unavailable")
 	}
-	query := url.Values{"arg": {root.String()}, "offline": {"true"}}
+	lane := "kubo-network"
+	query := url.Values{"arg": {root.String()}}
+	if offline {
+		lane = "kubo-local"
+		query.Set("offline", "true")
+	}
+	stats := httpTransferStatsFrom(ctx)
+	if stats != nil {
+		stats.request(lane)
+	}
 	if root.Type() == cid.Raw {
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/block/get?"+query.Encode(), nil)
 		if err != nil {
@@ -977,6 +988,9 @@ func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.
 		res, err := cl.Do(req)
 		if err != nil {
 			return nil, "", err
+		}
+		if stats != nil {
+			res.Body = &countingReadCloser{ReadCloser: res.Body, add: func(n int) { stats.add(lane, n) }}
 		}
 		defer res.Body.Close()
 		if res.StatusCode != http.StatusOK {
@@ -1003,7 +1017,7 @@ func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.
 				return nil, "", err
 			}
 		}
-		return []blocks.Block{b}, "kubo-local", nil
+		return []blocks.Block{b}, lane, nil
 	}
 	query.Set("length", strconv.Itoa(limit+1))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/cat?"+query.Encode(), nil)
@@ -1013,6 +1027,9 @@ func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.
 	res, err := cl.Do(req)
 	if err != nil {
 		return nil, "", err
+	}
+	if stats != nil {
+		res.Body = &countingReadCloser{ReadCloser: res.Body, add: func(n int) { stats.add(lane, n) }}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
@@ -1024,7 +1041,15 @@ func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.
 	if err != nil {
 		return nil, "", err
 	}
-	return bs, "kubo-local", nil
+	return bs, lane, nil
+}
+
+func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	return fetchKubo(ctx, cl, base, root, limit, publish, true)
+}
+
+func fetchNetworkKubo(ctx context.Context, cl *http.Client, base string, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	return fetchKubo(ctx, cl, base, root, limit, publish, false)
 }
 
 type transportOutcome struct {

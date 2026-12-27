@@ -468,6 +468,8 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 				out.winner = "bitswap"
 				if f.peer == "kubo-local" {
 					out.winner = "kubo"
+				} else if f.peer == "kubo-network" {
+					out.winner = "kubo_network"
 				} else if strings.HasPrefix(f.peer, "http:fallback-") {
 					out.winner = "filebase"
 				} else if strings.HasPrefix(f.peer, "http:upstream") {

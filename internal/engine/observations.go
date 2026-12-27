@@ -97,7 +97,7 @@ func (o *observations) observe(next http.Handler) http.Handler {
 		if r.Method == "GET" && (status == "200" || status == "206") {
 			winner := w.Header().Get("X-Accelerator-Winner")
 			switch winner {
-			case "kubo", "bitswap", "kubo_stream", "filebase", "pinata", "cache", "upstream":
+			case "kubo", "bitswap", "kubo_stream", "kubo_network", "filebase", "pinata", "cache", "upstream":
 			default:
 				winner = "other"
 			}
