@@ -210,6 +210,13 @@ func (f *fetcher) inGatewayBackoff() bool {
 	return time.Now().Before(f.gatewayBackoffUntil)
 }
 
+// gatewayBackoffRemaining reports the time left in the current cooldown.
+func (f *fetcher) gatewayBackoffRemaining() time.Duration {
+	f.backoffMu.Lock()
+	defer f.backoffMu.Unlock()
+	return time.Until(f.gatewayBackoffUntil)
+}
+
 // noteGateway429 escalates a bounded backoff: Retry-After when the gateway
 // sends one, otherwise 5s doubling per consecutive strike capped at 60s,
 // with up to 25% jitter so the fleet's instances do not synchronize their
@@ -218,8 +225,19 @@ func (f *fetcher) noteGateway429(retryAfter string) {
 	f.backoffMu.Lock()
 	defer f.backoffMu.Unlock()
 	var d time.Duration
-	if secs, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && secs > 0 {
-		d = time.Duration(secs) * time.Second
+	secs := 0
+	if n, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil {
+		secs = n
+	} else if ts, err := http.ParseTime(retryAfter); err == nil {
+		// Retry-After also allows an HTTP date; honoring it keeps new wants
+		// off the gateway until its stated retry time.
+		secs = int(time.Until(ts).Seconds())
+	}
+	if secs > 0 {
+		// clamp: an absurd or huge Retry-After both overflows the duration
+		// math below (negative jitter bound panics rand.Int63n) and, past a
+		// few minutes, describes a dead gateway rather than a cooldown.
+		d = time.Duration(minInt(secs, 300)) * time.Second
 	} else {
 		f.gatewayBackoffStrikes++
 		d = time.Duration(5<<uint(minInt(f.gatewayBackoffStrikes-1, 4))) * time.Second
@@ -425,6 +443,7 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 		f.losem <- struct{}{}
 	}
 	go func() {
+		sentRequest := false
 		defer func() {
 			if hot {
 				<-f.sem
@@ -452,12 +471,23 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 						// first timer is allowed to exist or retries compress.
 						f.negmu.Unlock()
 					} else {
-						f.retries[mhhex] = tries + 1
+						// a pure backoff skip never reached the gateway: the
+						// retry budget is for real fetch failures, so skipping
+						// must not spend it or a long gateway cooldown burns
+						// all five retries without a single request sent.
+						if sentRequest {
+							f.retries[mhhex] = tries + 1
+						}
 						f.retryPend[mhhex] = true
 						f.negmu.Unlock()
 						mh := mhhex
 						p := peer
 						delay := retrySchedule[tries]
+						if !sentRequest {
+							if rem := f.gatewayBackoffRemaining() + time.Second; rem > delay {
+								delay = rem
+							}
+						}
 						time.AfterFunc(delay, func() {
 							f.negmu.Lock()
 							delete(f.negcache, mh)
@@ -493,6 +523,7 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			}
 			req.Header.Set("Accept", "application/vnd.ipld.raw")
 			req.Header.Set("User-Agent", "ipfs-accelerator-lab/1")
+			sentRequest = true
 			resp, err := f.client.Do(req)
 			if err != nil {
 				f.stat("fetch_error")
