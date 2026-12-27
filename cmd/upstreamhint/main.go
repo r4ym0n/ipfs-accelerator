@@ -185,7 +185,8 @@ func newMux(br *broker, defaultLayout string, maxBytes int64) *http.ServeMux {
 		if key == "" {
 			key = cidStr
 		}
-		if len(key) > 256 {
+		// the consumer caps keys at 256 characters (not bytes)
+		if len([]rune(key)) > 256 {
 			http.Error(w, "key too long", 400)
 			return
 		}
