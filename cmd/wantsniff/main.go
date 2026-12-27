@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	msgio "github.com/libp2p/go-msgio"
+	multiaddr "github.com/multiformats/go-multiaddr"
 	"github.com/multiformats/go-multihash"
 	"google.golang.org/protobuf/proto"
 )
@@ -172,11 +173,15 @@ func main() {
 	scores := newPeerScores()
 	f.scores = scores
 	protected := sync.Map{}
+	hotAddrs := sync.Map{}
 	f.onHot = func(pid string) {
 		if id, err := peer.Decode(pid); err == nil {
 			if _, dup := protected.LoadOrStore(pid, true); !dup {
 				host.ConnManager().Protect(id, "hot-pump-peer")
 				printErr("hot peer protected: " + pid)
+			}
+			if addrs := host.Peerstore().Addrs(id); len(addrs) > 0 {
+				hotAddrs.Store(pid, addrs)
 			}
 		}
 	}
@@ -241,6 +246,23 @@ func main() {
 					cancel()
 				}
 			}
+			hotAddrs.Range(func(k, v interface{}) bool {
+				pid := k.(string)
+				id, err := peer.Decode(pid)
+				if err != nil {
+					return true
+				}
+				if host.Network().Connectedness(id) != network.Connected {
+					if addrs, ok := v.([]multiaddr.Multiaddr); ok {
+						ctx2, cancel := context.WithTimeout(ctx, 8*time.Second)
+						_ = host.Connect(ctx2, peer.AddrInfo{ID: id, Addrs: addrs})
+						cancel()
+					}
+				} else if addrs := host.Peerstore().Addrs(id); len(addrs) > 0 {
+					hotAddrs.Store(pid, addrs)
+				}
+				return true
+			})
 			if len(host.Network().Peers()) < maxPeers {
 				for i := 0; i < 4; i++ {
 					var randID [34]byte
