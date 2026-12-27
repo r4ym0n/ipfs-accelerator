@@ -130,11 +130,13 @@ INTAKE_UPLOAD_HINT_ENABLED=1
 INTAKE_UPLOAD_HINT_ENDPOINT=http://127.0.0.1:16062/events
 ```
 
+参考 producer：`cmd/upstreamhint` 是本仓库内的零依赖装配参考实现——上传管线把即将 pin 的原始字节 POST 到 `/v1/hint?kind=image|metadata&layout=v1-raw|v0-pb|v1-pb`，服务用 R279 精确验证过的标准 UnixFS importer 布局本地算出最终 CID，再以 `trust=hint` 的 NDJSON signal 从 `/events` 流出。这让预热领先量等于上传→链上间隔（秒级到分钟级），不需要等待任何链上可见性。生产集成时，认证/验签/限流层仍在 producer 之前的反向代理或插件内；layout 必须与上传端真实 pin 配置一致（当前 pump/Pinata v3 风格为 `v1-raw` 主导，见 R279），不一致时 CID 会在链上 URI 对账时自然暴露为 miss，不产生错误绑定。
+
 ## 当前边界
 
 - 尚未接入 production `transactionSubscribe`、preconf 或 deshred adapter；`preprocessedSubscribe` 是显式付费 speculative source。
 - Solana gRPC/WSS 的 `confirmed` 是产品绑定信任级别；当前为速度使用 processed 证据，不是 finalized 语义。
 - 第一层可横向扩展，但不是零代码动态插件系统；新增 source 仍需 adapter、`SourceSpec`、测试和统一 admission。
 - 不主动给 peer 推送 block/content；want/have 当前只作为需求观测。
-- 尚未接入通用 P2P 内容/CID 广播源；当前固定 Pinata advertisement 采样不是 P2P 广播，wantfeed 也只是需求信号。upload hints 的认证 webhook/插件 producer 不在本仓库默认装配内。
+- 尚未接入通用 P2P 内容/CID 广播源；当前固定 Pinata advertisement 采样不是 P2P 广播，wantfeed 也只是需求信号。upload hints 的认证/验签层不在本仓库默认装配内（`cmd/upstreamhint` 为未认证 loopback 参考实现）。
 - 非 IPFS HTTP(S) 内容不在核心收集目标内。
