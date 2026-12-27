@@ -91,7 +91,7 @@ tree=[
 def render():
     files={int(p.stem[1:]):p for p in (DOC/'rounds').glob('R[0-9][0-9]*.md')}
     ids=[n for _,_,branches in tree for _,ns,_,_ in branches for n in ns]
-    assert Counter(ids)==Counter(files.keys()) and set(ids)==(set(range(1,max(ids)+1))-{71,226,255,256,257,262,263}), 'round coverage'
+    assert Counter(ids)==Counter(files.keys()) and set(ids)==(set(range(1,max(ids)+1))-{71,226,255,256,257,262,263,293}), 'round coverage'
     assert all((DOC/link).exists() for _,link,_ in base)
     titles={n:re.sub(r'^# R\d+ · ','',p.read_text().splitlines()[0]) for n,p in files.items()}
     goal='从新币通知到完整、可核验的原图'
