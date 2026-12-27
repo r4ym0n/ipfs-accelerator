@@ -359,7 +359,7 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 		result.blocks, result.err = streamCarBlocks(res.Body, root, limit, emit)
 		return finish(result)
 	}
-	if candidate.mode == "readd" && root.Version() == 1 {
+	if candidate.mode == "readd" {
 		result.blocks, result.err = r.streamReaddAndLoad(ctx, res.Body, root, limit, emit)
 		return finish(result)
 	}
@@ -426,6 +426,7 @@ const unixfsImportWorkers = 8
 type unixfsLeafResult struct {
 	node ipld.Node
 	err  error
+	size int
 }
 
 type rawLeafJob struct {
@@ -433,12 +434,12 @@ type rawLeafJob struct {
 	data  []byte
 }
 
-// rawLeafStream starts raw-leaf construction as soon as each deterministic
+// unixfsLeafStream starts leaf construction as soon as each deterministic
 // 256KiB chunk completes. The final chunk is held until another byte or EOF
 // proves the input is multi-chunk, so single-chunk inline files are never
 // speculatively published. Chunks are copied so retained blocks never pin the
 // separately buffered response body.
-type rawLeafStream struct {
+type unixfsLeafStream struct {
 	prefix    cid.Prefix
 	chunkSize int
 	jobs      chan rawLeafJob
@@ -450,13 +451,19 @@ type rawLeafStream struct {
 	chunks    int
 }
 
-func newRawLeafStream(prefix cid.Prefix, publish func(blocks.Block) error) *rawLeafStream {
-	s := &rawLeafStream{
+func newUnixfsLeafStream(prefix cid.Prefix, rawLeaves bool, publish func(blocks.Block) error) *unixfsLeafStream {
+	s := &unixfsLeafStream{
 		prefix:    prefix,
 		chunkSize: int(chunker.DefaultBlockSize),
 		jobs:      make(chan rawLeafJob, 64),
 		results:   map[int]unixfsLeafResult{},
 		publish:   publish,
+	}
+	makeLeaf := func(data []byte) (ipld.Node, error) {
+		if rawLeaves {
+			return dag.NewRawNodeWPrefix(data, s.prefix)
+		}
+		return unixFSFileLeaf(data, s.prefix)
 	}
 	workers := unixfsImportWorkers
 	for range workers {
@@ -464,7 +471,7 @@ func newRawLeafStream(prefix cid.Prefix, publish func(blocks.Block) error) *rawL
 		go func() {
 			defer s.wg.Done()
 			for job := range s.jobs {
-				node, err := dag.NewRawNodeWPrefix(job.data, s.prefix)
+				node, err := makeLeaf(job.data)
 				if err == nil {
 					node.Cid()
 					node.RawData()
@@ -477,7 +484,7 @@ func newRawLeafStream(prefix cid.Prefix, publish func(blocks.Block) error) *rawL
 					}
 				}
 				s.resultMu.Lock()
-				s.results[job.index] = unixfsLeafResult{node: node, err: err}
+				s.results[job.index] = unixfsLeafResult{node: node, err: err, size: len(job.data)}
 				s.resultMu.Unlock()
 			}
 		}()
@@ -485,7 +492,7 @@ func newRawLeafStream(prefix cid.Prefix, publish func(blocks.Block) error) *rawL
 	return s
 }
 
-func (s *rawLeafStream) write(p []byte) {
+func (s *unixfsLeafStream) write(p []byte) {
 	s.pending = append(s.pending, p...)
 	for len(s.pending) > s.chunkSize || (len(s.pending) == s.chunkSize && s.chunks != 0) {
 		chunk := append([]byte(nil), s.pending[:s.chunkSize]...)
@@ -495,7 +502,7 @@ func (s *rawLeafStream) write(p []byte) {
 	}
 }
 
-func (s *rawLeafStream) finish() []unixfsLeafResult {
+func (s *unixfsLeafStream) finish() []unixfsLeafResult {
 	if len(s.pending) != 0 && s.chunks != 0 {
 		chunk := append([]byte(nil), s.pending...)
 		s.pending = nil
@@ -513,13 +520,13 @@ func (s *rawLeafStream) finish() []unixfsLeafResult {
 	return leaves
 }
 
-func (s *rawLeafStream) discard() {
+func (s *unixfsLeafStream) discard() {
 	s.pending = nil
 	close(s.jobs)
 	s.wg.Wait()
 }
 
-func assembleStreamedRawUnixFS(total int, leaves []unixfsLeafResult, prefix cid.Prefix) (cid.Cid, map[cid.Cid]blocks.Block, bool, error) {
+func assembleStreamedUnixFS(total int, leaves []unixfsLeafResult, prefix cid.Prefix) (cid.Cid, map[cid.Cid]blocks.Block, bool, error) {
 	chunkSize := int(chunker.DefaultBlockSize)
 	if total <= chunkSize || len(leaves) != (total+chunkSize-1)/chunkSize || len(leaves) > imphelp.DefaultLinksPerBlock {
 		return cid.Undef, nil, false, nil
@@ -538,7 +545,10 @@ func assembleStreamedRawUnixFS(total int, leaves []unixfsLeafResult, prefix cid.
 		if err := root.AddNodeLink("", leaf.node); err != nil {
 			return cid.Undef, nil, true, err
 		}
-		size := len(leaf.node.RawData())
+		size := leaf.size
+		if size == 0 {
+			size = len(leaf.node.RawData())
+		}
 		sum += size
 		fs.AddBlockSize(uint64(size))
 		b, err := blocks.NewBlockWithCid(leaf.node.RawData(), leaf.node.Cid())
@@ -863,19 +873,20 @@ func importUnixFSBlocks(body []byte, version int, rawLeaves bool) (cid.Cid, map[
 	return rootNode.Cid(), found, nil
 }
 
-// streamReaddAndLoad overlaps raw-leaf hashing and speculative writeback with
-// the response download for the common CIDv1 raw-leaves layout. Leaf blocks are
+// streamReaddAndLoad overlaps leaf hashing and speculative writeback with
+// the response download for the common depth-1 UnixFS layouts. CIDv1 uses the
+// dominant raw-leaf layout; CIDv0 uses legacy dag-pb leaves. Leaf blocks are
 // individually hash-verified before publication, but their target-DAG membership
 // is proven only when the final root is assembled; a mismatch can therefore
 // leave valid but unrelated leaf blocks in Kubo. The full body remains buffered
-// so a non-raw-leaf or otherwise non-matching input still uses the exact generic
-// importer fallback before validation.
+// so a mismatched input still uses the exact generic importer fallback before
+// validation.
 func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, error) {
-	prefix, err := dag.PrefixForCidVersion(1)
+	prefix, err := dag.PrefixForCidVersion(int(root.Version()))
 	if err != nil {
 		return nil, err
 	}
-	stream := newRawLeafStream(prefix, publish)
+	stream := newUnixfsLeafStream(prefix, root.Version() == 1, publish)
 	finished := false
 	finish := func(flush bool) []unixfsLeafResult {
 		if finished {
@@ -913,7 +924,7 @@ func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader,
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	got, found, ok, err := assembleStreamedRawUnixFS(body.Len(), leaves, prefix)
+	got, found, ok, err := assembleStreamedUnixFS(body.Len(), leaves, prefix)
 	if err != nil {
 		return nil, err
 	}

@@ -126,7 +126,7 @@ func TestFlightEviction(t *testing.T) {
 
 func TestLogoRoot(t *testing.T) {
 	ref := dag.NewRawNode([]byte("img")).Cid()
-	for _, prefix := range []string{"ipfs://", "https://example.org/ipfs/"} {
+	for _, prefix := range []string{"ipfs://", "https://example.org/ipfs/", "/ipfs/", ""} {
 		body := []byte(`{"image":"` + prefix + ref.String() + `"}`)
 		for _, b := range []blocks.Block{dag.NewRawNode(body), dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))} {
 			if !logoRoot(b).Equals(ref) {
@@ -134,7 +134,7 @@ func TestLogoRoot(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"ipfs://" + ref.String() + "/other", "file:///tmp", "https://example.org/logo.png"} {
+	for _, bad := range []string{"ipfs://" + ref.String() + "/other", "/ipfs/" + ref.String() + "/other", "file:///tmp", "https://example.org/logo.png", "not-a-cid"} {
 		if logoRoot(dag.NewRawNode([]byte(`{"image":"` + bad + `"}`))).Defined() {
 			t.Fatal(bad)
 		}
