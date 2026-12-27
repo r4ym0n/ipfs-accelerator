@@ -69,7 +69,7 @@ def usage_delta(rows):
     return out
 
 
-def summarize(rows, preheat=None):
+def summarize(rows):
     races = [x for x in rows if x.get("kind") == "race"]
     audits = {x.get("metadata_cid"): x for x in rows if x.get("kind") == "audit"}
     end = next((x for x in reversed(rows) if x.get("kind") == "end"), {})
@@ -91,7 +91,7 @@ def summarize(rows, preheat=None):
             row["exclusion"] = audit.get("classification")
             nonexistent.append(row)
             continue
-        ph = (preheat or {}).get((row["token"], row["metadata_cid"]))
+        ph = race.get("preheat_data")
         if ph:
             row["preheat"] = ph
         valid.append(row)
@@ -161,11 +161,17 @@ def main():
                 rows.append(row)
             except ValueError:
                 pass
-    preheat = preheat_rows(args.fetchd_log)
-    out = summarize(rows, preheat)
+    if args.fetchd_log and len(args.fetchd_log) != len(args.events):
+        parser.error("--fetchd-log count must match events count")
+    preheat_by_source = {path: preheat_rows([log]) for path, log in zip(args.events, args.fetchd_log)}
+    for row in rows:
+        if row.get("kind") == "race":
+            key = (row.get("token"), row.get("metadata_cid"))
+            row["preheat_data"] = (preheat_by_source.get(row.get("source_file")) or {}).get(key)
+    out = summarize(rows)
     out["windows"] = {}
     for source in sorted(set(x.get("source_file") for x in rows)):
-        out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source], preheat)
+        out["windows"][source] = summarize([x for x in rows if x.get("source_file") == source])
     print(json.dumps(out, indent=2, sort_keys=True))
 
 
