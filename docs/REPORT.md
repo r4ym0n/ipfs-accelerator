@@ -922,6 +922,10 @@ entries 作轮询输入。
 
 2026-12-27，900 秒同窗正式测量（16 实例 wantsniff fleet：种子列表+fast-serve+pinata-only+negcache hot TTL+watchdog 全套）。union before public 54.1%（strict）/57.6%（cid）。want 通道核心：mint metadata sighting 覆盖 **64.9%** 早于 public（R287 塌陷期 1.5%），其中 **44.8% 领先 ≥500ms**（p50 1282ms/p90 7078ms）；image CID sighting 覆盖 51.9%、≥500ms 40.7%——90%@500ms 目标在 sighting 层首次过半。转化瓶颈分解：69% sighted mint 从未 validated，机制为负缓存被动过期+ bot 只 want 一次+ pinata 复制滞后 404 三者叠加，修复为主动有界重试（12s×4，见 wantsniff retry PR）；转化成功时 sight→validate 仅 p50 841ms。分类库因果命中 35.8%（朴素 56.2%）。种子解决连通性但 bot 广播纳入仍按实例 reciprocity 挣得，fleet 并集+老化是生产形态。
 
+## [R291 · 主动重试转化复测与分钟级复制滞后定位](rounds/R291.md)
+
+2026-12-27，900 秒同窗复测（16 实例 v15 fleet 含主动重试 12s×4）。本窗 public 基线显著更快（chain before public 41.2% vs R289 48.9%），union=chain 重合、ipni 零贡献。sighting 层稳中略升：meta 覆盖 67.5%（R289 64.9%）。核心因果口径首次启用——**sighted→validated 转化率 30.8%→32.8% 仅 +2pt**，重试收益远低于预期；机制定位：8/8 未转化 mint metadata 在窗口 25 分钟后 32-538ms 即可取到，pinata 复制滞后为分钟级，48s 重试包络太短。修复：重试 schedule 拉伸 12s/30s/60s/2m/4m（PR #124，v16 已部署）。upload-hint 主线并行交付 cmd/upstreamhint 参考 producer（PR #123）。
+
 ## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
 
 2026-12-27 UTC。VM 用 127 个 fresh PumpDev dag-pb metadata 并发探测 Filebase/pump gateway，并用 206 个同窗 race 做集成 sanity。`?format=raw` exact root block payload 虽小于 CAR，但 paired latency delta P50 仅 -0.74ms，不采纳。Filebase plain 单独 P50 595.68ms 慢于 CAR 174.07ms，不能替代 CAR；但 plain 在 38/127 个样本更快，获胜子集优势 P50 85.755ms，同 CID `min(car, plain)` mean 低 28.84ms。最终只对显式 metadata 的公共 dag-pb fallback 并发 plain readd+CAR；image/demand 仍保持 readd-first 后顺序 CAR，unknown 仍 CAR-only，raw CID 不变。实时集成中 dag-pb 两臂状态一致（各 118 ok、2 metadata_failed），新增 lane 26 次成为 winner，HTTP 成本为每任务 +1 个小请求、payload paired median +132.5 bytes；raw 未变更对照组也呈现代谢改善，因此 live latency 不作为因果速度证据。采纳为小成本局部快速路径利用，不宣称解决冷复制长尾。
