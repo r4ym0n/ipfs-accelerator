@@ -97,20 +97,28 @@ def validated_cache_summary(events_path, sniff):
         if row.get("kind") == "race":
             races.append(row)
     def hit(rows, key, start, end):
-        return any(digest == key and ts <= end for ts, digest in rows)
+        return any(digest == key and start <= ts <= end for ts, digest in rows)
+
+    def before(rows, key, start):
+        return any(digest == key and ts < start for ts, digest in rows)
     for race in races:
         start = float(race.get("event_t") or 0)
         union_end = float(((race.get("arms") or {}).get("union") or {}).get("end_t") or start)
         meta_key = cid_digest_key(race.get("metadata_cid"))
-        image_key = cid_digest_key(race.get("image_cid") or ((race.get("arms") or {}).get("union") or {}).get("image_cid"))
-        meta_pre = hit(meta_rows, meta_key, start, start)
+        arms = (race.get("arms") or {})
+        image_key = cid_digest_key(
+            race.get("image_cid")
+            or (arms.get("union") or {}).get("image_cid")
+            or (arms.get("baseline") or {}).get("image_cid")
+        )
+        meta_pre = before(meta_rows, meta_key, start)
         meta_during = hit(meta_rows, meta_key, start, union_end)
-        image_pre = hit(image_rows, image_key, start, start)
+        image_pre = before(image_rows, image_key, start)
         image_during = hit(image_rows, image_key, start, union_end)
         meta_ever = any(digest == meta_key for _, digest in meta_rows)
         image_ever = any(digest == image_key for _, digest in image_rows)
-        want_meta_pre = hit(want_rows, meta_key, start, start)
-        want_image_pre = hit(want_rows, image_key, start, start)
+        want_meta_pre = before(want_rows, meta_key, start)
+        want_image_pre = before(want_rows, image_key, start)
         want_meta_during = hit(want_rows, meta_key, start, union_end)
         want_image_during = hit(want_rows, image_key, start, union_end)
         want_meta_ever = any(digest == meta_key for _, digest in want_rows)
