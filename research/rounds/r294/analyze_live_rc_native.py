@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Analyze R294 live RC.6 vs native events."""
 import datetime as dt
+import heapq
 import json
 from pathlib import Path
 import statistics
@@ -347,6 +348,35 @@ def analyze(events_path, engine_log_path=None):
             "paired_delta_p50": percentile(pd, .5), "paired_ok": okpairs,
         })
     out["time_buckets_300s"] = bucket_rows
+    # Model whether the harness measurement executor could have queued work.
+    # Service time is approximated by the slower arm plus a small process overhead.
+    for overhead_ms in (0, 20, 100):
+        ends = []
+        delays = []
+        max_concurrent = 0
+        for race in races:
+            event_t = race.get("event_t")
+            if not isinstance(event_t, (int, float)):
+                continue
+            arms = race.get("arms") or {}
+            service_ms = max(
+                float(((arms.get("native") or {}).get("ms")) or 0),
+                float(((arms.get("accelerator") or {}).get("ms")) or 0),
+            ) + overhead_ms
+            while ends and ends[0] <= event_t:
+                heapq.heappop(ends)
+            if len(ends) < 8:
+                start_t = event_t
+            else:
+                start_t = heapq.heappop(ends)
+            heapq.heappush(ends, start_t + service_ms / 1000)
+            delays.append((start_t - event_t) * 1000)
+            max_concurrent = max(max_concurrent, len(ends))
+        out[f"measurement_queue_model_{overhead_ms}ms_overhead"] = {
+            "delay_p50_ms": percentile(delays, .5), "delay_p95_ms": percentile(delays, .95),
+            "delay_max_ms": round(max(delays or [0]), 2), "over_10ms": sum(x > 10 for x in delays),
+            "max_concurrent_after_start": max_concurrent,
+        }
     deltas = [n - a for _, n, a in both]
     out["paired"] = {
         "both_ok": len(both),
