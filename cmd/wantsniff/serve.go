@@ -233,17 +233,17 @@ func (f *fetcher) noteGateway429(retryAfter string) {
 		// off the gateway until its stated retry time.
 		secs = int(time.Until(ts).Seconds())
 	}
+	if time.Since(f.gatewayBackoffUntil) > time.Minute && f.gatewayBackoffStrikes > 0 {
+		// a quiet minute after the cooldown means the limiter recovered:
+		// decay the escalation or strikes accumulate into permanent muting
+		f.gatewayBackoffStrikes = 0
+	}
 	if secs > 0 {
 		// clamp: an absurd or huge Retry-After both overflows the duration
 		// math below (negative jitter bound panics rand.Int63n) and, past a
 		// few minutes, describes a dead gateway rather than a cooldown.
 		d = time.Duration(minInt(secs, 300)) * time.Second
 	} else {
-		if time.Since(f.gatewayBackoffUntil) > time.Minute && f.gatewayBackoffStrikes > 0 {
-			// a quiet minute after the cooldown means the limiter recovered:
-			// decay the escalation or strikes accumulate into permanent muting
-			f.gatewayBackoffStrikes = 0
-		}
 		f.gatewayBackoffStrikes++
 		d = time.Duration(5<<uint(minInt(f.gatewayBackoffStrikes-1, 4))) * time.Second
 	}
@@ -400,7 +400,7 @@ func (f *fetcher) stat(k string) {
 // coldIndex/coldTotal partition cold-lane noise fetches across fleet
 // instances sharing one egress IP. Overridable for tests.
 var coldIndex = envInt("WANTSNIFF_COLD_INDEX", 0)
-var coldTotal = envInt("WANTSNIFF_COLD_TOTAL", 16)
+var coldTotal = envInt("WANTSNIFF_COLD_TOTAL", 1)
 
 // trigger starts an async fetch unless cached or already in flight.
 // srcPeer attributes the want for hot-peer scoring; empty is fine.
