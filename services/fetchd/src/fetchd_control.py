@@ -13,7 +13,7 @@ if __package__:
     from .fetchd_core import *  # noqa: F401,F403
     from .fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                 RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
-                                SolanaLogsWSSource, register_sources)
+                                SolanaLogsWSSource, register_sources, source_startup)
     from .fetchd_processor import EarlyRoots, Processor, worker
     from .fetchd_solana_grpc import SolanaGrpcSource
     from .fetchd_solana_preprocessed import SolanaPreprocessedSource
@@ -23,7 +23,7 @@ else:
     from fetchd_core import *  # noqa: F401,F403
     from fetchd_ingest import (BscFlapSource, BscFlapWSSource, FourMemeSource, PumpPortalWSSource,
                                RobinhoodChordSource, ShrineLaunchWSSource, SolanaChordSource,
-                               SolanaLogsWSSource, register_sources)
+                               SolanaLogsWSSource, register_sources, source_startup)
     from fetchd_processor import EarlyRoots, Processor, worker
     from fetchd_solana_grpc import SolanaGrpcSource
     from fetchd_solana_preprocessed import SolanaPreprocessedSource

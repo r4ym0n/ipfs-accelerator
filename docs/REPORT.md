@@ -972,6 +972,11 @@ entries 作轮询输入。
 
 2026-12-27 UTC。25 分钟五链侧源+want fleet 同窗决定性实验：372 个精确匹配 mints 中 want 早于最早链可见 >200ms 仅 **1（0.3%）**，delta p50 -83ms——hot bot 是链同步抓取器（processed 级反应 -3~-6ms），**预链可订阅源不存在**，此前"98.8% pre-T0"全系 finalized 基线滞后假象。协议拆解同步结论：pump.fun 已废弃平台托管上传（创作者直传 Pinata），链前 CID 知识只剩创作者+Pinata 两方持有；four.meme 后端私有掌握。链侧验证（目标口径）：快速源覆盖 **775/775（100%）**，CID 获取领先公共 finalized WS p50 **2633ms**、**≥500ms 占 81.9%**、零负例——单通道即接近 90% 终点，剩余缺口是 finality 滞后结构上限，只有 upload-hint（创作者侧）可解。want fleet 边际价值归零，退役评估提上日程。
 
+
+## [R301 · 链侧 CID 获取领先多窗稳定性与 image 口径直接测量](rounds/R301.md)
+
+2026-12-27 UTC。78 分钟长窗（13181 行/1396 matched mints）验证链侧 CID 获取领先的多窗稳定性：三个完整 15 分钟子窗 ≥500ms 占比 82.6%/86.4%/91.5%，全窗汇总 **p50 2453ms、p90 5619ms、≥500ms 占 85.0%、覆盖率 100%、零负例**——R299 的 81.9% 非单窗侥幸。分母拆分：pump 84.7% vs 非 pump 85.5% 几乎无差（链侧通道平台中立，相对被动 want 通道非 pump 覆盖 13.5% 的结构性优势），分母口径决策对链侧路径不再敏感。image CID 口径直接测量（accelerated vs public-ws arm 661 对）：p50 2326ms/≥500ms 78.8%，负例 8.8% 全为 fetch 噪声臂差（metadata 口径零负例）。生产 smoke 确认：`INTAKE_SOLANA_LOGS_WSS_ENDPOINT` 指向 helius 后 solana-helius-logs-ws source 端到端 admission→prewarm→image ok 链路工作，落地=纯配置。附带修复 fetchd 独立运行时的 source_startup NameError（生产 field 路径不受影响）。
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
