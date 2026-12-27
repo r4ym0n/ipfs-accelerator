@@ -980,7 +980,7 @@ entries 作轮询输入。
 
 ## [R302 · want fleet 衰减根因取证：bot 逐 peer 降权确认，rate-based watchdog 修复](rounds/R302.md)
 
-2026-12-27 UTC。v21 instrumentation（conn 事件+分钟级 stats）现场捕获完整衰减周期+受控重启实验：手动重启实例 6 秒内 want 恢复，对照实例持续归零 10+ 分钟——**衰减是 bot 侧按身份逐 peer 降权 evict 出 bitswap 广播会话，传输腐化假设死亡**（衰减后连接 churn 活跃、hot seed 重连成功、entries 渐进归零 8 分钟时标）。机制量化：bitswap 连接寿命中位 31 秒、我们 fast-serve 应答率仅 0.5-1%（6 haves/min vs 1000 wants/min，served_blocks=0）——对 bot 是纯索取 peer，降权是理性行为；重启有效因为 fleet 身份每次随机重生成。watchdog 失效根因：衰减留细流非零沉默。修复：rate-based watchdog（连续 2 分钟 <30 entries/min 退出重启）+ DontHave 响应 A/B 实验（一半实例每个 want 都给响应测对端评分改善）。
+2026-12-27 UTC。v21 instrumentation 现场捕获完整衰减周期，初判"bot 按身份降权"**后被同日决定性证据推翻**：对自然衰减实例的 SIGQUIT goroutine dump 显示 5209 goroutine 中 3808 个永久阻塞在 fetcher lane 信号量的同步 chan send（含大量 retry 重触发雪崩）、919 个阻塞在 mutex——stats/want/验证三条管线在 1 分钟内同步归零而 conn churn 持续，只有本地共享状态楔死能解释。**真根因=本地 semaphore 反压级联**：复制滞后 fetch 占满 lane → bitswap stream 读循环逐条楔死 → want 归零；早期"渐进归零"是 stream 逐条死亡过程，"重启恢复"是清空本地状态（与身份无关，原实验混杂因素被 download 会话正确指出）。传输腐化排除、连接寿命中位 31s、serve 应答率 0.5-1% 等观测仍有效。修复（非阻塞 admission+hot drop 走 bounded retry、write deadline+超时 Reset、cache victim 清理、watchdog 真 120s 窗口）合并后 v23 fleet 部署，2 小时无衰减存活为验证实验。
 
 ## [R303 · DHT provider 记录链前发布实证与拦截网格成本模型](rounds/R303.md)
 
