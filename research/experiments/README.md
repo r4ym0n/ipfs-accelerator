@@ -266,4 +266,5 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R284](../../docs/rounds/R284.md) legacy CIDv0 readd 流式叶块与裸 image CID 关键路径；入口为 research/rounds/r284/bench_bare_image_lead.py，并复用 research/rounds/r269/bench_stream_readd.py。
 - [R285](../../docs/rounds/R285.md) wantlist 嗅探 intake 生产形态同窗实测；入口为 research/rounds/r277/observe_union_lead.py 的 --want-feed 与 cmd/wantsniff。
 - [R286](../../docs/rounds/R286.md) 本地 Kubo 离线仓库竞速；入口为 research/rounds/r286/bench_local_lane.py 和 probe_public_pinata.py，并复用 research/rounds/r269/bench_stream_readd.py 做冷 miss 开销对照。
+- [R287](../../docs/rounds/R287.md) 分类库因果命中、want 网格稳定性与 DHT 时延同窗测量；入口为 research/rounds/r287/dhtpoll、analyze_r287_extra.py，复用 research/rounds/r277/observe_union_lead.py。
 - [R288](../../docs/rounds/R288.md) 在线 Kubo 网络竞速与 4MiB+ copycat 覆盖；入口为 research/rounds/r288/live_kubo_network.py、analyze_kubo_network.py，并复用 research/rounds/r286/bench_local_lane.py 与 research/rounds/r269/bench_stream_readd.py。
