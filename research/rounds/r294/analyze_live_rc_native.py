@@ -101,6 +101,43 @@ def preheat_summary(log_path, since_ts=None):
     return out
 
 
+def engine_log_summary(log_path, since_ts=None):
+    out = {"writebacks": 0, "written_bytes": 0, "http_requests": 0, "http_payload_bytes": 0,
+           "external_http_payload_bytes": 0, "http_by_lane": {}, "transfer_payload_bytes": 0}
+    try:
+        lines = Path(log_path).read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("msg") != "bitswap_writeback":
+            continue
+        row_ts = parse_time(str(row.get("time", "")))
+        if since_ts is not None and row_ts is not None and row_ts < since_ts:
+            continue
+        out["writebacks"] += 1
+        out["written_bytes"] += int(row.get("written") or 0)
+        for lane, tr in (row.get("http_transfers") or {}).items():
+            if not isinstance(tr, dict):
+                continue
+            payload = int(tr.get("payload_bytes") or 0)
+            req = int(tr.get("requests") or 0)
+            out["http_requests"] += req
+            out["http_payload_bytes"] += payload
+            lane_row = out["http_by_lane"].setdefault(str(lane), {"requests": 0, "payload_bytes": 0})
+            lane_row["requests"] += req
+            lane_row["payload_bytes"] += payload
+            if str(lane).startswith(("fallback", "upstream")):
+                out["external_http_payload_bytes"] += payload
+        for peer, tr in (row.get("transfers") or {}).items():
+            if isinstance(tr, dict):
+                out["transfer_payload_bytes"] += int(tr.get("bytes") or 0)
+    return out
+
+
 def analyze(events_path):
     rows = [json.loads(x) for x in Path(events_path).read_text().splitlines() if x.strip()]
     races = [r for r in rows if r.get("kind") == "race"]
@@ -168,10 +205,12 @@ def analyze(events_path):
 def main():
     events = sys.argv[1]
     out = analyze(events)
+    rows = [json.loads(x) for x in Path(events).read_text().splitlines() if x.strip()]
+    since = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
     if len(sys.argv) > 2:
-        rows = [json.loads(x) for x in Path(events).read_text().splitlines() if x.strip()]
-        since = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
         out["preheat_log"] = preheat_summary(sys.argv[2], since)
+    if len(sys.argv) > 3:
+        out["engine_log"] = engine_log_summary(sys.argv[3], since)
     print(json.dumps(out, indent=2, sort_keys=True))
 
 
