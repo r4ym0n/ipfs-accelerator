@@ -565,10 +565,14 @@ func fetchEnabled() bool { return envOn("WANTSNIFF_FETCH_ENABLED", "1") }
 func gatewayList() []string {
 	v := os.Getenv("WANTSNIFF_FETCH_GATEWAYS")
 	if v == "" {
+		// pinata-only by default: pump content is pinned there at upload and
+		// answers in ~40ms warm / ~1s cold-miss, while public fallback gateways
+		// cost ~12s each in read timeouts for unfetchable noise. Sequential
+		// fallback turned every noise want into a ~25s worker occupation and
+		// starved pump validation to death (live: 37/44 sighted mint metadata
+		// never validated despite being fetchable in 40ms).
 		return []string{
 			"https://gateway-v3.pinata.cloud/ipfs/{cid}?format=raw",
-			"https://dweb.link/ipfs/{cid}?format=raw",
-			"https://ipfs.io/ipfs/{cid}?format=raw",
 		}
 	}
 	return strings.Split(v, ",")
