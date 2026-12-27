@@ -33,6 +33,10 @@ def klass(cid):
     return "legacy_dagpb_leaf_placebo"
 
 
+def verified(row):
+    return row.get("status") == 200 and row.get("sha_ok") is True and row.get("size_ok") is True and not row.get("error")
+
+
 def traffic(row):
     wb = row.get("writeback") or {}
     if not wb:
@@ -69,10 +73,14 @@ def summarize(rows):
     for row in rows:
         by[(row["source"], row["cid"], row.get("rep", 0))][row["arm"]] = row
     pairs = []
+    invalid_pairs = 0
     for (source, cid, rep), arms in sorted(by.items()):
         if "base" not in arms or "reverse" not in arms:
             continue
         base, reverse = arms["base"], arms["reverse"]
+        if not verified(base) or not verified(reverse):
+            invalid_pairs += 1
+            continue
         pairs.append({
             "source": source,
             "rep": rep,
@@ -88,6 +96,7 @@ def summarize(rows):
     return {
         "rows": len(rows),
         "pairs": len(pairs),
+        "excluded_invalid_pairs": invalid_pairs,
         "all": group(pairs),
         "by_class": {name: group([x for x in pairs if x["class"] == name]) for name in classes},
         "pair_rows": pairs,
