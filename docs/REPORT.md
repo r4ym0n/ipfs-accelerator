@@ -907,7 +907,16 @@ batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 
 
 2026-12-27 UTC。VM 中速窗口（slack P50 1085ms、61.9%≥500ms）900 秒实测生产版 wantsniff：分母 269，union before public 51.67%（strict）/55.39%（relaxed），被动侧对链侧加速臂增量 +24 mint（+8.9pt）。want channel probe 验证率 3.7% 为 entries 噪声的 2.6 倍，证实 depth -1 优先设计。本窗 want 臂增量约 +2pt 偏小：冷启动 mesh 覆盖低，且完整 probe 验证吃掉约一半领先（raw sighting 覆盖 5.1% vs 验证后 2.3%）——生产 prewarm 只需 hint 级 sighting，测量口径为保守下限。决定：sniffer 常驻扩网复测，评估 hint 级先行 prewarm 语义。
 
+## [R287 · 持久分类库因果命中、want 网格稳定性与 DHT 时延](rounds/R287.md)
 
+2026-12-27，925 秒同窗复测（want 嗅探 intake 生产形态第二轮）。union before
+public 54.3%（strict）/ 54.7%（cid），与 R285 持平略升。三个分解结论：
+(1) 分类库朴素命中 57.9% 系同窗扫描伪影，因果修正后 pre-chain 27.1%、
+pre-window（纯老资产）7.5%，方向正确但需天级积累；(2) want 覆盖率完全由
+网格中活跃 bot peer 数决定且极不稳定（35.8%→1.5%），leech 节点被 bitswap
+广播选择降权——reciprocity sniffer（服务所持块换取留在广播集）是工程化
+前提；(3) DHT provider 时延首轮样本太小且选择偏差大，下轮改用 IPNI 新鲜
+entries 作轮询输入。
 
 ## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
 
