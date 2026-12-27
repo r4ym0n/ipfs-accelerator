@@ -209,6 +209,33 @@ func TestCopycatSkipsFilesOverGatewayLimit(t *testing.T) {
 	}
 }
 
+func TestCopycatAllowsLargeFileWithinGatewayLimit(t *testing.T) {
+	p := testPool()
+	p.copycat.fileLimit = 8 << 20
+	p.copycat.hotBytes = 16 << 20
+	parts := make([][]byte, 16)
+	for i := range parts {
+		parts[i] = make([]byte, 256<<10)
+		parts[i][0] = byte(i)
+	}
+	root, h := fixtureDAG(t, parts...)
+	var bs []blocks.Block
+	var encoded int64
+	for _, b := range h.nodes {
+		bs = append(bs, b)
+		encoded += int64(len(b.RawData()))
+	}
+	if encoded <= maxBytes {
+		t.Fatal("fixture does not exercise the former encoded-size hard cap")
+	}
+	f := &flight{origin: "warm", priority: confirmed, blocks: bs}
+	f.bytes.Store(encoded)
+	p.remember(root.Cid(), f, time.Now())
+	if p.lookup(root.Cid(), time.Now()) != f {
+		t.Fatal("4MiB decoded file within 8MiB gateway limit was rejected by encoded size")
+	}
+}
+
 func TestCopycatConfigFromEnv(t *testing.T) {
 	if defaultCopycatCacheConfig().lowTTL != 60*time.Second {
 		t.Fatal(defaultCopycatCacheConfig().lowTTL)

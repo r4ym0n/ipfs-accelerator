@@ -169,6 +169,9 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 					}, observe,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchLocalKubo(raceCtx, cl, base, c, limit, racePublish)
+					},
+					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
+						return fetchNetworkKubo(raceCtx, cl, base, c, limit, racePublish)
 					})
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })

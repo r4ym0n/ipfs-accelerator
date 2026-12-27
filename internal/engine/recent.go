@@ -216,7 +216,7 @@ func hotRecent(f *flight) bool {
 
 func cacheableFile(c cid.Cid, f *flight, limit int) bool {
 	size := f.bytes.Load()
-	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 || size > maxBytes {
+	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 {
 		return false
 	}
 	return fileSizeWithinLimit(c, f.blocks, limit)
