@@ -273,3 +273,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R290](../../docs/rounds/R290.md) 额外 trustless 网络 lane 与静态 WPt peer 反证；入口为 research/rounds/r290/live_extra_gateway.py 和 analyze_extra_gateway.py。
 - [R292](../../docs/rounds/R292.md) wantsniff loopback cache 的 engine 边际收益反证；入口为 research/rounds/r292/live_wantsniff_loopback.py 和 analyze_wantsniff_loopback.py。
 - [R294](../../docs/rounds/R294.md) RC.6 生产形 30 分钟原生对照；入口为 research/rounds/r294/live_rc_native.py 和 analyze_live_rc_native.py。
+- [R293](../../docs/rounds/R293.md) 转化缺口分解：dag-pb 形状分类失败是全部瓶颈（v0 0/148 vs raw 65/72），复制滞后假设死亡；入口 research/rounds/r293/conversion.py。
