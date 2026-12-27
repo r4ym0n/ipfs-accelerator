@@ -114,7 +114,7 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 					continue
 				}
 				if fetchEnabled() && f != nil {
-					f.trigger(mhstr)
+					f.trigger(mhstr, pid)
 				}
 				if wr != nil && cache != nil {
 					serveEntry(wr, e.GetBlock(), e.GetWantType() == pb.Message_Wantlist_Have, cache, sendDontHave)
@@ -163,6 +163,17 @@ func main() {
 	seen := newSeenFilter(envInt("WANTSNIFF_DEDUPE_ENTRIES", 200000))
 	cache := newBlockCache(envInt("WANTSNIFF_CACHE_MB", 256) * 1024 * 1024)
 	f := newFetcher(cache, gatewayList(), envInt("WANTSNIFF_FETCH_WORKERS", 8), envInt("WANTSNIFF_MAX_BLOCK", 2*1024*1024))
+	scores := newPeerScores()
+	f.scores = scores
+	protected := sync.Map{}
+	f.onHot = func(pid string) {
+		if id, err := peer.Decode(pid); err == nil {
+			if _, dup := protected.LoadOrStore(pid, true); !dup {
+				host.ConnManager().Protect(id, "hot-pump-peer")
+				printErr("hot peer protected: " + pid)
+			}
+		}
+	}
 	sendDontHave := envOn("WANTSNIFF_SEND_DONT_HAVE", "0")
 	for _, id := range []protocol.ID{
 		"/ipfs/bitswap/1.2.0",
@@ -191,6 +202,24 @@ func main() {
 	}
 
 	printErr("peer id: ", host.ID().String())
+
+	// hot infrastructure peers: the pump/memecoin upload path pins to the
+	// Pinata fleet, so holding direct sessions with their public bitswap
+	// endpoint keeps us adjacent to fresh content at the source.
+	for _, ma := range []string{
+		"/dns4/bitswap-v3.pinata.cloud/tcp/443/wss/p2p/Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4",
+	} {
+		if ai, err := peer.AddrInfoFromString(ma); err == nil {
+			go func(ai peer.AddrInfo) {
+				ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
+				if err := host.Connect(ctx2, ai); err == nil {
+					printErr("hot infra peer connected")
+					host.ConnManager().Protect(ai.ID, "hot-infra")
+				}
+				cancel()
+			}(*ai)
+		}
+	}
 
 	maxPeers := envInt("WANTSNIFF_MAX_PEERS", 900)
 	go func() {

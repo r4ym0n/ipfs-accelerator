@@ -24,6 +24,71 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
+// peerScores tracks how pump-relevant each peer's wantlist is. The scoring
+// signal: a want we could actually fetch from the Pinata trustless gateway —
+// the pump/memecoin ecosystem pins there, so pinata-hosted wants mark hot
+// peers (indexer bots, creation infrastructure). Hot peers get connection
+// protection and fetch priority; random peers get neither. This is the
+// hot-peer-centric design: a handful of right peers beats a thousand random.
+type peerScores struct {
+	mu    sync.Mutex
+	score map[string]int
+	noise map[string]int
+}
+
+func newPeerScores() *peerScores {
+	return &peerScores{score: map[string]int{}, noise: map[string]int{}}
+}
+
+func (p *peerScores) hit(peer string) {
+	if peer == "" {
+		return
+	}
+	p.mu.Lock()
+	p.score[peer]++
+	p.mu.Unlock()
+}
+
+func (p *peerScores) miss(peer string) {
+	if peer == "" {
+		return
+	}
+	p.mu.Lock()
+	p.noise[peer]++
+	p.mu.Unlock()
+}
+
+func (p *peerScores) get(peer string) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.score[peer]
+}
+
+func (p *peerScores) topStrings(n int) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	type kv struct {
+		k string
+		v int
+	}
+	all := make([]kv, 0, len(p.score))
+	for k, v := range p.score {
+		all = append(all, kv{k, v})
+	}
+	for i := 0; i < len(all); i++ {
+		for j := i + 1; j < len(all); j++ {
+			if all[j].v > all[i].v {
+				all[i], all[j] = all[j], all[i]
+			}
+		}
+	}
+	out := make([]string, 0, n)
+	for i := 0; i < len(all) && i < n; i++ {
+		out = append(out, fmt.Sprintf("%s…:%d", all[i].k[:12], all[i].v))
+	}
+	return out
+}
+
 // blockCache is a byte-bounded LRU keyed by multihash hex.
 type blockCache struct {
 	mu     sync.Mutex
@@ -90,6 +155,8 @@ type fetcher struct {
 	served   *int64
 	mu       sync.Mutex
 	stats    map[string]int64
+	scores   *peerScores
+	onHot    func(peer string)
 }
 
 func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
@@ -122,7 +189,12 @@ func (f *fetcher) stat(k string) {
 }
 
 // trigger starts an async fetch unless cached or already in flight.
-func (f *fetcher) trigger(mhhex string) {
+// srcPeer attributes the want for hot-peer scoring; empty is fine.
+func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
+	peer := ""
+	if len(srcPeer) > 0 {
+		peer = srcPeer[0]
+	}
 	if _, ok := f.cache.get(mhhex); ok {
 		return
 	}
@@ -139,7 +211,7 @@ func (f *fetcher) trigger(mhhex string) {
 		if cs == "" {
 			return
 		}
-		for _, gw := range f.gateways {
+		for gi, gw := range f.gateways {
 			url := strings.Replace(gw, "{cid}", cs, 1)
 			req, err := http.NewRequestWithContext(context.Background(), "GET", url, nil)
 			if err != nil {
@@ -174,6 +246,17 @@ func (f *fetcher) trigger(mhhex string) {
 			}
 			f.cache.put(mhhex, body)
 			f.stat("fetch_ok")
+			if f.scores != nil && peer != "" {
+				if gi == 0 {
+					// first gateway is the pinata trustless host: pump-relevant
+					f.scores.hit(peer)
+					if f.onHot != nil && f.scores.get(peer) >= 3 {
+						f.onHot(peer)
+					}
+				} else {
+					f.scores.miss(peer)
+				}
+			}
 			return
 		}
 	}()
@@ -263,7 +346,13 @@ func serveStatsLine(cache *blockCache, f *fetcher) string {
 	serveCount.mu.Lock()
 	sb, sh, sd := serveCount.blocks, serveCount.haves, serveCount.dhaves
 	serveCount.mu.Unlock()
-	return fmt.Sprintf("cache_blocks=%d cache_bytes=%d served_blocks=%d served_haves=%d sent_donthaves=%d %s", n, used, sb, sh, sd, strings.Join(parts, " "))
+	hot := ""
+	if f.scores != nil {
+		if tops := f.scores.topStrings(5); len(tops) > 0 {
+			hot = " hot=[" + strings.Join(tops, " ") + "]"
+		}
+	}
+	return fmt.Sprintf("cache_blocks=%d cache_bytes=%d served_blocks=%d served_haves=%d sent_donthaves=%d %s%s", n, used, sb, sh, sd, strings.Join(parts, " "), hot)
 }
 
 func envOn(key, def string) bool {
