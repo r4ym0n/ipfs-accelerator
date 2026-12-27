@@ -79,12 +79,16 @@ func (f *seenFilter) fresh(k string) bool {
 	return true
 }
 
-func handleStream(s network.Stream, seen *seenFilter) {
+func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetcher, sendDontHave bool) {
 	defer s.Close()
 	pid := s.Conn().RemotePeer().String()
 	protoID := string(s.Protocol())
 	s.SetReadDeadline(time.Now().Add(10 * time.Minute))
 	rdr := msgio.NewVarintReaderSize(s, 1<<20)
+	var wr *msgioWriter
+	if serveEnabled() {
+		wr = &msgioWriter{w: msgio.NewVarintWriter(s)}
+	}
 	for {
 		buf, err := rdr.ReadMsg()
 		if err != nil {
@@ -108,6 +112,12 @@ func handleStream(s network.Stream, seen *seenFilter) {
 				// downstream only accepts sha2-256 32-byte multihashes
 				if len(mhstr) != 68 || mhstr[:4] != "1220" {
 					continue
+				}
+				if fetchEnabled() && f != nil {
+					f.trigger(mhstr)
+				}
+				if wr != nil && cache != nil {
+					serveEntry(wr, e.GetBlock(), e.GetWantType() == pb.Message_Wantlist_Have, cache, sendDontHave)
 				}
 				if !seen.fresh(mhstr) {
 					continue
@@ -151,6 +161,9 @@ func main() {
 	}
 
 	seen := newSeenFilter(envInt("WANTSNIFF_DEDUPE_ENTRIES", 200000))
+	cache := newBlockCache(envInt("WANTSNIFF_CACHE_MB", 256) * 1024 * 1024)
+	f := newFetcher(cache, gatewayList(), envInt("WANTSNIFF_FETCH_WORKERS", 8), envInt("WANTSNIFF_MAX_BLOCK", 2*1024*1024))
+	sendDontHave := envOn("WANTSNIFF_SEND_DONT_HAVE", "0")
 	for _, id := range []protocol.ID{
 		"/ipfs/bitswap/1.2.0",
 		"/ipfs/bitswap/1.1.0",
@@ -158,8 +171,14 @@ func main() {
 		"/ipfs/bitswap",
 	} {
 		id := id
-		host.SetStreamHandler(id, func(s network.Stream) { handleStream(s, seen) })
+		host.SetStreamHandler(id, func(s network.Stream) { handleStream(s, seen, cache, f, sendDontHave) })
 	}
+	go func() {
+		for {
+			time.Sleep(60 * time.Second)
+			printErr("serve-stats: " + serveStatsLine(cache, f))
+		}
+	}()
 
 	kad, err := dht.New(host,
 		dht.Mode(dht.ModeServer),

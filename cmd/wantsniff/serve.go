@@ -1,0 +1,291 @@
+// serve.go implements the reciprocity half of wantsniff: a byte-bounded
+// in-memory block cache, a rate-limited HTTP gateway fetcher that fills it
+// for sighted wants, and bitswap response writers so the node serves blocks
+// it holds. R287 showed pure leech sniffers get deprioritized out of bot
+// broadcast sets within hours; serving held blocks is what keeps the want
+// visibility channel alive.
+package main
+
+import (
+	"context"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	pb "github.com/ipfs/boxo/bitswap/message/pb"
+	cid "github.com/ipfs/go-cid"
+	msgio "github.com/libp2p/go-msgio"
+	"github.com/multiformats/go-multihash"
+	"google.golang.org/protobuf/proto"
+)
+
+// blockCache is a byte-bounded LRU keyed by multihash hex.
+type blockCache struct {
+	mu     sync.Mutex
+	max    int
+	used   int
+	blocks map[string][]byte
+	ring   []string
+	pos    int
+	have   map[string]struct{}
+}
+
+func newBlockCache(maxBytes int) *blockCache {
+	return &blockCache{max: maxBytes, blocks: map[string][]byte{}, have: map[string]struct{}{}}
+}
+
+func (c *blockCache) get(k string) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	b, ok := c.blocks[k]
+	return b, ok
+}
+
+func (c *blockCache) put(k string, b []byte) {
+	if len(b) > c.max/4 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.blocks[k]; ok {
+		return
+	}
+	for c.used+len(b) > c.max && len(c.ring) > 0 {
+		victim := c.ring[c.pos]
+		c.pos = (c.pos + 1) % len(c.ring)
+		if vb, ok := c.blocks[victim]; ok {
+			c.used -= len(vb)
+			delete(c.blocks, victim)
+		}
+	}
+	if len(c.ring) < 4096 {
+		c.ring = append(c.ring, k)
+	} else {
+		c.ring[c.pos] = k
+		c.pos = (c.pos + 1) % len(c.ring)
+	}
+	c.blocks[k] = b
+	c.used += len(b)
+}
+
+func (c *blockCache) size() (int, int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.blocks), c.used
+}
+
+// fetcher dedupes and rate-limits HTTP gateway fetches for sighted wants.
+type fetcher struct {
+	cache    *blockCache
+	inflight sync.Map
+	gateways []string
+	client   *http.Client
+	sem      chan struct{}
+	maxBlock int
+	served   *int64
+	mu       sync.Mutex
+	stats    map[string]int64
+}
+
+func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fetcher {
+	return &fetcher{
+		cache:    cache,
+		gateways: gateways,
+		client:   &http.Client{Timeout: 6 * time.Second},
+		sem:      make(chan struct{}, workers),
+		maxBlock: maxBlock,
+		stats:    map[string]int64{},
+	}
+}
+
+func cidStringFromMH(mhhex string, codec uint64) string {
+	b, err := hex.DecodeString(mhhex)
+	if err != nil {
+		return ""
+	}
+	m, err := multihash.Cast(b)
+	if err != nil {
+		return ""
+	}
+	return cid.NewCidV1(codec, m).String()
+}
+
+func (f *fetcher) stat(k string) {
+	f.mu.Lock()
+	f.stats[k]++
+	f.mu.Unlock()
+}
+
+// trigger starts an async fetch unless cached or already in flight.
+func (f *fetcher) trigger(mhhex string) {
+	if _, ok := f.cache.get(mhhex); ok {
+		return
+	}
+	if _, loaded := f.inflight.LoadOrStore(mhhex, struct{}{}); loaded {
+		return
+	}
+	f.sem <- struct{}{}
+	go func() {
+		defer func() { <-f.sem; f.inflight.Delete(mhhex) }()
+		// raw codec first: pump metadata/images are raw-leaf or dag-pb; the
+		// gateway path is multihash-keyed for trustless retrieval, so codec
+		// choice only shapes the URL, not what we verify.
+		cs := cidStringFromMH(mhhex, 0x55)
+		if cs == "" {
+			return
+		}
+		for _, gw := range f.gateways {
+			url := strings.Replace(gw, "{cid}", cs, 1)
+			req, err := http.NewRequestWithContext(context.Background(), "GET", url, nil)
+			if err != nil {
+				continue
+			}
+			req.Header.Set("Accept", "application/vnd.ipld.raw")
+			req.Header.Set("User-Agent", "ipfs-accelerator-lab/1")
+			resp, err := f.client.Do(req)
+			if err != nil {
+				f.stat("fetch_error")
+				continue
+			}
+			body, err := io.ReadAll(io.LimitReader(resp.Body, int64(f.maxBlock)+1))
+			resp.Body.Close()
+			if err != nil || resp.StatusCode != 200 || len(body) == 0 || len(body) > f.maxBlock {
+				f.stat("fetch_miss")
+				continue
+			}
+			// verify the block hashes to the wanted multihash
+			mhb, err := hex.DecodeString(mhhex)
+			if err != nil {
+				return
+			}
+			dec, err := multihash.Decode(mhb)
+			if err != nil {
+				return
+			}
+			sum, err := multihash.Sum(body, dec.Code, -1)
+			if err != nil || sum.HexString() != mhhex {
+				f.stat("fetch_bad_hash")
+				continue
+			}
+			f.cache.put(mhhex, body)
+			f.stat("fetch_ok")
+			return
+		}
+	}()
+}
+
+var serveCount struct {
+	mu     sync.Mutex
+	blocks int64
+	haves  int64
+	dhaves int64
+}
+
+func bumpServe(blocks, haves, dhaves int64) {
+	serveCount.mu.Lock()
+	serveCount.blocks += blocks
+	serveCount.haves += haves
+	serveCount.dhaves += dhaves
+	serveCount.mu.Unlock()
+}
+
+// serveEntry writes one response message for a wantlist entry if we hold the
+// block. Returns true when a response was written.
+func serveEntry(w *msgioWriter, entryCidBytes []byte, wantHave bool, cache *blockCache, sendDontHave bool) bool {
+	c, err := cid.Cast(entryCidBytes)
+	if err != nil {
+		return false
+	}
+	mhhex := multihash.Multihash(c.Hash()).HexString()
+	block, ok := cache.get(mhhex)
+	resp := &pb.Message{}
+	if ok {
+		if wantHave {
+			resp.BlockPresences = []*pb.Message_BlockPresence{
+				{Cid: entryCidBytes, Type: pb.Message_Have},
+			}
+		} else {
+			resp.Payload = []*pb.Message_Block{
+				{Prefix: c.Prefix().Bytes(), Data: block},
+			}
+		}
+	} else {
+		if !sendDontHave {
+			return false
+		}
+		resp.BlockPresences = []*pb.Message_BlockPresence{
+			{Cid: entryCidBytes, Type: pb.Message_DontHave},
+		}
+	}
+	buf, err := proto.Marshal(resp)
+	if err != nil {
+		return false
+	}
+	if w.write(buf) != nil {
+		return false
+	}
+	if ok {
+		if wantHave {
+			bumpServe(0, 1, 0)
+		} else {
+			bumpServe(1, 0, 0)
+		}
+	} else {
+		bumpServe(0, 0, 1)
+	}
+	return true
+}
+
+type msgioWriter struct {
+	mu sync.Mutex
+	w  msgio.WriteCloser
+}
+
+func (m *msgioWriter) write(buf []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.w.WriteMsg(buf)
+}
+
+func serveStatsLine(cache *blockCache, f *fetcher) string {
+	n, used := cache.size()
+	f.mu.Lock()
+	parts := make([]string, 0, len(f.stats))
+	for k, v := range f.stats {
+		parts = append(parts, fmt.Sprintf("%s=%d", k, v))
+	}
+	f.mu.Unlock()
+	serveCount.mu.Lock()
+	sb, sh, sd := serveCount.blocks, serveCount.haves, serveCount.dhaves
+	serveCount.mu.Unlock()
+	return fmt.Sprintf("cache_blocks=%d cache_bytes=%d served_blocks=%d served_haves=%d sent_donthaves=%d %s", n, used, sb, sh, sd, strings.Join(parts, " "))
+}
+
+func envOn(key, def string) bool {
+	v := os.Getenv(key)
+	if v == "" {
+		v = def
+	}
+	return v == "1"
+}
+
+func serveEnabled() bool { return envOn("WANTSNIFF_SERVE_ENABLED", "1") }
+
+func fetchEnabled() bool { return envOn("WANTSNIFF_FETCH_ENABLED", "1") }
+
+func gatewayList() []string {
+	v := os.Getenv("WANTSNIFF_FETCH_GATEWAYS")
+	if v == "" {
+		return []string{
+			"https://gateway-v3.pinata.cloud/ipfs/{cid}?format=raw",
+			"https://dweb.link/ipfs/{cid}?format=raw",
+			"https://ipfs.io/ipfs/{cid}?format=raw",
+		}
+	}
+	return strings.Split(v, ",")
+}
