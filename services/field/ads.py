@@ -38,8 +38,17 @@ def event(kind, **row):
 
 
 def idle():
+    # Disk headroom is a safety valve tied to the field data volume. Outside
+    # containers that volume may not exist at all (dev VMs, harnesses); a
+    # missing path must not wedge probing forever, so only enforce the valve
+    # when the path is present.
+    data_path = os.environ.get('FIELD_IDLE_STATVFS_PATH') or os.environ.get('FIELD_DATA_PATH') or '/data'
     try:
-        if os.statvfs('/data').f_bavail * os.statvfs('/data').f_frsize < (2 << 30):
+        try:
+            vfs = os.statvfs(data_path)
+        except FileNotFoundError:
+            vfs = None
+        if vfs is not None and vfs.f_bavail * vfs.f_frsize < (2 << 30):
             return False
         port = int(os.environ.get('PORT') or os.environ.get('API_PORT', '18711'))
     except (OSError, ValueError):
