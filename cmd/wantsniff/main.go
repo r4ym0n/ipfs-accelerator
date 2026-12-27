@@ -332,7 +332,7 @@ func main() {
 	lastWant.Store(time.Now())
 	go func() {
 		started := time.Now()
-		var hist [4]int64
+		var hist [5]int64
 		histPos := 0
 		for {
 			time.Sleep(30 * time.Second)
@@ -353,15 +353,18 @@ func main() {
 			// goroutine, which has been observed to wedge in production while
 			// the rest of the process stayed alive. Four consecutive low 30s
 			// samples = two sustained minutes below threshold.
-			// sustained-rate test over a 2-minute sliding window (4 checks):
-			// bursty trickles cannot spike a single 30s sample and reset the
-			// streak, because the window total is compared directly.
+			// sustained-rate test over a 2-minute sliding window. The ring
+			// holds 5 samples 30s apart so the delta spans a full 120s (4
+			// gaps) — with 4 slots the window only covers 90s and the
+			// 2-minute threshold false-triggers even at steady intake.
+			// Bursty trickles cannot spike a single 30s sample because the
+			// window total is compared directly.
 			threshold := int64(envInt("WANTSNIFF_WATCHDOG_MIN_ENTRIES_PER_MIN", 30))
 			cur := wantEntries.Load()
-			hist[histPos%4] = cur
+			hist[histPos%5] = cur
 			histPos++
-			if histPos >= 4 {
-				windowEntries := cur - hist[histPos%4]
+			if histPos >= 5 {
+				windowEntries := cur - hist[histPos%5]
 				if peers >= 3 && windowEntries < threshold*2 {
 					printErr(fmt.Sprintf("watchdog: want entries %d in 2min below %d/min with %d peers connected, exiting for restart", windowEntries, threshold, peers))
 					os.Exit(2)
