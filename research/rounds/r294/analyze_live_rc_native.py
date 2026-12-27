@@ -291,6 +291,37 @@ def analyze(events_path, engine_log_path=None):
             acc_rescues.append({"cid": race.get("metadata_cid"), "native_status": n.get("status"), "accelerator_ms": a.get("ms")})
         elif n.get("status") == "ok":
             native_faster_unique.append({"cid": race.get("metadata_cid"), "accelerator_status": a.get("status"), "native_ms": n.get("ms")})
+    measure_start = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
+    buckets = {}
+    if isinstance(measure_start, (int, float)):
+        for race in races:
+            event_t = race.get("event_t")
+            if not isinstance(event_t, (int, float)):
+                continue
+            idx = int((event_t - measure_start) // 300)
+            buckets.setdefault(idx, []).append(race)
+    bucket_rows = []
+    for idx in sorted(buckets):
+        group = buckets[idx]
+        nv, av, pd, okpairs = [], [], [], 0
+        for race in group:
+            n = (race.get("arms") or {}).get("native") or {}
+            a = (race.get("arms") or {}).get("accelerator") or {}
+            if n.get("status") == "ok":
+                nv.append(float(n.get("ms") or 0))
+            if a.get("status") == "ok":
+                av.append(float(a.get("ms") or 0))
+            if n.get("status") == a.get("status") == "ok":
+                okpairs += 1
+                pd.append(float(n.get("ms") or 0) - float(a.get("ms") or 0))
+        bucket_rows.append({
+            "bucket": idx, "start_s": idx * 300, "races": len(group),
+            "native_ok": len(nv), "accelerator_ok": len(av),
+            "native_p50": percentile(nv, .5), "accelerator_p50": percentile(av, .5),
+            "native_le1s": sum(x <= 1000 for x in nv), "accelerator_le1s": sum(x <= 1000 for x in av),
+            "paired_delta_p50": percentile(pd, .5), "paired_ok": okpairs,
+        })
+    out["time_buckets_300s"] = bucket_rows
     deltas = [n - a for _, n, a in both]
     out["paired"] = {
         "both_ok": len(both),
