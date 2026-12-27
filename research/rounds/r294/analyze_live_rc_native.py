@@ -243,6 +243,29 @@ def writeback_index(log_path):
     return out
 
 
+def usage_file_summary(path):
+    rows = []
+    try:
+        for line in Path(path).read_text().splitlines():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                pass
+    except OSError:
+        return {}
+    rows = [r for r in rows if isinstance(r.get("cpu_s"), (int, float))]
+    if len(rows) < 2:
+        return {}
+    first, last = rows[0], rows[-1]
+    dt = max(0.001, last["t"] - first["t"])
+    cpu_delta = max(0.0, last["cpu_s"] - first["cpu_s"])
+    return {
+        "first_t": first["t"], "last_t": last["t"], "cpu_s_end_total": round(last["cpu_s"], 3),
+        "cpu_s_observed_delta": round(cpu_delta, 3), "cpu_fraction_observed": round(cpu_delta / dt, 4),
+        "rss_kib_end": int(last.get("rss_kib") or 0), "samples": len(rows),
+    }
+
+
 def analyze(events_path, engine_log_path=None):
     rows = [json.loads(x) for x in Path(events_path).read_text().splitlines() if x.strip()]
     races = [r for r in rows if r.get("kind") == "race"]
