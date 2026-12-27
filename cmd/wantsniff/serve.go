@@ -24,6 +24,7 @@ import (
 	pb "github.com/ipfs/boxo/bitswap/message/pb"
 	dagpb "github.com/ipfs/boxo/ipld/merkledag/pb"
 	cid "github.com/ipfs/go-cid"
+	"github.com/libp2p/go-libp2p/core/network"
 	msgio "github.com/libp2p/go-msgio"
 	"github.com/multiformats/go-multihash"
 	"google.golang.org/protobuf/proto"
@@ -136,6 +137,16 @@ func (c *blockCache) put(k string, b []byte) {
 	if len(c.ring) < 4096 {
 		c.ring = append(c.ring, k)
 	} else {
+		// overwriting a full ring slot orphans the victim unless it is deleted
+		// here: no ring entry references it anymore, so it would never be
+		// evicted again and the cache leaks one block per overwrite
+		victim := c.ring[c.pos]
+		if victim != k {
+			if vb, ok := c.blocks[victim]; ok {
+				c.used -= len(vb)
+				delete(c.blocks, victim)
+			}
+		}
 		c.ring[c.pos] = k
 		c.pos = (c.pos + 1) % len(c.ring)
 	}
@@ -463,9 +474,21 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 		return
 	}
 	if hot {
-		f.sem <- struct{}{}
+		select {
+		case f.sem <- struct{}{}:
+		default:
+			f.inflight.Delete(mhhex)
+			f.stat("admission_drop_hot")
+			return
+		}
 	} else {
-		f.losem <- struct{}{}
+		select {
+		case f.losem <- struct{}{}:
+		default:
+			f.inflight.Delete(mhhex)
+			f.stat("admission_drop_cold")
+			return
+		}
 	}
 	go func() {
 		sentRequest := false
@@ -709,11 +732,18 @@ func serveEntry(w *msgioWriter, entryCidBytes []byte, wantHave bool, cache *bloc
 type msgioWriter struct {
 	mu sync.Mutex
 	w  msgio.WriteCloser
+	st network.Stream
 }
 
 func (m *msgioWriter) write(buf []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// bounded write deadline: without it a peer that never reads (or TCP
+	// backpressure) wedges this stream's read loop forever on WriteMsg,
+	// which is one of the decay-candidate mechanisms (R302)
+	if m.st != nil {
+		m.st.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	}
 	return m.w.WriteMsg(buf)
 }
 

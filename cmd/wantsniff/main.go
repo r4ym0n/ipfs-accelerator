@@ -130,7 +130,7 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 	rdr := msgio.NewVarintReaderSize(s, 1<<20)
 	var wr *msgioWriter
 	if serveEnabled() {
-		wr = &msgioWriter{w: msgio.NewVarintWriter(s)}
+		wr = &msgioWriter{w: msgio.NewVarintWriter(s), st: s}
 	}
 	for {
 		buf, err := rdr.ReadMsg()
