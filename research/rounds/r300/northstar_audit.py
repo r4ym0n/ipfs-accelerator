@@ -258,13 +258,15 @@ def measure_chain(port, metadata_cid, deadline, event_t):
     if "error" in meta:
         out.update(status="metadata_failed", error=meta.get("error"), ms=total_ms())
         return out
+    raw_image_ref = ""
     try:
         doc = json.loads(meta_body.decode())
-        ref = fc.image_hint(doc.get("image") or doc.get("imageUri") or doc.get("image_uri"))
+        raw_image_ref = str(doc.get("image") or doc.get("imageUri") or doc.get("image_uri") or "")[:512]
+        ref = fc.image_hint(raw_image_ref)
     except Exception:
         ref = ""
     if not ref:
-        out.update(status="unsupported_image_ref", ms=total_ms())
+        out.update(status="unsupported_image_ref", raw_image_ref=raw_image_ref, ms=total_ms())
         return out
     cid, tail = fc.split_ipfs_ref(ref)
     read_ref = cid + tail
