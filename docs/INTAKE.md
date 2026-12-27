@@ -1,6 +1,6 @@
 # 第一阶段 Intake 能力手册
 
-状态：2026-12-25 的 `main`。本文描述当前主干；`v0.4.0-rc.5` tag 不包含后面的 Solana mint-authority 过滤修正、gRPC intake 和环境变量重命名。第一阶段的目标是把尽可能多的 CID/创建信号尽早收口到统一 `Signal`、admission 和观测面；下载、组装、gateway 与 pin 生命周期仍归第二、第三层。
+状态：`v0.4.0-rc.6`。本文描述当前主干；该候选版包含 Solana mint-authority 过滤修正、可选 gRPC intake、`INTAKE_*` / `ACQ_*` 环境变量硬切、IPNI checkpoint/深回补和 Bitswap wantsniff reciprocity 实验。第一阶段的目标是把尽可能多的 CID/创建信号尽早收口到统一 `Signal`、admission 和观测面；下载、组装、gateway 与 pin 生命周期仍归第二、第三层。
 
 配置命名按层拆分：第一层 source 和 admission 使用 `INTAKE_*`，第二层产品级预热/写回开关使用 `ACQ_*`；旧 `PREHEAT_*` 不再读取。`ENGINE_*` 仍保留给底层 transport、peer、cache 和高级调优实现细节。
 
