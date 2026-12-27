@@ -89,7 +89,23 @@ def analyze(path):
 
 
 def main():
-    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    # positional inputs only: skip flags and the --json value, which is an
+    # output destination, not an input file
+    argv = sys.argv[1:]
+    args = []
+    skip = False
+    json_out = None
+    for i, a in enumerate(argv):
+        if skip:
+            skip = False
+            continue
+        if a == '--json':
+            json_out = argv[i + 1] if i + 1 < len(argv) else None
+            skip = True
+            continue
+        if a.startswith('--'):
+            continue
+        args.append(a)
     out = []
     for path in args:
         res = analyze(path)
@@ -105,9 +121,8 @@ def main():
         with open(probe_path, 'w') as f:
             for x in never[:40]:
                 f.write(json.dumps(x) + '\n')
-    if '--json' in sys.argv:
-        idx = sys.argv.index('--json')
-        json.dump(out, open(sys.argv[idx + 1], 'w'))
+    if json_out:
+        json.dump(out, open(json_out, 'w'))
 
 
 if __name__ == '__main__':
