@@ -160,6 +160,12 @@ func main() {
 		panic(err)
 	}
 
+	validatedSink = func(r validatedRow) {
+		r.TimeMs = time.Now().UnixMilli()
+		outMu.Lock()
+		out.Encode(r)
+		outMu.Unlock()
+	}
 	seen := newSeenFilter(envInt("WANTSNIFF_DEDUPE_ENTRIES", 200000))
 	cache := newBlockCache(envInt("WANTSNIFF_CACHE_MB", 256) * 1024 * 1024)
 	f := newFetcher(cache, gatewayList(), envInt("WANTSNIFF_FETCH_WORKERS", 8), envInt("WANTSNIFF_MAX_BLOCK", 2*1024*1024))

@@ -175,6 +175,60 @@ func newFetcher(cache *blockCache, gateways []string, workers, maxBlock int) *fe
 // (name/symbol/image string keys) or image magic bytes. Hot-peer scoring
 // uses this — pinata-fetchability alone is too weak, since general
 // indexers fetch plenty of pinata-hosted noise.
+// extractImageCID parses token metadata JSON and returns the ipfs image
+// CID text (raw or dag-pb form as written). Handles ipfs://, gateway URLs
+// and bare CIDs.
+func extractImageCID(b []byte) string {
+	if idx := indexByteIn(b, '{'); idx >= 0 && idx < 512 {
+		b = b[idx:]
+	}
+	var o map[string]interface{}
+	if json.Unmarshal(b, &o) != nil {
+		return ""
+	}
+	img, _ := o["image"].(string)
+	if img == "" {
+		return ""
+	}
+	if strings.HasPrefix(img, "ipfs://") {
+		img = strings.TrimPrefix(img, "ipfs://")
+	} else if strings.Contains(img, "/ipfs/") {
+		parts := strings.Split(img, "/ipfs/")
+		img = parts[len(parts)-1]
+	}
+	img = strings.Trim(img, "/ \t\n\r\"")
+	if i := strings.IndexAny(img, "?#"); i >= 0 {
+		img = img[:i]
+	}
+	if len(img) < 40 || len(img) > 80 {
+		return ""
+	}
+	if _, err := cid.Decode(img); err != nil {
+		return ""
+	}
+	return img
+}
+
+// validatedEmit carries a pump-validated sighting downstream: the sniffer
+// itself fetched and classified the block, so consumers can admit at hint
+// trust without re-validating.
+type validatedRow struct {
+	Type   string `json:"type"`
+	TimeMs int64  `json:"time_ms"`
+	MH     string `json:"mh"`
+	CID    string `json:"cid,omitempty"`
+	Image  string `json:"image,omitempty"`
+	Peer   string `json:"peer,omitempty"`
+}
+
+var validatedSink func(validatedRow)
+
+func emitValidated(r validatedRow) {
+	if validatedSink != nil {
+		validatedSink(r)
+	}
+}
+
 func indexByteIn(b []byte, c byte) int {
 	for i, x := range b {
 		if x == c {
@@ -298,9 +352,9 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			}
 			f.cache.put(mhhex, body)
 			f.stat("fetch_ok")
+			shape := classifyBlockShape(body)
+			f.stat("shape_" + shape)
 			if f.scores != nil && peer != "" {
-				shape := classifyBlockShape(body)
-				f.stat("shape_" + shape)
 				if shape == "pump_metadata" || shape == "image" {
 					f.scores.hit(peer)
 					if f.onHot != nil && f.scores.get(peer) >= 3 {
@@ -309,6 +363,25 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 				} else {
 					f.scores.miss(peer)
 				}
+			}
+			if shape == "pump_metadata" {
+				vr := validatedRow{Type: "pump_meta", MH: mhhex, CID: cs, Peer: peer}
+				if img := extractImageCID(body); img != "" {
+					vr.Image = img
+					emitValidated(vr)
+					// speculative image prewarm: the image is the asset that
+					// matters downstream; fetch it into the serving cache now.
+					if pc, err := cid.Decode(img); err == nil {
+						imh := multihash.Multihash(pc.Hash()).HexString()
+						if len(imh) == 68 {
+							go f.trigger(imh, peer)
+						}
+					}
+				} else {
+					emitValidated(vr)
+				}
+			} else if shape == "image" {
+				emitValidated(validatedRow{Type: "pump_image", MH: mhhex, CID: cs, Peer: peer})
 			}
 			return
 		}
