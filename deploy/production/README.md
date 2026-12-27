@@ -16,7 +16,7 @@
 
 升级时保留已有 .env 和 COMPOSE_PROJECT_NAME，但 Intake/Acquisition 变量已按层重命名为 `INTAKE_*` / `ACQ_*`；旧 `PREHEAT_*` 不再读取。若旧变量仍非空，配置检查或启动会直接报 `invalid_configuration`，field 是旧名、reason 是 `renamed`，hint 给出新名；升级前必须按下文“旧变量速查”手工改名并删除旧名。未设置 APP_MODE 但指定了旧 ENABLE_GATEWAY 或 ENABLE_FEED 时，保留旧总开关组合，日志标为 auto。三者均缺省时进入 full。旧文件缺少的选项会采用新默认值，尤其要核对 BSC、广告和 Filebase 的外部请求。显式 APP_MODE 优先于旧总开关。仅做广告时省略 APP_MODE，显式配置 ENABLE_GATEWAY=0、ENABLE_FEED=0 和 INTAKE_IPNI_ENABLED=1。切换前先检查旧 GATEWAY_BIND、已启用的来源及其他付费开关。新模板不要覆盖合并进旧配置。
 
-Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空值也优先。Kubo、Gateway 等少数非 Intake 字段仍保留既有别名优先级；Intake/Acquisition 只读取 `INTAKE_*` / `ACQ_*` 新名。Compose 只把非空旧 Intake/Acquisition 变量的“名字”传入容器用于报错，不传旧值，旧值不会生效。容器内部也使用新字段，日志和校验错误会显示新名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full INTAKE_BSC_ENABLED=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的部署别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d accelerator` 应用修改。
+Compose 读取 .env 或宿主机变量时，同名以宿主机为先，显式空值也优先。Kubo、Gateway 等少数非 Intake 字段仍保留既有别名优先级；Intake/Acquisition 只读取 `INTAKE_*` / `ACQ_*` 新名。Compose 只把非空旧 Intake/Acquisition 变量的“名字”传入容器用于报错，不传旧值，旧值不会生效。容器内部也使用新字段，日志和校验错误会显示新名。模块变量在 Compose 解析阶段展开，临时测试用 `APP_MODE=full INTAKE_BSC_ENABLED=1 docker compose run --rm --no-deps --entrypoint python accelerator settings.py`。不要用 run 的 -e 传入仅在 Compose 层解析的部署别名。源码更新先执行 `docker compose build accelerator`，使用配套镜像与 Compose 文件。使用 `docker compose up -d --remove-orphans accelerator` 应用修改；升级本版本时必须带 `--remove-orphans`，以停止已从 Compose 删除的旧 logo worker 容器。
 
 ## 配置按作用域速查
 
@@ -236,7 +236,7 @@ PumpDev 默认只处理 IPFS 根 CID。可选路径功能适用于 metadata.imag
 
 ```sh
 git pull --ff-only
-docker compose up -d --no-deps --build --wait --wait-timeout 100 accelerator
+docker compose up -d --no-deps --build --wait --wait-timeout 100 --remove-orphans accelerator
 docker compose --profile ab run --rm --no-deps -e AB_SECONDS=600 ab
 ```
 
