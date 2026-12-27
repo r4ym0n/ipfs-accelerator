@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Analyze R298 paired leaf-block trustless HTTP events."""
+"""Analyze R298 paired leaf-block trustless HTTP events.
+
+HTTP payload is traffic/error evidence, not proof of verified retrieval. Leaf
+credit is limited to exact successful leaf lanes or reactive leaf/range sources
+that only publish after a leaf hash verifies.
+"""
 import argparse
 import json
 import statistics
@@ -13,11 +18,27 @@ def pct(rows, p):
     return rows[min(len(rows) - 1, int((len(rows) - 1) * p / 100 + 0.5))]
 
 
-def leaf_stages(arm):
+def leaf_candidate_stages(arm):
     out = []
     for stage in ('metadata', 'image'):
         peer = str((arm.get(stage) or {}).get('root_peer') or '')
-        if 'leaf' in peer:
+        if 'leaf' in peer or 'range' in peer:
+            out.append(stage)
+    return out
+
+
+def verified_leaf_peer(peer):
+    peer = str(peer or '')
+    if 'leaf-http' in peer or 'range-http' in peer:
+        return True
+    return peer.startswith('http:') and (peer.endswith('-leaf') or peer.endswith('-range'))
+
+
+def verified_leaf_stages(arm):
+    out = []
+    for stage in ('metadata', 'image'):
+        peer = str((arm.get(stage) or {}).get('root_peer') or '')
+        if verified_leaf_peer(peer):
             out.append(stage)
     return out
 
@@ -102,7 +123,8 @@ def main():
     status = Counter()
     winners = Counter()
     paired = []
-    leaf_rows = []
+    leaf_candidate_rows = []
+    verified_leaf_rows = []
     union_leaf_traffic = leaf_cid_traffic(args.union_engine_log)
     for race in races:
         base = race.get('arms', {}).get('baseline', {})
@@ -116,19 +138,23 @@ def main():
                     winners[(arm_name, stage, str(peer))] += 1
         image_cid = union.get('image_cid') or base.get('image_cid')
         image_leaf = union_leaf_traffic.get(image_cid, {'requests': 0, 'payload_bytes': 0})
-        row = {'metadata_cid': race.get('metadata_cid'), 'leaf_stages': leaf_stages(union),
+        row = {'metadata_cid': race.get('metadata_cid'),
+               'leaf_candidate_stages': leaf_candidate_stages(union),
+               'verified_leaf_stages': verified_leaf_stages(union),
                'leaf_image_requests': image_leaf['requests'], 'leaf_image_payload_bytes': image_leaf['payload_bytes']}
         add_row(row, base, 'baseline')
         add_row(row, union, 'union')
-        if row['leaf_stages']:
-            leaf_rows.append(row)
+        if row['leaf_candidate_stages']:
+            leaf_candidate_rows.append(row)
+        if row['verified_leaf_stages']:
+            verified_leaf_rows.append(row)
         if base.get('status') == 'ok' and union.get('status') == 'ok':
             row['delta'] = union.get('ready_ms') - base.get('ready_ms')
             row['image_delta'] = union.get('image_wall_after_metadata_ms') - base.get('image_wall_after_metadata_ms')
             paired.append(row)
 
     multiblock = [x for x in paired if (x.get('baseline_image_blocks') or 0) >= 5 or (x.get('union_image_blocks') or 0) >= 5]
-    leaf_multiblock = [x for x in multiblock if x['leaf_stages']]
+    leaf_multiblock = [x for x in multiblock if x['verified_leaf_stages']]
     deltas = [x['delta'] for x in paired]
     image_deltas = [x['image_delta'] for x in paired]
     summary = {
@@ -136,10 +162,12 @@ def main():
         'paired_ok': len(paired),
         'status_counts': {f'{k[0]}:{k[1]}': v for k, v in sorted(status.items())},
         'winner_counts': {f'{k[0]}:{k[1]}:{k[2]}': v for k, v in sorted(winners.items())},
-        'leaf_contributor_tasks': sum(len(x['leaf_stages']) for x in leaf_rows),
-        'leaf_contributor_races': len(leaf_rows),
-        'leaf_fetch_image_races': sum(x['leaf_image_payload_bytes'] > 4096 for x in paired),
-        'strict_leaf_rescues': [x for x in leaf_rows if x['union_status'] == 'ok' and x['baseline_status'] != 'ok'],
+        'leaf_candidate_tasks': sum(len(x['leaf_candidate_stages']) for x in leaf_candidate_rows),
+        'leaf_candidate_races': len(leaf_candidate_rows),
+        'leaf_contributor_tasks': sum(len(x['verified_leaf_stages']) for x in verified_leaf_rows),
+        'leaf_contributor_races': len(verified_leaf_rows),
+        'leaf_http_traffic_image_races': sum(x['leaf_image_payload_bytes'] > 4096 for x in paired),
+        'strict_leaf_rescues': [x for x in verified_leaf_rows if x['union_status'] == 'ok' and x['baseline_status'] != 'ok'],
         'multiblock_pairs': len(multiblock),
         'leaf_multiblock_pairs': len(leaf_multiblock),
     }
