@@ -28,17 +28,21 @@ import (
 
 const defaultWarmFallbackGateways = "https://ipfs.filebase.io,https://gateway.pinata.cloud"
 
+var errHTTPResponseSize = errors.New("response size")
+
 // warmHTTPRace owns the operator-configured trustless HTTP candidates that used
 // to live in fetchd. Upstream keys are symbolic, never caller-selected URLs.
 type warmHTTPRace struct {
-	enabled   bool
-	client    *http.Client
-	upstreams map[string]string
-	fallbacks []string
+	enabled         bool
+	client          *http.Client
+	upstreams       map[string]string
+	fallbacks       []string
+	fallbackCarOnly bool
 }
 
 type warmHTTPCandidate struct {
 	name, base, mode string
+	carFallback      bool
 }
 
 // HTTPLaneTransfer counts response payload consumed by one trustless HTTP
@@ -178,16 +182,31 @@ func warmHTTPRaceFromEnv() (*warmHTTPRace, error) {
 	return r, nil
 }
 
+// carOnlyFallback returns a copy whose public fallback DAG path keeps the
+// original trustless CAR representation instead of plain-response reimport.
+func (r *warmHTTPRace) carOnlyFallback() *warmHTTPRace {
+	if r == nil {
+		return nil
+	}
+	limited := *r
+	limited.fallbackCarOnly = true
+	return &limited
+}
+
 func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bool) []warmHTTPCandidate {
 	var out []warmHTTPCandidate
-	seen := map[[2]string]bool{}
-	add := func(name, base, mode string) {
+	seen := map[[2]string]int{}
+	add := func(name, base, mode string, carFallback bool) {
 		key := [2]string{base, mode}
-		if base == "" || seen[key] {
+		if base == "" {
 			return
 		}
-		seen[key] = true
-		out = append(out, warmHTTPCandidate{name: name, base: base, mode: mode})
+		if index, ok := seen[key]; ok {
+			out[index].carFallback = out[index].carFallback || carFallback
+			return
+		}
+		seen[key] = len(out)
+		out = append(out, warmHTTPCandidate{name: name, base: base, mode: mode, carFallback: carFallback})
 	}
 	upstreamKeys := []string{upstream}
 	if allUpstreams {
@@ -208,14 +227,18 @@ func (r *warmHTTPRace) candidates(root cid.Cid, upstream string, allUpstreams bo
 		if allUpstreams {
 			name += "-" + key
 		}
-		add(name, base, mode)
+		add(name, base, mode, false)
 	}
 	for i, base := range r.fallbacks {
-		mode := "car"
 		if root.Type() == cid.Raw {
-			mode = "raw"
+			add(fmt.Sprintf("fallback-%d", i), base, "raw", false)
+			continue
 		}
-		add(fmt.Sprintf("fallback-%d", i), base, mode)
+		mode := "readd"
+		if r.fallbackCarOnly {
+			mode = "car"
+		}
+		add(fmt.Sprintf("fallback-%d", i), base, mode, true)
 	}
 	return out
 }
@@ -241,10 +264,7 @@ func (r *warmHTTPRace) fetchTagged(ctx context.Context, root cid.Cid, limit int,
 	for _, candidate := range candidates {
 		candidate := candidate
 		go func() {
-			lane := candidate.name + "-" + candidate.mode
-			answers <- r.fetchCandidate(ctx, candidate, root, limit, func(b blocks.Block) error {
-				return publish(lane, b)
-			})
+			answers <- r.fetchCandidate(ctx, candidate, root, limit, publish)
 		}()
 	}
 	errs := make([]error, 0, len(candidates))
@@ -266,8 +286,20 @@ func firstBlockPublisher(publish []func(blocks.Block) error) func(blocks.Block) 
 	return publish[0]
 }
 
-func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCandidate, root cid.Cid, limit int, publish func(blocks.Block) error) warmHTTPResult {
+func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCandidate, root cid.Cid, limit int, publish func(string, blocks.Block) error) warmHTTPResult {
 	result := warmHTTPResult{lane: candidate.name + "-" + candidate.mode}
+	finish := func(out warmHTTPResult) warmHTTPResult {
+		if candidate.mode == "readd" {
+			return r.readdFallbackCar(ctx, candidate, root, limit, publish, out)
+		}
+		return out
+	}
+	emit := func(b blocks.Block) error {
+		if publish == nil {
+			return nil
+		}
+		return publish(result.lane, b)
+	}
 	path := candidate.base + "/ipfs/" + root.String()
 	maxRead := limit + 1
 	if candidate.mode == "car" {
@@ -277,7 +309,7 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		result.err = err
-		return result
+		return finish(result)
 	}
 	if candidate.mode == "car" {
 		req.Header.Set("Accept", "application/vnd.ipld.car")
@@ -290,7 +322,7 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 	res, err := r.client.Do(req)
 	if err != nil {
 		result.err = err
-		return result
+		return finish(result)
 	}
 	if stats != nil {
 		res.Body = &countingReadCloser{ReadCloser: res.Body, add: func(n int) { stats.add(result.lane, n) }}
@@ -299,24 +331,24 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 	if res.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
 		result.err = fmt.Errorf("gateway status %d", res.StatusCode)
-		return result
+		return finish(result)
 	}
 	if candidate.mode == "car" {
-		result.blocks, result.err = streamCarBlocks(res.Body, root, limit, publish)
-		return result
+		result.blocks, result.err = streamCarBlocks(res.Body, root, limit, emit)
+		return finish(result)
 	}
 	if candidate.mode == "readd" && root.Version() == 1 {
-		result.blocks, result.err = r.streamReaddAndLoad(ctx, res.Body, root, limit, publish)
-		return result
+		result.blocks, result.err = r.streamReaddAndLoad(ctx, res.Body, root, limit, emit)
+		return finish(result)
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, int64(maxRead)))
 	if err != nil {
 		result.err = err
-		return result
+		return finish(result)
 	}
 	if len(body) >= maxRead {
-		result.err = errors.New("response size")
-		return result
+		result.err = errHTTPResponseSize
+		return finish(result)
 	}
 	switch candidate.mode {
 	case "raw":
@@ -340,6 +372,25 @@ func (r *warmHTTPRace) fetchCandidate(ctx context.Context, candidate warmHTTPCan
 		err = errors.New("unknown candidate")
 	}
 	result.err = err
+	return finish(result)
+}
+
+// readdFallbackCar keeps the general CAR path as a sequential correctness
+// fallback instead of a concurrent duplicate request. Standard launchpad
+// layouts—the common case—pay for only one fallback representation; a layout
+// the local importer cannot reproduce, a bad plain response, or a plain-only
+// gateway error can still be recovered by the trustless CAR endpoint.
+func (r *warmHTTPRace) readdFallbackCar(ctx context.Context, candidate warmHTTPCandidate, root cid.Cid, limit int, publish func(string, blocks.Block) error, result warmHTTPResult) warmHTTPResult {
+	if result.err == nil || errors.Is(result.err, errHTTPResponseSize) || ctx.Err() != nil || !candidate.carFallback {
+		return result
+	}
+	carCandidate := candidate
+	carCandidate.mode = "car"
+	carResult := r.fetchCandidate(ctx, carCandidate, root, limit, publish)
+	if carResult.err == nil {
+		return carResult
+	}
+	result.err = errors.Join(result.err, carResult.err)
 	return result
 }
 
@@ -824,7 +875,7 @@ func (r *warmHTTPRace) streamReaddAndLoad(ctx context.Context, reader io.Reader,
 			body.Write(buf[:n])
 			if body.Len() >= maxRead {
 				finish(false)
-				return nil, errors.New("response size")
+				return nil, errHTTPResponseSize
 			}
 			stream.write(buf[:n])
 		}

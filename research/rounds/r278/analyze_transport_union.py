@@ -50,10 +50,14 @@ def main():
                 "baseline_image_wall": base.get("image_wall_after_metadata_ms"),
                 "union_image_wall": union.get("image_wall_after_metadata_ms"),
                 "image_wall_delta": (union.get("image_wall_after_metadata_ms") or 0) - (base.get("image_wall_after_metadata_ms") or 0),
+                "baseline_metadata_fetch": (base.get("metadata") or {}).get("fetch_ms"),
+                "union_metadata_fetch": (union.get("metadata") or {}).get("fetch_ms"),
+                "metadata_fetch_delta": ((union.get("metadata") or {}).get("fetch_ms") or 0) - ((base.get("metadata") or {}).get("fetch_ms") or 0),
                 "baseline_image_fetch": (base.get("image") or {}).get("fetch_ms"),
                 "union_image_fetch": (union.get("image") or {}).get("fetch_ms"),
                 "image_fetch_delta": ((union.get("image") or {}).get("fetch_ms") or 0) - ((base.get("image") or {}).get("fetch_ms") or 0),
                 "multi": max(bblocks, ublocks) > 1,
+                "single_dagpb": max(bblocks, ublocks) == 1 and ((union.get("image_cid") or base.get("image_cid") or "").startswith("Qm") or (union.get("image_cid") or base.get("image_cid") or "").startswith("bafybei")),
                 "image_blocks": max(bblocks, ublocks),
                 "baseline_image_peer": (base.get("image") or {}).get("root_peer"),
                 "union_image_peer": (union.get("image") or {}).get("root_peer"),
@@ -76,6 +80,13 @@ def main():
             "baseline_p90": pct([x["baseline_ready"] for x in rows], 90),
             "union_p90": pct([x["union_ready"] for x in rows], 90),
             "delta_mean": statistics.mean(deltas),
+            "baseline_metadata_fetch_p50": statistics.median(x["baseline_metadata_fetch"] for x in rows),
+            "union_metadata_fetch_p50": statistics.median(x["union_metadata_fetch"] for x in rows),
+            "baseline_metadata_fetch_p90": pct([x["baseline_metadata_fetch"] for x in rows], 90),
+            "union_metadata_fetch_p90": pct([x["union_metadata_fetch"] for x in rows], 90),
+            "metadata_fetch_delta_p50": statistics.median(x["metadata_fetch_delta"] for x in rows),
+            "metadata_fetch_union_faster": sum(x["metadata_fetch_delta"] < 0 for x in rows),
+            "metadata_fetch_baseline_faster": sum(x["metadata_fetch_delta"] > 0 for x in rows),
             "image_wall_delta_p50": statistics.median(x["image_wall_delta"] for x in rows),
             "image_wall_union_faster": sum(x["image_wall_delta"] < 0 for x in rows),
             "image_wall_baseline_faster": sum(x["image_wall_delta"] > 0 for x in rows),
@@ -129,19 +140,22 @@ def main():
         if base and union and base.get("verified") and union.get("verified"):
             cost_pairs.append((c, base, union))
 
-    def delta_metric(fn):
-        if not cost_pairs:
+    def delta_metric(fn, rows=None):
+        rows = cost_pairs if rows is None else rows
+        if not rows:
             return None
-        deltas = [fn(u) - fn(b) for c, b, u in cost_pairs]
+        deltas = [fn(u) - fn(b) for c, b, u in rows]
         return {
             "pairs": len(deltas),
-            "baseline_p50": statistics.median(fn(b) for c, b, u in cost_pairs),
-            "union_p50": statistics.median(fn(u) for c, b, u in cost_pairs),
+            "baseline_p50": statistics.median(fn(b) for c, b, u in rows),
+            "union_p50": statistics.median(fn(u) for c, b, u in rows),
             "delta_p50": statistics.median(deltas),
             "delta_mean": statistics.mean(deltas),
             "union_lower": sum(x < 0 for x in deltas),
             "union_higher": sum(x > 0 for x in deltas),
         }
+
+    large_cost_pairs = [(c, b, u) for c, b, u in cost_pairs if (u.get("verified_written") or 0) >= 1000000]
 
     size_cohorts = {}
     for threshold in (0, 300000, 600000, 1000000):
@@ -157,17 +171,29 @@ def main():
                 "size_p50": statistics.median((u.get("verified_written") or 0) for b, u in cohort),
             }
 
+    status_counts = {
+        "baseline": dict(Counter((race.get("arms", {}).get("baseline", {}) or {}).get("status") for race in races)),
+        "union": dict(Counter((race.get("arms", {}).get("union", {}) or {}).get("status") for race in races)),
+    }
     out = {
         "events": args.events,
         "races": len(races),
+        "status_counts": status_counts,
         "all": summarize(paired),
         "multi_block_images": summarize([x for x in paired if x["multi"]]),
+        "single_dagpb_images": summarize([x for x in paired if x["single_dagpb"]]),
         "multi_size_cohorts": size_cohorts,
         "multi_writeback": {
             "fetch_ms": delta_metric(lambda x: x.get("fetch_ms") or 0),
             "http_bytes": delta_metric(lambda x: x.get("http_bytes") or 0),
             "bitswap_bytes": delta_metric(lambda x: x.get("bit_bytes") or 0),
             "total_bytes": delta_metric(lambda x: (x.get("http_bytes") or 0) + (x.get("bit_bytes") or 0)),
+        },
+        "large_writeback": {
+            "fetch_ms": delta_metric(lambda x: x.get("fetch_ms") or 0, large_cost_pairs),
+            "http_bytes": delta_metric(lambda x: x.get("http_bytes") or 0, large_cost_pairs),
+            "bitswap_bytes": delta_metric(lambda x: x.get("bit_bytes") or 0, large_cost_pairs),
+            "total_bytes": delta_metric(lambda x: (x.get("http_bytes") or 0) + (x.get("bit_bytes") or 0), large_cost_pairs),
         },
         "winner_counts": dict(sorted(winners.items())),
         "multi_rows": [x for x in paired if x["multi"]],

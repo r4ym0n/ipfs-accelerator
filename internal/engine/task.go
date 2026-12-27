@@ -96,6 +96,9 @@ type downloadSpec struct {
 	ReadGateway bool
 	Upstream    string
 	Pin         bool
+	// FallbackReadd permits plain-response fallback import for image-shaped
+	// traffic. Metadata stays on CAR because cold plain metadata is not faster.
+	FallbackReadd bool
 }
 
 type downloadFactory func(downloadSpec) func(*flight)
@@ -150,7 +153,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		}
 		readGateway := req.Kind != "metadata" && limit > maxBytes
 		probeMetadata := req.Kind == "metadata" || req.Kind == "unknown"
-		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: probeMetadata, ReadGateway: readGateway, Upstream: req.Upstream, Pin: true}))
+		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: probeMetadata, ReadGateway: readGateway, Upstream: req.Upstream, Pin: true, FallbackReadd: req.Kind == "image"}))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)

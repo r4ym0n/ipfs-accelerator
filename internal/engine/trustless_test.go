@@ -67,10 +67,93 @@ func TestWarmHTTPRawCandidate(t *testing.T) {
 	}
 }
 
+func TestWarmHTTPFallbackReaddCandidate(t *testing.T) {
+	body := deterministicBody(300000, 281)
+	root, found, err := importUnixFSBlocks(body, 1, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainRequests, carRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			carRequests.Add(1)
+			http.NotFound(w, r)
+			return
+		}
+		plainRequests.Add(1)
+		if r.URL.Path != "/ipfs/"+root.String() {
+			t.Error(r.URL.String())
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root, maxBytes, "", false)
+	if err != nil || lane != "fallback-0-readd" || len(bs) != len(found) {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+	if plainRequests.Load() != 1 || carRequests.Load() != 0 {
+		t.Fatalf("plain=%d car=%d", plainRequests.Load(), carRequests.Load())
+	}
+}
+
+func TestWarmHTTPReaddFallsBackToCarAfterMismatch(t *testing.T) {
+	root, leaf := fileFixture(t, "car-after-readd-mismatch")
+	fixture := frame(t, root.Cid(), root, leaf)
+	var plainRequests, carRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "" {
+			plainRequests.Add(1)
+			_, _ = w.Write([]byte("plain response with another layout"))
+			return
+		}
+		carRequests.Add(1)
+		w.Header().Set("Content-Type", "application/vnd.ipld.car")
+		_, _ = w.Write(fixture.Car)
+	}))
+	defer srv.Close()
+	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false)
+	if err != nil || lane != "fallback-0-car" || len(bs) != 2 {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+	if plainRequests.Load() != 1 || carRequests.Load() != 1 {
+		t.Fatalf("plain=%d car=%d", plainRequests.Load(), carRequests.Load())
+	}
+}
+
+func TestWarmHTTPUpstreamReaddDoesNotCascadeToCar(t *testing.T) {
+	root, leaf := fileFixture(t, "upstream-no-car-cascade")
+	fixture := frame(t, root.Cid(), root, leaf)
+	var carRequests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			carRequests.Add(1)
+			w.Header().Set("Content-Type", "application/vnd.ipld.car")
+			_, _ = w.Write(fixture.Car)
+			return
+		}
+		_, _ = w.Write([]byte("plain response with another layout"))
+	}))
+	defer srv.Close()
+	tr := testWarmHTTP(srv)
+	tr.upstreams["pump"] = srv.URL
+	tr.fallbacks = nil
+	bs, lane, err := tr.fetch(context.Background(), root.Cid(), maxBytes, "pump", false)
+	if err == nil || len(bs) != 0 || lane != "" {
+		t.Fatalf("err=%v lane=%s blocks=%d", err, lane, len(bs))
+	}
+	if carRequests.Load() != 0 {
+		t.Fatalf("car=%d", carRequests.Load())
+	}
+}
+
 func TestWarmHTTPCarCandidate(t *testing.T) {
 	root, leaf := fileFixture(t, "car-image")
 	fixture := frame(t, root.Cid(), root, leaf)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path != "/ipfs/"+root.Cid().String() || r.URL.Query().Get("format") != "car" || r.URL.Query().Get("dag-scope") != "all" {
 			t.Error(r.URL.String())
 		}
@@ -94,6 +177,10 @@ func TestWarmHTTPCarPublishesBeforeBodyCompletes(t *testing.T) {
 	release := make(chan struct{})
 	published := make(chan cid.Cid, 2)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery == "" {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/vnd.ipld.car")
 		_, _ = w.Write(fixture.Car[:split])
 		if flusher, ok := w.(http.Flusher); ok {
@@ -143,7 +230,7 @@ func TestWarmHTTPCarRejectsWrongBlockHash(t *testing.T) {
 		_, _ = w.Write(fixture.Car)
 	}))
 	defer srv.Close()
-	if bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false); err == nil || len(bs) != 0 {
+	if bs, _, err := testWarmHTTP(srv).carOnlyFallback().fetch(context.Background(), root.Cid(), maxBytes, "", false); err == nil || len(bs) != 0 {
 		t.Fatal("accepted CAR block with wrong bytes")
 	}
 }
@@ -272,7 +359,7 @@ func TestRaceTransportsUnionsPartialHTTPAndBitswapBlocks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	started := time.Now()
-	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv), "", false, root.Cid(), maxBytes, bit,
+	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv).carOnlyFallback(), "", false, root.Cid(), maxBytes, bit,
 		func(blocks.Block) error { published.Add(1); return nil })
 	if err != nil || peer != "union:bitswap+fallback-0-car" || len(bs) != 3 || published.Load() != 3 {
 		t.Fatalf("err=%v peer=%s len=%d published=%d", err, peer, len(bs), published.Load())
@@ -291,7 +378,7 @@ func TestWarmHTTPCarOutOfOrderChildWaitsForRoot(t *testing.T) {
 	}))
 	defer srv.Close()
 	var published []cid.Cid
-	bs, lane, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false, func(b blocks.Block) error {
+	bs, lane, err := testWarmHTTP(srv).carOnlyFallback().fetch(context.Background(), root.Cid(), maxBytes, "", false, func(b blocks.Block) error {
 		published = append(published, b.Cid())
 		return nil
 	})
@@ -312,7 +399,7 @@ func TestWarmHTTPCarRejectsDeclaredOversizeBeforePublish(t *testing.T) {
 	}))
 	defer srv.Close()
 	published := 0
-	bs, _, err := testWarmHTTP(srv).fetch(context.Background(), root.Cid(), maxBytes, "", false, func(blocks.Block) error {
+	bs, _, err := testWarmHTTP(srv).carOnlyFallback().fetch(context.Background(), root.Cid(), maxBytes, "", false, func(blocks.Block) error {
 		published++
 		return nil
 	})
@@ -723,7 +810,7 @@ func TestWarmHTTPCandidateModes(t *testing.T) {
 	raw := dag.NewRawNode([]byte("raw"))
 	tr := &warmHTTPRace{upstreams: map[string]string{"pump": "https://pump.example", "flap": "https://flap.example"}, fallbacks: []string{"https://fallback.example"}}
 	got := tr.candidates(root.Cid(), "pump", false)
-	if len(got) != 2 || got[0].name != "upstream" || got[0].mode != "readd" || got[1].mode != "car" {
+	if len(got) != 2 || got[0].name != "upstream" || got[0].mode != "readd" || got[1].mode != "readd" {
 		t.Fatal(got)
 	}
 	got = tr.candidates(raw.Cid(), "pump", false)
@@ -731,7 +818,7 @@ func TestWarmHTTPCandidateModes(t *testing.T) {
 		t.Fatal(got)
 	}
 	got = tr.candidates(root.Cid(), "", false)
-	if len(got) != 1 || got[0].name != "fallback-0" {
+	if len(got) != 1 || got[0].name != "fallback-0" || got[0].mode != "readd" {
 		t.Fatal(got)
 	}
 	got = tr.candidates(root.Cid(), "", true)
@@ -745,7 +832,11 @@ func TestWarmHTTPCandidateModes(t *testing.T) {
 	}
 	tr = &warmHTTPRace{upstreams: map[string]string{"pump": "https://shared.example"}, fallbacks: []string{"https://shared.example"}}
 	got = tr.candidates(root.Cid(), "pump", false)
-	if len(got) != 2 || got[0].mode != "readd" || got[1].mode != "car" {
+	if len(got) != 1 || got[0].mode != "readd" || !got[0].carFallback {
+		t.Fatal(got)
+	}
+	got = tr.carOnlyFallback().candidates(root.Cid(), "", false)
+	if len(got) != 1 || got[0].mode != "car" {
 		t.Fatal(got)
 	}
 }

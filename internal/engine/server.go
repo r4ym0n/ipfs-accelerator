@@ -147,7 +147,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 							if level < confirmed {
 								origin = level.String()
 							}
-							pool.launchPriority(image, origin, level, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin}))
+							pool.launchPriority(image, origin, level, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin, FallbackReadd: true}))
 						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
@@ -157,6 +157,9 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 				transportRace := warmRace
 				if f.origin == "demand" {
 					transportRace = demandHTTPRace(warmRace, os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1")
+				}
+				if !spec.FallbackReadd {
+					transportRace = transportRace.carOnlyFallback()
 				}
 				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, f.origin == "demand" && upstream == "", c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
@@ -177,7 +180,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
 			store: func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
 			launch: func(child cid.Cid) {
-				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true}))
+				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true, FallbackReadd: true}))
 			}}
 		mux.Handle("POST /v1/resolve-path", warmPaths)
 	}
@@ -222,7 +225,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand}))
+		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand, FallbackReadd: demand || !req.Metadata}))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
@@ -255,7 +258,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return mux, nil, nil
 	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
-		return pool.start(c, true, joinOnly, download(downloadSpec{CID: c, Limit: limit, Metadata: true, ReadGateway: true}))
+		return pool.start(c, true, joinOnly, download(downloadSpec{CID: c, Limit: limit, Metadata: true, ReadGateway: true, FallbackReadd: true}))
 	})
 	if err != nil {
 		return nil, nil, err
