@@ -957,3 +957,7 @@ entries 作轮询输入。
 ## [R293 · 转化缺口分解：dag-pb 分类失败是全部瓶颈](rounds/R293.md)
 
 2026-12-27 UTC。16 实例 v16 fleet（拉伸重试包络 12s/30s/60s/2m/4m 全程在线）900 秒同窗：287 mints/285 paired，want sighting 覆盖 metadata 54.0%、≥500ms 25.3%（lead p50 339ms），validated 口径仅 11.9%。sighted→validated 转化率 29.5%——拉伸包络无提升。重试视界检验（feed 覆盖窗口后 9.2 分钟 > 完整 7.5 分钟视界）：154/155 从未转化，复制滞后假设死亡。按 CID 形式分解：**v1-raw 转化 65/72（90%）vs v0/dag-pb 0/148（0%）**；活体探测 v0 块 32ms-1.2s 可取、内容为合法 pump metadata JSON 但包在 dag-pb protobuf 信封内——严格 `json.Unmarshal` 拒绝信封尾部字节致全部 v0 分类失败，抓取一直在成功。v0 占本窗口链上 metadata 约 2/3。修复 `json.Decoder` 容忍尾部字节入 PR #127 并部署 v17 fleet；R295 同窗验证转化率预期 30%→90%。另修复 observer drain 悬挂（gather 永不返回致 drain 验证行丢失）。对北极星 T0→5s：重试路径（分钟级）无贡献，pre-chain prewarm 是唯一路径，本修复解锁约 2/3 mint。
+
+## [R295 · dag-pb 修复验证与限流覆盖塌陷](rounds/R295.md)
+
+2026-12-27 UTC。16 实例 v17 fleet（dag-pb 分类修复）900 秒同窗：**sighted→validated 转化率 80.0%（128/160），对比 R293 的 29.5%——修复在规模上确认**。但同时覆盖塌陷：want 体量 22695→7578（3 倍下降）、sighting 早于 T0 比例 70%→21%、北极星 intake 上界 45.6%→18.8%。机制：修复成功使每验证触发 image 投机预取+dag-pb 子块扇出，单 IP 对 pinata 约 187 次/秒持续，单实例 40 分钟 1589 次 429，fetch_miss 加速，fast-serve 失能 → bot 广播集剔除。另测结构性结论：want 通道对 public T0 领先预算 p50 仅 125ms、>5s 仅 11.4%——被动通道即使完美转化也无法独立支撑 90%@500ms，upload-hint 分钟级领先是唯一结构路径，被动通道价值在 T0 附近 error budget 压缩。下一杠杆：429 感知退避（PR #129）+ fleet 内块共享评估。
