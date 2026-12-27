@@ -264,3 +264,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R282](../../docs/rounds/R282.md) P2P 被动通道探测：Amino DHT provider 覆盖与 Bitswap wantlist 嗅探；入口为 research/rounds/r282-p2p/dhtprobe 和 research/rounds/r282-p2p/wantsniff。
 - [R283](../../docs/rounds/R283.md) metadata fallback plain+CAR 小负载竞速；入口为 research/rounds/r283/probe_metadata_fallbacks.py、analyze_metadata_fallbacks.py、analyze_metadata_race.py，并复用 research/rounds/r278/live_transport_union.py。
 - [R284](../../docs/rounds/R284.md) legacy CIDv0 readd 流式叶块与裸 image CID 关键路径；入口为 research/rounds/r284/bench_bare_image_lead.py，并复用 research/rounds/r269/bench_stream_readd.py。
+- [R286](../../docs/rounds/R286.md) 本地 Kubo 离线仓库竞速；入口为 research/rounds/r286/bench_local_lane.py 和 probe_public_pinata.py，并复用 research/rounds/r269/bench_stream_readd.py 做冷 miss 开销对照。

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -958,6 +959,74 @@ func (r *warmHTTPRace) readdAndLoad(ctx context.Context, root cid.Cid, body []by
 	return nil, errors.New("readd_mismatch")
 }
 
+// fetchLocalKubo races the already-written local repository without allowing
+// Kubo to use the network. raw roots are exact block reads; dag-pb files use an
+// offline cat byte stream plus the same deterministic UnixFS reconstruction as
+// plain gateway responses. A layout the standard importer cannot reproduce is
+// simply a local miss and leaves the external lanes running.
+func fetchLocalKubo(ctx context.Context, cl *http.Client, base string, root cid.Cid, limit int, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+	if cl == nil || base == "" {
+		return nil, "", errors.New("local Kubo unavailable")
+	}
+	query := url.Values{"arg": {root.String()}, "offline": {"true"}}
+	if root.Type() == cid.Raw {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/block/get?"+query.Encode(), nil)
+		if err != nil {
+			return nil, "", err
+		}
+		res, err := cl.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		defer res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
+			return nil, "", fmt.Errorf("local status %d", res.StatusCode)
+		}
+		body, err := io.ReadAll(io.LimitReader(res.Body, int64(limit+1)))
+		if err != nil {
+			return nil, "", err
+		}
+		if len(body) >= limit+1 {
+			return nil, "", errHTTPResponseSize
+		}
+		got, err := root.Prefix().Sum(body)
+		if err != nil || !got.Equals(root) {
+			return nil, "", errors.New("local hash mismatch")
+		}
+		b, err := blocks.NewBlockWithCid(body, root)
+		if err != nil {
+			return nil, "", err
+		}
+		if publish != nil {
+			if err := publish(b); err != nil {
+				return nil, "", err
+			}
+		}
+		return []blocks.Block{b}, "kubo-local", nil
+	}
+	query.Set("length", strconv.Itoa(limit+1))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v0/cat?"+query.Encode(), nil)
+	if err != nil {
+		return nil, "", err
+	}
+	res, err := cl.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 1024))
+		return nil, "", fmt.Errorf("local status %d", res.StatusCode)
+	}
+	readder := &warmHTTPRace{}
+	bs, err := readder.streamReaddAndLoad(ctx, res.Body, root, limit, publish)
+	if err != nil {
+		return nil, "", err
+	}
+	return bs, "kubo-local", nil
+}
+
 type transportOutcome struct {
 	blocks []blocks.Block
 	peer   string
@@ -1093,7 +1162,7 @@ func (u *unionHarvest) result() ([]blocks.Block, string) {
 // sides publish through one deduplicated writer. Multi-block DAGs also enter a
 // membership-checked union, so complementary verified blocks from the loser
 // still shorten the critical path instead of only becoming writeback overlap.
-func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allUpstreams bool, root cid.Cid, limit int, bit bitswapFetch, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allUpstreams bool, root cid.Cid, limit int, bit bitswapFetch, publish func(blocks.Block) error, local ...bitswapFetch) ([]blocks.Block, string, error) {
 	raceCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var union *unionHarvest
@@ -1120,8 +1189,9 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allU
 		}
 		return nil
 	}
-	lanes := 1
-	if tr != nil && tr.enabled && len(tr.candidates(root, upstream, allUpstreams)) > 0 {
+	lanes := 1 + len(local)
+	httpLane := tr != nil && tr.enabled && len(tr.candidates(root, upstream, allUpstreams)) > 0
+	if httpLane {
 		lanes++
 	}
 	answers := make(chan transportOutcome, lanes)
@@ -1129,7 +1199,14 @@ func raceTransports(ctx context.Context, tr *warmHTTPRace, upstream string, allU
 		bs, peer, err := bit(raceCtx, func(b blocks.Block) error { return publishOnce("bitswap", b) })
 		answers <- transportOutcome{blocks: bs, peer: peer, err: err}
 	}()
-	if lanes == 2 {
+	for _, extraLane := range local {
+		extraLane := extraLane
+		go func() {
+			bs, peer, err := extraLane(raceCtx, func(b blocks.Block) error { return publishOnce("local", b) })
+			answers <- transportOutcome{blocks: bs, peer: peer, err: err}
+		}()
+	}
+	if httpLane {
 		go func() {
 			bs, lane, err := tr.fetchTagged(raceCtx, root, limit, upstream, allUpstreams, func(source string, b blocks.Block) error { return publishOnce(source, b) })
 			if err == nil {

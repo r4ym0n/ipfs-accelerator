@@ -8,6 +8,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -497,6 +498,54 @@ func TestWarmHTTPReaddCandidate(t *testing.T) {
 	}
 }
 
+func TestFetchLocalKuboRaw(t *testing.T) {
+	body := []byte("local-raw")
+	root := dag.NewRawNode(body).Cid()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v0/block/get" || r.URL.Query().Get("arg") != root.String() || r.URL.Query().Get("offline") != "true" {
+			http.Error(w, "unexpected", 404)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	bs, lane, err := fetchLocalKubo(context.Background(), srv.Client(), srv.URL, root, len(body), nil)
+	if err != nil || lane != "kubo-local" || len(bs) != 1 || !bytes.Equal(bs[0].RawData(), body) {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+}
+
+func TestFetchLocalKuboMultiBlockV0(t *testing.T) {
+	body := deterministicBody(600000, 8)
+	root, want, err := importUnixFSBlocks(body, 0, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/v0/cat" || r.URL.Query().Get("arg") != root.String() || r.URL.Query().Get("offline") != "true" || r.URL.Query().Get("length") != strconv.Itoa(maxBytes+1) {
+			http.Error(w, "unexpected", 404)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	bs, lane, err := fetchLocalKubo(context.Background(), srv.Client(), srv.URL, root, maxBytes, nil)
+	if err != nil || lane != "kubo-local" || len(bs) != len(want) || !bs[len(bs)-1].Cid().Equals(root) {
+		t.Fatalf("%v %s %d", err, lane, len(bs))
+	}
+}
+
+func TestFetchLocalKuboMiss(t *testing.T) {
+	root := dag.NewRawNode([]byte("missing")).Cid()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "missing", 500)
+	}))
+	defer srv.Close()
+	if bs, _, err := fetchLocalKubo(context.Background(), srv.Client(), srv.URL, root, maxBytes, nil); err == nil || len(bs) != 0 {
+		t.Fatalf("%v %d", err, len(bs))
+	}
+}
+
 func TestWarmHTTPReaddDoesNotSpeculativelyPublishSingleChunk(t *testing.T) {
 	body := []byte("small-v1")
 	root, want, err := importUnixFSBlocks(body, 1, true)
@@ -873,6 +922,32 @@ func TestRaceTransportsUsesHTTPWhenBitswapStalls(t *testing.T) {
 	bs, peer, err := raceTransports(ctx, testWarmHTTP(srv), "", false, b.Cid(), len(b.RawData()), bit,
 		func(blocks.Block) error { published++; return nil })
 	if err != nil || peer != "http:fallback-0-raw" || len(bs) != 1 || published != 1 {
+		t.Fatalf("%v %s %d published=%d", err, peer, len(bs), published)
+	}
+}
+
+func TestRaceTransportsLocalLaneWinsBeforeSlowBitswap(t *testing.T) {
+	b := dag.NewRawNode([]byte("local-fast"))
+	published := 0
+	bit := func(ctx context.Context, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+		select {
+		case <-ctx.Done():
+			return nil, "", ctx.Err()
+		case <-time.After(time.Second):
+			return nil, "", errors.New("slow bitswap")
+		}
+	}
+	local := func(ctx context.Context, publish func(blocks.Block) error) ([]blocks.Block, string, error) {
+		if err := publish(b); err != nil {
+			return nil, "", err
+		}
+		return []blocks.Block{b}, "kubo-local", nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	bs, peer, err := raceTransports(ctx, nil, "", false, b.Cid(), len(b.RawData()), bit,
+		func(blocks.Block) error { published++; return nil }, local)
+	if err != nil || peer != "kubo-local" || len(bs) != 1 || published != 1 {
 		t.Fatalf("%v %s %d published=%d", err, peer, len(bs), published)
 	}
 }
