@@ -24,6 +24,7 @@ import (
 	pb "github.com/ipfs/boxo/bitswap/message/pb"
 	dagpb "github.com/ipfs/boxo/ipld/merkledag/pb"
 	cid "github.com/ipfs/go-cid"
+	"github.com/libp2p/go-libp2p/core/network"
 	msgio "github.com/libp2p/go-msgio"
 	"github.com/multiformats/go-multihash"
 	"google.golang.org/protobuf/proto"
@@ -136,6 +137,16 @@ func (c *blockCache) put(k string, b []byte) {
 	if len(c.ring) < 4096 {
 		c.ring = append(c.ring, k)
 	} else {
+		// overwriting a full ring slot orphans the victim unless it is deleted
+		// here: no ring entry references it anymore, so it would never be
+		// evicted again and the cache leaks one block per overwrite
+		victim := c.ring[c.pos]
+		if victim != k {
+			if vb, ok := c.blocks[victim]; ok {
+				c.used -= len(vb)
+				delete(c.blocks, victim)
+			}
+		}
 		c.ring[c.pos] = k
 		c.pos = (c.pos + 1) % len(c.ring)
 	}
@@ -463,9 +474,27 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 		return
 	}
 	if hot {
-		f.sem <- struct{}{}
+		select {
+		case f.sem <- struct{}{}:
+		default:
+			f.inflight.Delete(mhhex)
+			f.stat("admission_drop_hot")
+			// bots send a fresh mint's want exactly once and hot workers sit
+			// busy for seconds on replication-lag fetches, so a plain drop
+			// loses the mint's only validation. Lane saturation is the same
+			// failure shape as a replication-lag 404 — run it through the
+			// bounded retry machinery instead of dropping silently.
+			f.scheduleRetry(mhhex, peer, true)
+			return
+		}
 	} else {
-		f.losem <- struct{}{}
+		select {
+		case f.losem <- struct{}{}:
+		default:
+			f.inflight.Delete(mhhex)
+			f.stat("admission_drop_cold")
+			return
+		}
 	}
 	go func() {
 		sentRequest := false
@@ -479,48 +508,9 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 			if _, ok := f.cache.get(mhhex); !ok {
 				f.negmu.Lock()
 				f.negcache[mhhex] = time.Now()
-				tries := f.retries[mhhex]
 				f.negmu.Unlock()
-				// active bounded retry: bots want-have fresh content exactly
-				// once, so a passive negative-cache expiry never re-fires the
-				// fetch — replication-lag 404s then permanently kill validation
-				// of fresh mints (live: 69% of sighted mint metadata never
-				// validated despite being fetchable in ~40ms minutes later).
-				// Hot-lane failures retrigger themselves a few times on the
-				// replication timescale instead.
-				if hot && tries < len(retrySchedule) {
-					f.negmu.Lock()
-					if f.retryPend[mhhex] {
-						// a repeat want can fail again before the original timer
-						// fires; the shared budget is spent per failure, so only the
-						// first timer is allowed to exist or retries compress.
-						f.negmu.Unlock()
-					} else {
-						// a pure backoff skip never reached the gateway: the
-						// retry budget is for real fetch failures, so skipping
-						// must not spend it or a long gateway cooldown burns
-						// all five retries without a single request sent.
-						if sentRequest {
-							f.retries[mhhex] = tries + 1
-						}
-						f.retryPend[mhhex] = true
-						f.negmu.Unlock()
-						mh := mhhex
-						p := peer
-						delay := retrySchedule[tries]
-						if !sentRequest {
-							if rem := f.gatewayBackoffRemaining() + time.Second; rem > delay {
-								delay = rem
-							}
-						}
-						time.AfterFunc(delay, func() {
-							f.negmu.Lock()
-							delete(f.negcache, mh)
-							delete(f.retryPend, mh)
-							f.negmu.Unlock()
-							f.trigger(mh, p)
-						})
-					}
+				if hot {
+					f.scheduleRetry(mhhex, peer, sentRequest)
 				}
 			} else {
 				// success clears the retry budget so recovery does not leak entries
@@ -661,6 +651,50 @@ func bumpServe(blocks, haves, dhaves int64) {
 
 // serveEntry writes one response message for a wantlist entry if we hold the
 // block. Returns true when a response was written.
+// scheduleRetry runs the bounded hot-lane retry machinery: bots want-have
+// fresh content exactly once, so a passive negative-cache expiry never
+// re-fires the fetch — replication-lag 404s (and hot-lane saturation drops)
+// would then permanently kill validation of fresh mints even though the
+// content is fetchable in ~40ms minutes later. The shared budget is spent
+// once per real failure or drop; a pending timer is never duplicated.
+func (f *fetcher) scheduleRetry(mhhex, peer string, sentRequest bool) {
+	f.negmu.Lock()
+	tries := f.retries[mhhex]
+	if tries >= len(retrySchedule) {
+		f.negmu.Unlock()
+		return
+	}
+	if f.retryPend[mhhex] {
+		// a repeat failure can land before the original timer fires; the
+		// shared budget is spent per failure, so only the first timer is
+		// allowed to exist or retries compress.
+		f.negmu.Unlock()
+		return
+	}
+	// a pure backoff skip never reached the gateway: the retry budget is for
+	// real fetch failures, so skipping must not spend it or a long gateway
+	// cooldown burns all retries without a single request sent. An admission
+	// drop is different: workers were genuinely busy, so it spends budget.
+	if sentRequest {
+		f.retries[mhhex] = tries + 1
+	}
+	f.retryPend[mhhex] = true
+	f.negmu.Unlock()
+	delay := retrySchedule[tries]
+	if !sentRequest {
+		if rem := f.gatewayBackoffRemaining() + time.Second; rem > delay {
+			delay = rem
+		}
+	}
+	time.AfterFunc(delay, func() {
+		f.negmu.Lock()
+		delete(f.negcache, mhhex)
+		delete(f.retryPend, mhhex)
+		f.negmu.Unlock()
+		f.trigger(mhhex, peer)
+	})
+}
+
 func serveEntry(w *msgioWriter, entryCidBytes []byte, wantHave bool, cache *blockCache, sendDontHave bool) bool {
 	c, err := cid.Cast(entryCidBytes)
 	if err != nil {
@@ -709,12 +743,26 @@ func serveEntry(w *msgioWriter, entryCidBytes []byte, wantHave bool, cache *bloc
 type msgioWriter struct {
 	mu sync.Mutex
 	w  msgio.WriteCloser
+	st network.Stream
 }
 
 func (m *msgioWriter) write(buf []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.w.WriteMsg(buf)
+	// bounded write deadline: without it a peer that never reads (or TCP
+	// backpressure) wedges this stream's read loop forever on WriteMsg,
+	// which is one of the decay-candidate mechanisms (R302)
+	if m.st != nil {
+		m.st.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	}
+	err := m.w.WriteMsg(buf)
+	if err != nil && m.st != nil {
+		// a timeout mid-frame leaves the peer with a corrupt partial message
+		// it can never decode past; further writes on this stream are garbage
+		// either way, so tear it down and let the read loop exit.
+		m.st.Reset()
+	}
+	return err
 }
 
 func serveStatsLine(cache *blockCache, f *fetcher) string {

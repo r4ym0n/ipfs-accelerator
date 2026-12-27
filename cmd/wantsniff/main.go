@@ -72,6 +72,8 @@ const peerWantsCap = 4096
 var peerWants sync.Map
 var peerWantsLen atomic.Int64
 var wantEntries atomic.Int64
+var statsMinuteEntries atomic.Int64
+var statsMinuteEntriesBase atomic.Int64
 
 func incPeerWant(pid string) {
 	if v, ok := peerWants.Load(pid); ok {
@@ -128,7 +130,7 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 	rdr := msgio.NewVarintReaderSize(s, 1<<20)
 	var wr *msgioWriter
 	if serveEnabled() {
-		wr = &msgioWriter{w: msgio.NewVarintWriter(s)}
+		wr = &msgioWriter{w: msgio.NewVarintWriter(s), st: s}
 	}
 	for {
 		buf, err := rdr.ReadMsg()
@@ -307,14 +309,17 @@ func main() {
 				top[k.(string)] = v.(*atomic.Int64).Load()
 				return true
 			})
+			rate := wantEntries.Load() - statsMinuteEntriesBase.Swap(wantEntries.Load())
+			statsMinuteEntries.Store(rate)
 			emitAny(map[string]any{
-				"type":          "stats",
-				"peers":         len(host.Network().Peers()),
-				"want_entries":  wantEntries.Load(),
-				"served_blocks": sb,
-				"served_haves":  sh,
-				"sent_donthave": sd,
-				"peer_wants":    top,
+				"type":            "stats",
+				"peers":           len(host.Network().Peers()),
+				"want_entries":    wantEntries.Load(),
+				"entries_per_min": rate,
+				"served_blocks":   sb,
+				"served_haves":    sh,
+				"sent_donthave":   sd,
+				"peer_wants":      top,
 			})
 		}
 	}()
@@ -327,6 +332,8 @@ func main() {
 	lastWant.Store(time.Now())
 	go func() {
 		started := time.Now()
+		var hist [5]int64
+		histPos := 0
 		for {
 			time.Sleep(30 * time.Second)
 			if time.Since(started) < 6*time.Minute {
@@ -338,6 +345,30 @@ func main() {
 			if peers >= 3 && stale > 4*time.Minute {
 				printErr(fmt.Sprintf("watchdog: no want entries for %v with %d peers connected, exiting for restart", stale.Round(time.Second), peers))
 				os.Exit(2)
+			}
+			// rate-based decay detection: bot-side eviction leaves a trickle of
+			// entries instead of total silence, so the stale check above never
+			// fires on the real decay mode. The rate is computed locally from
+			// wantEntries deltas per check rather than read from the stats
+			// goroutine, which has been observed to wedge in production while
+			// the rest of the process stayed alive. Four consecutive low 30s
+			// samples = two sustained minutes below threshold.
+			// sustained-rate test over a 2-minute sliding window. The ring
+			// holds 5 samples 30s apart so the delta spans a full 120s (4
+			// gaps) — with 4 slots the window only covers 90s and the
+			// 2-minute threshold false-triggers even at steady intake.
+			// Bursty trickles cannot spike a single 30s sample because the
+			// window total is compared directly.
+			threshold := int64(envInt("WANTSNIFF_WATCHDOG_MIN_ENTRIES_PER_MIN", 30))
+			cur := wantEntries.Load()
+			hist[histPos%5] = cur
+			histPos++
+			if histPos >= 5 {
+				windowEntries := cur - hist[histPos%5]
+				if peers >= 3 && windowEntries < threshold*2 {
+					printErr(fmt.Sprintf("watchdog: want entries %d in 2min below %d/min with %d peers connected, exiting for restart", windowEntries, threshold, peers))
+					os.Exit(2)
+				}
 			}
 		}
 	}()
