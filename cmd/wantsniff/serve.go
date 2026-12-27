@@ -239,6 +239,11 @@ func (f *fetcher) noteGateway429(retryAfter string) {
 		// few minutes, describes a dead gateway rather than a cooldown.
 		d = time.Duration(minInt(secs, 300)) * time.Second
 	} else {
+		if time.Since(f.gatewayBackoffUntil) > time.Minute && f.gatewayBackoffStrikes > 0 {
+			// a quiet minute after the cooldown means the limiter recovered:
+			// decay the escalation or strikes accumulate into permanent muting
+			f.gatewayBackoffStrikes = 0
+		}
 		f.gatewayBackoffStrikes++
 		d = time.Duration(5<<uint(minInt(f.gatewayBackoffStrikes-1, 4))) * time.Second
 	}
@@ -392,6 +397,11 @@ func (f *fetcher) stat(k string) {
 	f.mu.Unlock()
 }
 
+// coldIndex/coldTotal partition cold-lane noise fetches across fleet
+// instances sharing one egress IP. Overridable for tests.
+var coldIndex = envInt("WANTSNIFF_COLD_INDEX", 0)
+var coldTotal = envInt("WANTSNIFF_COLD_TOTAL", 16)
+
 // trigger starts an async fetch unless cached or already in flight.
 // srcPeer attributes the want for hot-peer scoring; empty is fine.
 func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
@@ -405,6 +415,21 @@ func (f *fetcher) trigger(mhhex string, srcPeer ...string) {
 	hot := peer == "" || f.scores == nil || f.scores.get(peer) > 0
 	if _, ok := f.cache.get(mhhex); ok {
 		return
+	}
+	// cold-lane fleet partition (R295/R297): ~97% of want volume is noise that
+	// never validates, and sixteen instances share one egress IP — fetching
+	// every cold want on every instance multiplied the pinata rate 16x and
+	// caused the 429 storm that collapsed coverage. Hash-partition cold wants
+	// across the fleet so each noise item is fetched by at most one instance;
+	// hot-lane fetches are unaffected, and hot-peer bootstrapping still works
+	// because a pump bot's want stream validates through its partition share.
+	if !hot && coldTotal > 1 {
+		if v, err := strconv.ParseUint(mhhex[:8], 16, 32); err == nil {
+			if int(uint32(v)%uint32(coldTotal)) != coldIndex {
+				f.stat("cold_partition_skip")
+				return
+			}
+		}
 	}
 	f.negmu.Lock()
 	negAt, neg := f.negcache[mhhex]
