@@ -98,6 +98,21 @@ def main():
             m = r['mint']
             if m not in img_uri and r.get('image'):
                 img_uri[m] = r['image']
+    # fallback: the fleet's pump_meta validation rows carry the image
+    # reference the sniffer itself extracted and hash-verified — observer
+    # fetch arms can fail to resolve the same metadata while the fleet
+    # succeeded, and those prewarms must not count as misses.
+    fleet_img_by_metamh = {}
+    for r in rows:
+        if r.get('type') == 'pump_meta' and r.get('image') and r.get('cid'):
+            h = mh_hex(strip_ipfs(r['cid']) or r['cid'])
+            if h and h not in fleet_img_by_metamh:
+                fleet_img_by_metamh[h] = r['image']
+    for m, cid in meta_cid.items():
+        if m not in img_uri and cid:
+            h = mh_hex(strip_ipfs(cid) or cid)
+            if h and h in fleet_img_by_metamh:
+                img_uri[m] = fleet_img_by_metamh[h]
     non_ipfs = 0
     denom = 0
     pre_t0 = within5 = error = 0
