@@ -354,6 +354,10 @@ def analyze(events_path, engine_log_path=None):
                 "accelerator_p50": percentile([a for _, a in rows], .5),
                 "delta_p50": percentile(deltas, .5),
                 "accelerator_le_50ms": sum(a <= 50 for _, a in rows),
+                "native_le_1000ms": sum(n <= 1000 for n, _ in rows),
+                "accelerator_le_1000ms": sum(a <= 1000 for _, a in rows),
+                "native_le_500ms": sum(n <= 500 for n, _ in rows),
+                "accelerator_le_500ms": sum(a <= 500 for _, a in rows),
             }
         out["speculative_overlap_effect"] = {"overlap": effect(ov), "no_overlap": effect(non)}
     start, end = snapshots(rows)
