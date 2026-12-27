@@ -76,8 +76,12 @@ func newBroker() *broker {
 
 func (b *broker) publish(row []byte) {
 	b.mu.Lock()
-	if len(b.rows) < 1024 {
-		b.rows = append(b.rows, row)
+	// ring of the most recent rows: replay-on-reconnect exists so a consumer
+	// that reconnects catches hints posted while it was down — keeping the
+	// first rows forever would do the opposite once full.
+	b.rows = append(b.rows, row)
+	if len(b.rows) > 1024 {
+		b.rows = b.rows[len(b.rows)-1024:]
 	}
 	for ch := range b.subs {
 		select {
@@ -181,6 +185,16 @@ func newMux(br *broker, defaultLayout string, maxBytes int64) *http.ServeMux {
 		if key == "" {
 			key = cidStr
 		}
+		if len(key) > 256 {
+			http.Error(w, "key too long", 400)
+			return
+		}
+		for _, ref := range []string{q.Get("image_ref"), q.Get("metadata_ref")} {
+			if len(ref) > 1024 {
+				http.Error(w, "ref too long", 400)
+				return
+			}
+		}
 		row := map[string]any{
 			"type":   "signal",
 			"kind":   kind,
@@ -209,6 +223,12 @@ func newMux(br *broker, defaultLayout string, maxBytes int64) *http.ServeMux {
 		data, err := json.Marshal(row)
 		if err != nil {
 			http.Error(w, "marshal", 500)
+			return
+		}
+		// the consumer reads lines with a 64KiB cap; a larger row would kill
+		// its stream on every reconnect, so oversized rows must never publish.
+		if len(data) >= 65536 {
+			http.Error(w, "row too large", 400)
 			return
 		}
 		br.publish(append(data, '\n'))
