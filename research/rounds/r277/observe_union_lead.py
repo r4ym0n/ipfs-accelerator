@@ -424,6 +424,7 @@ class IPNIProbeRunner:
             probe_row = {
                 "type": "ipni_probe", "mh": scan_row["mh"], "scan_mono_ns": scan_row.get("scan_mono_ns") or 0,
                 "ad": scan_row.get("ad") or "", "page": scan_row.get("page") or 0,
+                "channel": scan_row.get("channel") or "entries",
                 "time_ms": time_ms, "mono_ns": mono_ns,
             }
             probe_row.update(result)
@@ -447,7 +448,9 @@ class IPNIProbeRunner:
             if result.get("validated"):
                 self.incr("validated")
                 image_row = {
-                    "type": "image_cid", "chain": "solana", "arm": "ipni", "trigger_source": "ipni",
+                    "type": "image_cid", "chain": "solana",
+                    "arm": scan_row.get("channel") or "ipni",
+                    "trigger_source": scan_row.get("channel") or "ipni",
                     "cid": result["cid"], "metadata_identity": result["metadata_identity"],
                     "mint": "", "signature": "", "trigger_mono_ns": scan_row.get("scan_mono_ns") or 0,
                     "measure_mono_ns": mono_ns, "time_ms": time_ms, "mono_ns": mono_ns,
@@ -493,6 +496,40 @@ class FanoutRecorder:
             self.probes.offer(row)
 
 
+def start_want_tailer(path, recorder, probes):
+    """Tail a wantsniff NDJSON file; sightings are recorded and offered to the
+    probe pipeline at higher priority than entries (depth -1)."""
+
+    def tail():
+        # start from end: only fresh sightings matter for the measurement
+        try:
+            with open(path) as src:
+                src.seek(0, 2)
+                while True:
+                    line = src.readline()
+                    if not line:
+                        time.sleep(0.2)
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except (ValueError, TypeError):
+                        continue
+                    mh = row.get("mh") or ""
+                    if len(mh) != 68 or not mh.startswith("1220"):
+                        continue
+                    time_ms, mono_ns = r276.now_row_time()
+                    recorder.emit({"type": "want_sighting", "mh": mh, "time_ms": time_ms,
+                                   "mono_ns": mono_ns, "peer": row.get("peer") or "",
+                                   "want_type": row.get("want_type") or ""})
+                    probes.offer({"mh": mh, "depth": -1, "channel": "wantsniff",
+                                  "scan_time_ms": row.get("time_ms") or time_ms,
+                                  "scan_mono_ns": mono_ns})
+        except OSError:
+            return
+
+    threading.Thread(target=tail, daemon=True, name="r277-want-tailer").start()
+
+
 async def run(args):
     r276.reset_output(args.out)
     recorder = r275.Recorder(args.out)
@@ -515,6 +552,8 @@ async def run(args):
 
     recorder.observation = observation
     probes.start()
+    if args.want_feed:
+        start_want_tailer(args.want_feed, recorder, probes)
     scanner = r276.IPNIScanner(fanout, args.duration + args.scanner_tail,
                                interval=args.scan_interval, backfill_depth=args.backfill_ads,
                                steady_depth=args.steady_ads, max_pages=args.max_entry_pages)
@@ -581,6 +620,7 @@ def main():
     parser.add_argument("--scanner-grace", type=positive_or_zero, default=5)
     parser.add_argument("--probe-workers", type=int, default=16)
     parser.add_argument("--probe-rate", type=positive_or_zero, default=16.0)
+    parser.add_argument("--want-feed", default="", help="NDJSON want rows file to tail (wantsniff output)")
     parser.add_argument("--pumpdev-wss", default="wss://pumpdev.io/ws")
     parser.add_argument("--public-solana-wss", default="wss://api.mainnet-beta.solana.com")
     parser.add_argument("--helius-api-key-env", default="HELIUS_API_KEY")
