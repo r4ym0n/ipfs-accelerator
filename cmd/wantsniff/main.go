@@ -109,7 +109,7 @@ func handleStream(s network.Stream, seen *seenFilter, cache *blockCache, f *fetc
 				if e.GetCancel() {
 					continue
 				}
-				lastWantMs.Store(time.Now().UnixMilli())
+				lastWant.Store(time.Now())
 				var mhstr string
 				if c, err := cid.Cast(e.GetBlock()); err == nil {
 					mhstr = c.Hash().HexString()
@@ -165,10 +165,12 @@ func envInt(key string, def int) int {
 	return def
 }
 
-// lastWantMs tracks the newest want entry actually processed; the watchdog
+// lastWant tracks the newest want entry actually processed; the watchdog
 // uses it to detect half-open-connection freezes where the mesh looks
-// connected but no want traffic arrives anymore.
-var lastWantMs atomic.Int64
+// connected but no want traffic arrives anymore. Stored as time.Time so the
+// staleness comparison uses the monotonic clock and is immune to wall-clock
+// steps.
+var lastWant atomic.Value // time.Time
 
 func main() {
 	logging.SetLogLevel("*", "warn")
@@ -257,7 +259,7 @@ func main() {
 	// fleet instances froze within the same minute and never recovered). If
 	// entries stop arriving while peers remain connected, exit non-zero so
 	// the supervising restart re-establishes fresh connections.
-	lastWantMs.Store(time.Now().UnixMilli())
+	lastWant.Store(time.Now())
 	go func() {
 		started := time.Now()
 		for {
@@ -266,7 +268,8 @@ func main() {
 				continue
 			}
 			peers := len(host.Network().Peers())
-			stale := time.Since(time.UnixMilli(lastWantMs.Load()))
+			last, _ := lastWant.Load().(time.Time)
+			stale := time.Since(last)
 			if peers >= 3 && stale > 4*time.Minute {
 				printErr(fmt.Sprintf("watchdog: no want entries for %v with %d peers connected, exiting for restart", stale.Round(time.Second), peers))
 				os.Exit(2)
