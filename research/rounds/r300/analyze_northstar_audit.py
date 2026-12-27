@@ -81,7 +81,8 @@ def summarize(rows):
         audit = audits.get(race.get("metadata_cid"))
         row = {"token": race.get("token"), "metadata_cid": race.get("metadata_cid"), "status": arm.get("status"),
                "ms": arm.get("ms"), "raw_image_ref": arm.get("raw_image_ref"), "metadata_ms": (arm.get("metadata") or {}).get("ms"),
-               "image_ms": (arm.get("image") or {}).get("ms"), "image_cid": arm.get("image_cid"),
+               "image_ms": (arm.get("image") or {}).get("ms"), "image_cid": arm.get("image_cid"), "image_ref": arm.get("image_ref"),
+               "image_bytes": (arm.get("image") or {}).get("bytes"), "metadata_bytes": (arm.get("metadata") or {}).get("bytes"),
                "audit": audit}
         if arm.get("status") == "unsupported_image_ref":
             row["exclusion"] = "unsupported_image_ref"
@@ -104,6 +105,7 @@ def summarize(rows):
     success_ms = [x["ms"] for x in success]
     meta_ms = [x["metadata_ms"] for x in valid if x["metadata_ms"] is not None]
     image_ms = [x["image_ms"] for x in valid if x["image_ms"] is not None]
+    image_bytes = [x["image_bytes"] for x in valid if x["image_bytes"] is not None]
     preheated = [x for x in valid if x.get("preheat")]
     preheat_success = [x for x in preheated if isinstance((x["preheat"] or {}).get("ready_ms"), (int, float)) and x["preheat"]["ready_ms"] <= 5000]
     preheat_ms = [x["preheat"]["ready_ms"] for x in preheat_success]
@@ -135,6 +137,9 @@ def summarize(rows):
         "metadata_ms_p95": pct(meta_ms, .95),
         "image_ms_p50": pct(image_ms, .5),
         "image_ms_p95": pct(image_ms, .95),
+        "image_bytes_p50": pct(image_bytes, .5),
+        "image_bytes_p95": pct(image_bytes, .95),
+        "image_bytes_max": max(image_bytes) if image_bytes else None,
         "pump_suffix_valid": len(pump_valid),
         "pump_suffix_success_5s": len(pump_success),
         "pump_suffix_success_5s_rate": round(len(pump_success) / len(pump_valid), 6) if pump_valid else None,
