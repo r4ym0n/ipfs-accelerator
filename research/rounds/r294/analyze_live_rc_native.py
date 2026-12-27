@@ -187,7 +187,56 @@ def advertisements_summary(log_path, since_ts=None):
     return {"baseline_row_at": before[0], "final_row_at": after_ts, "delta": delta, "final_selected": selected}
 
 
-def analyze(events_path):
+def b58decode(text):
+    alphabet = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+    value = 0
+    for ch in text:
+        value = value * 58 + alphabet.index(ch)
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big") if value else b""
+    return b"\0" * (len(text) - len(text.lstrip("1"))) + raw
+
+
+def cid_digest_key(cid):
+    try:
+        if cid.startswith("Qm"):
+            raw = b58decode(cid)
+        elif cid.startswith("b"):
+            text = cid[1:].upper()
+            text += "=" * ((8 - len(text) % 8) % 8)
+            import base64
+            raw = base64.b32decode(text)
+        else:
+            return cid
+        return raw[-32:].hex() if len(raw) >= 32 else cid
+    except Exception:
+        return cid
+
+
+def writeback_index(log_path):
+    out = {}
+    try:
+        lines = Path(log_path).read_text(errors="replace").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if row.get("msg") != "bitswap_writeback":
+            continue
+        ts = parse_time(str(row.get("time", "")))
+        if ts is None:
+            continue
+        cid = str(row.get("cid") or "")
+        out.setdefault(cid_digest_key(cid), []).append({
+            "t": ts, "origin": row.get("origin"), "peer": row.get("peer"), "cid": cid,
+            "total_ms": row.get("total_ms"),
+        })
+    return out
+
+
+def analyze(events_path, engine_log_path=None):
     rows = [json.loads(x) for x in Path(events_path).read_text().splitlines() if x.strip()]
     races = [r for r in rows if r.get("kind") == "race"]
     out = {"events": sum(1 for r in rows if r.get("kind") == "event"), "races": len(races)}
@@ -263,6 +312,34 @@ def analyze(events_path):
     out["digest_conflicts"] = conflicts
     out["accelerator_strict_rescues"] = acc_rescues
     out["native_strict_rescues"] = native_faster_unique
+    if engine_log_path:
+        writebacks = writeback_index(engine_log_path)
+        overlaps = []
+        for race in races:
+            event_t = race.get("event_t")
+            if not isinstance(event_t, (int, float)):
+                continue
+            acc = (race.get("arms") or {}).get("accelerator") or {}
+            nat = (race.get("arms") or {}).get("native") or {}
+            hits = []
+            for stage, cid in (("metadata", race.get("metadata_cid")), ("image", acc.get("image_cid"))):
+                if not cid:
+                    continue
+                for row in writebacks.get(cid_digest_key(str(cid)), []):
+                    if row["t"] <= event_t and row.get("origin") == "speculative":
+                        hits.append({
+                            "stage": stage, "age_s": round(event_t - row["t"], 2),
+                            "peer": row.get("peer"), "writeback_cid": row.get("cid"),
+                            "cid_form_changed": row.get("cid") != cid,
+                        })
+            if hits:
+                overlaps.append({
+                    "token": race.get("token"), "hits": hits,
+                    "native_ms": nat.get("ms"), "accelerator_ms": acc.get("ms"),
+                    "delta_ms": (nat.get("ms") - acc.get("ms")) if isinstance(nat.get("ms"), (int, float)) and isinstance(acc.get("ms"), (int, float)) else None,
+                })
+        out["speculative_writeback_overlaps"] = overlaps
+        out["speculative_overlap_count"] = len(overlaps)
     start, end = snapshots(rows)
     out["cost_delta"] = usage_delta(start, end)
     return out
@@ -270,7 +347,7 @@ def analyze(events_path):
 
 def main():
     events = sys.argv[1]
-    out = analyze(events)
+    out = analyze(events, sys.argv[3] if len(sys.argv) > 3 else None)
     rows = [json.loads(x) for x in Path(events).read_text().splitlines() if x.strip()]
     since = next((r.get("t") for r in rows if r.get("kind") == "measure_start"), None)
     if len(sys.argv) > 2:
