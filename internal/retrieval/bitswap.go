@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/metrics"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	mh "github.com/multiformats/go-multihash"
 )
 
 const protocolID = "/ipfs/bitswap/1.2.0"
@@ -199,8 +200,11 @@ func cidAlias(c cid.Cid) (cid.Cid, bool) {
 	case 0:
 		return cid.NewCidV1(cid.DagProtobuf, c.Hash()), true
 	case 1:
-		v0 := cid.NewCidV0(c.Hash())
-		return v0, v0.Defined()
+		decoded, err := mh.Decode(c.Hash())
+		if err != nil || decoded.Code != mh.SHA2_256 || decoded.Length != 32 {
+			return cid.Cid{}, false
+		}
+		return cid.NewCidV0(c.Hash()), true
 	}
 	return cid.Cid{}, false
 }
