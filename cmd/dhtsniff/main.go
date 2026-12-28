@@ -116,6 +116,7 @@ func provKeyToParts(k string) (mhBytes []byte, provider string, ok bool) {
 type sniffDS struct {
 	ds.Batching
 	node  string
+	self  string
 	count int64
 	mu    *sync.Mutex
 	seen  map[string]bool
@@ -147,6 +148,12 @@ func (s *sniffDS) reportKey(key string, arriveMs int64) {
 		return
 	}
 	if strings.HasPrefix(string(mhb), "dhtsniff-fill-") {
+		return
+	}
+	// kad.Provide writes the sender's own provider store before broadcasting,
+	// even when the broadcast later fails — provider==self rows are publish
+	// artifacts, not interceptions, and must not enter the measurement.
+	if provider == s.self {
 		return
 	}
 	mh, err := multihash.Cast(mhb)
@@ -302,7 +309,7 @@ func main() {
 	}
 
 	base := dssync.MutexWrap(ds.NewMapDatastore())
-	sniff := &sniffDS{Batching: base, node: node, mu: &sync.Mutex{}, seen: map[string]bool{}}
+	sniff := &sniffDS{Batching: base, node: node, self: h.ID().String(), mu: &sync.Mutex{}, seen: map[string]bool{}}
 	bootstrappers := make([]peer.AddrInfo, 0, len(defaultBootstrap))
 	for _, s := range defaultBootstrap {
 		ai, err := peer.AddrInfoFromString(s)
@@ -351,13 +358,36 @@ func main() {
 			return
 		}
 		ctr := 0
+		type injected struct {
+			key string
+			at  time.Time
+		}
+		var pending []injected
+		selfB32 := base32.RawStdEncoding.EncodeToString([]byte(h.ID()))
 		for range time.Tick(10 * time.Second) {
 			for i := 0; i < 24; i++ {
 				ctr++
-				_ = add.AddProvider(ctx,
-					[]byte(fmt.Sprintf("dhtsniff-fill-%s-%d", node, ctr)),
-					peer.AddrInfo{ID: h.ID()})
+				payload := []byte(fmt.Sprintf("dhtsniff-fill-%s-%d", node, ctr))
+				if err := add.AddProvider(ctx, payload, peer.AddrInfo{ID: h.ID()}); err == nil {
+					pending = append(pending, injected{
+						key: "/providers/" + base32.RawStdEncoding.EncodeToString(payload) + "/" + selfB32,
+						at:  time.Now(),
+					})
+				}
 			}
+			// Flush is guaranteed within ~2 minutes by the injection rate
+			// itself, so anything older than 10 minutes has long since been
+			// committed and can be evicted instead of accumulating forever.
+			cutoff := time.Now().Add(-10 * time.Minute)
+			keep := pending[:0]
+			for _, inj := range pending {
+				if inj.at.Before(cutoff) {
+					_ = sniff.Delete(context.Background(), ds.RawKey(inj.key))
+				} else {
+					keep = append(keep, inj)
+				}
+			}
+			pending = keep
 		}
 	}()
 
