@@ -282,17 +282,18 @@ ab_summary.paths.<endpoint>.meta 和 image 分别统计 winner、flight 和 bits
 把 `FEED_AB_RPC_ENDPOINTS` 写入 `.env` 或 shell 环境，格式为逗号分隔的 `name=wss://...`。下面示例同时比较名为 `abc` 的自定义 BSC WebSocket、PublicNode 和默认 Shrine。建议在目标线上地域运行；所有源在同一进程内用本机单调时钟计时，因此源间相对比较不受跨机器时钟误差影响。
 
 ```sh
-mkdir -p runs/feed-ab/case1
+case_dir="runs/feed-ab/$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$case_dir"
 FEED_AB_RPC_ENDPOINTS='abc=wss://你的BSC websocket,publicnode=wss://bsc-rpc.publicnode.com' \
 FEED_AB_SECONDS=1800 \
 docker compose --profile feed-ab run --rm --no-deps \
   --user "$(id -u):$(id -g)" \
-  -v "$PWD/runs/feed-ab/case1:/out" \
+  -v "$PWD/$case_dir:/out" \
   -e FEED_AB_OUTDIR=/out \
-  feed-ab | tee runs/feed-ab/case1/stdout.jsonl
+  feed-ab >"$case_dir/stdout.jsonl" 2>&1
 ```
 
-`stdout.jsonl` 中有 `feed_ab_status`、`feed_ab_event` 和最后的 `feed_ab_summary`；挂载目录另有 `events.jsonl`、`summary.final.json` 和 `REPORT.md`。pairwise 正值表示第一个 source 更早，例如 `abc vs shrine` 的 `delta_p50_ms=100` 表示 abc 中位领先 shrine 100 ms，负值表示 shrine 更早。coverage 是 post-warmup union token 的相对覆盖率，断连和源 outage 会造成偏差；`connects/errors` 用来判断这类偏差。
+`stdout.jsonl` 是完整控制台输出，其中有 `feed_ab_status`、`feed_ab_event` 和最后的 `feed_ab_summary`；挂载目录另有 `events.jsonl`、`summary.final.json` 和 `REPORT.md`。pairwise 正值表示第一个 source 更早，例如 `abc vs shrine` 的 `delta_p50_ms=100` 表示 abc 中位领先 shrine 100 ms，负值表示 shrine 更早。coverage 是 post-warmup union token 的相对覆盖率，断连和源 outage 会造成偏差；`connects/errors` 用来判断这类偏差。
 
 常用环境变量：`FEED_AB_ENABLE_SHRINE=0` 关闭 Shrine；`FEED_AB_SHRINE_ENDPOINT='shrine=wss://...'` 覆盖 Shrine；`FEED_AB_WARMUP_SECONDS` 默认 20；`FEED_AB_TIE_MS` 默认 20。endpoint URL 只作为输入，不会写入 `events.jsonl` 或 summary，避免把 key 写进结果文件；含 key 的地址仍应按秘钥管理，不要提交 `.env` 或 shell 历史。
 
