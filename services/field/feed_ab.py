@@ -80,6 +80,16 @@ def endpoint_list(values, env_value, kind):
     return out
 
 
+def historical_feed_event(value, start_wall):
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return False
+    if ts > 1e12:
+        ts /= 1000
+    return 0 < ts < start_wall
+
+
 class Recorder:
     def __init__(self, outdir, duration, warmup, tie_ms):
         self.outdir = Path(outdir)
@@ -181,6 +191,8 @@ async def shrine_feed(rec, name, url):
                     except ValueError:
                         continue
                     if not isinstance(ev, dict) or ev.get('type') != 'new_launch':
+                        continue
+                    if historical_feed_event(ev.get('timestamp'), rec.start_wall):
                         continue
                     token = (ev.get('token') or '').strip()
                     if not BSC_ADDR_RE.fullmatch(token):

@@ -85,3 +85,12 @@ def test_configure_rejects_warmup_consuming_window(monkeypatch, tmp_path):
     monkeypatch.setenv('FEED_AB_OUTDIR', str(tmp_path))
     with pytest.raises(ValueError, match='shorter than duration'):
         feed_ab.configure(feed_ab.parse_args([]))
+
+
+def test_historical_feed_event_seconds_and_ms():
+    start = 1_798_449_000.0
+    assert feed_ab.historical_feed_event(start - 1, start)
+    assert feed_ab.historical_feed_event((start - 1) * 1000, start)
+    assert not feed_ab.historical_feed_event(start + 1, start)
+    assert not feed_ab.historical_feed_event(None, start)
+    assert not feed_ab.historical_feed_event('bad', start)
