@@ -24,7 +24,7 @@ WORKDIR /app
 COPY deploy/production/requirements.lock /tmp/
 RUN command -v openssl && python -m pip install --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/requirements.lock && mkdir -p /data /run/acc && chown 10001:10001 /data /run/acc
 COPY --from=builder --chown=10001:10001 /out/acceleratord /out/bsc-blockfeed /out/wantsniff /app/
-COPY --chown=10001:10001 services/field/ab.py services/field/bsc.py services/field/service.py services/field/start.py services/field/settings.py services/field/telemetry.py services/field/ads.py services/field/ad_images.py services/field/health.py services/fetchd/src/fetchd*.py services/fetchd/src/geyser_pb2.py services/fetchd/src/geyser_pb2_grpc.py services/fetchd/src/solana_storage_pb2.py services/field/watch.py services/field/probe.py services/field/ipni_store.py services/field/wantsniff.py /app/
+COPY --chown=10001:10001 services/field/ab.py services/field/feed_ab.py services/field/bsc.py services/field/service.py services/field/start.py services/field/settings.py services/field/telemetry.py services/field/ads.py services/field/ad_images.py services/field/health.py services/fetchd/src/fetchd*.py services/fetchd/src/geyser_pb2.py services/fetchd/src/geyser_pb2_grpc.py services/fetchd/src/solana_storage_pb2.py services/field/watch.py services/field/probe.py services/field/ipni_store.py services/field/wantsniff.py /app/
 USER 10001:10001
 ENTRYPOINT ["python","start.py"]
 

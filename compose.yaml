@@ -168,6 +168,31 @@ services:
       AB_ALLOW_REMOTE: "${AB_ALLOW_REMOTE:-0}"
       AB_SECONDS: "${AB_SECONDS:-120}"
       AB_TIMEOUT: "${AB_TIMEOUT:-5}"
+  feed-ab:
+    profiles: ["feed-ab"]
+    image: ipfs-accelerator:0.4.0-rc.8
+    pull_policy: never
+    network_mode: host
+    entrypoint: ["python", "feed_ab.py"]
+    init: true
+    read_only: true
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 512m
+    tmpfs:
+      - /tmp:size=32m,mode=1777
+    environment:
+      FEED_AB_RPC_ENDPOINTS: "${FEED_AB_RPC_ENDPOINTS:-publicnode=wss://bsc-rpc.publicnode.com}"
+      FEED_AB_ENABLE_SHRINE: "${FEED_AB_ENABLE_SHRINE:-1}"
+      FEED_AB_SHRINE_ENDPOINT: "${FEED_AB_SHRINE_ENDPOINT:-shrine=wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP}"
+      FEED_AB_SECONDS: "${FEED_AB_SECONDS:-1800}"
+      FEED_AB_WARMUP_SECONDS: "${FEED_AB_WARMUP_SECONDS:-20}"
+      FEED_AB_TIE_MS: "${FEED_AB_TIE_MS:-20}"
+      FEED_AB_OUTDIR: "${FEED_AB_OUTDIR:-/tmp/feed-ab}"
+      LOG_LEVEL: "${LOG_LEVEL:-INFO}"
+
   ab-isolated:
     profiles: ["ab-isolated"]
     build:
