@@ -76,3 +76,12 @@ def test_configure_rejects_result_reuse(monkeypatch, tmp_path):
     (tmp_path / 'events.jsonl').write_text('{}\n')
     with pytest.raises(ValueError, match='new directory'):
         feed_ab.configure(feed_ab.parse_args([]))
+
+
+def test_configure_rejects_warmup_consuming_window(monkeypatch, tmp_path):
+    monkeypatch.setenv('FEED_AB_RPC_ENDPOINTS', 'abc=wss://a.test')
+    monkeypatch.setenv('FEED_AB_SECONDS', '30')
+    monkeypatch.setenv('FEED_AB_WARMUP_SECONDS', '30')
+    monkeypatch.setenv('FEED_AB_OUTDIR', str(tmp_path))
+    with pytest.raises(ValueError, match='shorter than duration'):
+        feed_ab.configure(feed_ab.parse_args([]))

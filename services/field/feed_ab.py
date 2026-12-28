@@ -380,6 +380,8 @@ def parse_args(argv=None):
 def configure(args):
     if not 30 <= args.duration <= 6 * 3600 or not 0 <= args.warmup <= 300 or not 1 <= args.tie_ms <= 1000:
         raise ValueError('invalid duration/warmup/tie-ms range')
+    if args.warmup >= args.duration:
+        raise ValueError('warmup must be shorter than duration')
     env_rpc = os.getenv('FEED_AB_RPC_ENDPOINTS') or os.getenv('BSC_FEED_RACE_RPC', '')
     args.rpc_endpoints = endpoint_list(args.rpc, env_rpc, 'rpc')
     if not args.rpc_endpoints:
