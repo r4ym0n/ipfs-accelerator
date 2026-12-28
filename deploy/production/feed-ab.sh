@@ -47,6 +47,12 @@ else
   host_case_dir="$PWD/$case_dir"
 fi
 mkdir -p "$host_case_dir"
+for result_file in stdout.jsonl events.jsonl summary.partial.json summary.final.json REPORT.md; do
+  if [[ -e "$host_case_dir/$result_file" ]]; then
+    echo "结果目录已包含 $result_file；请换一个空目录，避免覆盖历史结果" >&2
+    exit 2
+  fi
+done
 
 echo "结果目录: $host_case_dir"
 docker compose --profile feed-ab run --rm --no-deps \
