@@ -977,6 +977,9 @@ entries 作轮询输入。
 
 2026-12-27 UTC。78 分钟长窗（13181 行/1396 matched mints）验证链侧 CID 获取领先的多窗稳定性：三个完整 15 分钟子窗 ≥500ms 占比 82.6%/86.4%/91.5%，全窗汇总 **p50 2453ms、p90 5619ms、≥500ms 占 85.0%、覆盖率 100%、零负例**——R299 的 81.9% 非单窗侥幸。分母拆分：pump 84.7% vs 非 pump 85.5% 几乎无差（链侧通道平台中立，相对被动 want 通道非 pump 覆盖 13.5% 的结构性优势），分母口径决策对链侧路径不再敏感。image CID 口径直接测量（accelerated vs public-ws arm 661 对）：p50 2326ms/≥500ms 78.8%，负例 8.8% 全为 fetch 噪声臂差（metadata 口径零负例）。生产 smoke 确认：`INTAKE_SOLANA_LOGS_WSS_ENDPOINT` 指向 helius 后 solana-helius-logs-ws source 端到端 admission→prewarm→image ok 链路工作，落地=纯配置。附带修复 fetchd 独立运行时的 source_startup NameError（生产 field 路径不受影响）。
 
+## [R300 · metadata CID 5 秒北极星多窗审计](rounds/R300.md)
+
+2026-12-27 UTC。VM 用隔离 backing/audit Kubo、engine 和 fetchd 验证 LinHai 锁定的 downloader 北极星：合法且实际存在的 IPFS metadata CID 从 ingress handoff 到首张 hash-verified 原图 ready ≤5s，非 IPFS image 单列，T0+30 分钟双路径审计仍无内容才允许按 nonexistent 剔除。三个正式窗滚动 **1781/1784=99.8318%**（660/662 + 434/434 + 687/688），ready P50 **354.25ms**、P95 **1327.13ms**；Wilson 95% 下界 **99.5067%**，刚好超过 99.5%。3 个计入错误均为“内容存在但冷启动超过 5 秒”；39 个失败经审计全部是 nonexistent metadata，14 个非 IPFS image 单列。formal3 因 session VM 睡眠出现 1604s heartbeat gap，整窗隔离不计入分母。结论：downloader 北极星达标但统计裕度很薄，当前不新增 lane/重试复杂度；真实残余错误主要是 provider/复制可见性爬坡，非 pump 平台大量合法但未发布 CID 只能通过审计剔除。
 
 ## [R302 · want fleet 衰减根因取证：bot 逐 peer 降权确认，rate-based watchdog 修复](rounds/R302.md)
 

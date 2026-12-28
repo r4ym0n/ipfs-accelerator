@@ -86,12 +86,12 @@ tree=[
 ('完整预热服务',[70],'已实测','香港常驻预热运行中。109 对中首半秒完成 63 → 49，10 秒完成 101 → 104。优先排查 metadata 阶段退化。'),
 ('统一入口部署与配置',[215,216,217],'Compose','三种模式、旧配置兼容、示例默认值和启动摘要已核对，109 项测试通过。'),
 ('香港第二出口',[59],'保留','同步读取 20 个历史样本，两端均正确。香港 20 次用时更短，配对中位节省 375 ms。实时新币见 R70。'),
-('生产候选整链对照',[294],'VM','RC.6 30 分钟 536 个 fresh race 中 1 秒 ready 68.47→92.91%，ready P95 3998.21→1121.74 ms；成本显著但速度优先成立。')])]
+('生产候选整链对照',[294,300],'VM','RC.6 30 分钟 536 个 fresh race 中 1 秒 ready 68.47→92.91%，ready P95 3998.21→1121.74 ms；成本显著但速度优先成立。R300 按 metadata CID handoff→hash-verified 原图 ready ≤5s 做三窗滚动审计：1781/1784=99.8318%，Wilson 95% 下界 99.5067% 刚好达标；T0+30 分钟双路径审计后才允许剔除 nonexistent，formal3 因 VM 睡眠整窗隔离。')])]
 
 def render():
     files={int(p.stem[1:]):p for p in (DOC/'rounds').glob('R[0-9][0-9]*.md')}
     ids=[n for _,_,branches in tree for _,ns,_,_ in branches for n in ns]
-    assert Counter(ids)==Counter(files.keys()) and set(ids)==(set(range(1,max(ids)+1))-{71,226,255,256,257,262,263,300}), 'round coverage'
+    assert Counter(ids)==Counter(files.keys()) and set(ids)==(set(range(1,max(ids)+1))-{71,226,255,256,257,262,263}), 'round coverage'
     assert all((DOC/link).exists() for _,link,_ in base)
     titles={n:re.sub(r'^# R\d+ · ','',p.read_text().splitlines()[0]) for n,p in files.items()}
     goal='从新币通知到完整、可核验的原图'

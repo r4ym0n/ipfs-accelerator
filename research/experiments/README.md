@@ -277,3 +277,4 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R295](../../docs/rounds/R295.md) dag-pb 修复验证（转化率 80%）与 pinata 限流覆盖塌陷分解；入口 research/rounds/r295/northstar.py。
 - [R296](../../docs/rounds/R296.md) 大型 raw-leaf DAG 逆序 Bitswap 叶块调度负结果；入口为 research/rounds/r296/reverse_large_dag_probe.py 和 analyze_reverse_large_dag.py。
 - [R298](../../docs/rounds/R298.md) 大型 image DAG leaf/range HTTP 专项负结果；入口为 research/rounds/r298/live_leaf_http.py 和 analyze_leaf_http.py。
+- [R300](../../docs/rounds/R300.md) metadata CID handoff→hash-verified 原图 ready ≤5s 北极星多窗审计；入口为 research/rounds/r300/northstar_audit.py 和 analyze_northstar_audit.py。

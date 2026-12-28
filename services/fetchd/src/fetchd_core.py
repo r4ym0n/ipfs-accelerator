@@ -497,7 +497,7 @@ def image_path_ref(ref):
             if (not name or name in (".", "..") or len(name.encode()) > 255
                     or any(c in "/\\%" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
                 return ""
-            clean.append(urllib.parse.quote(name, safe=""))
+            clean.append(urllib.parse.quote(name, safe="+,;=:@$&"))
         return "ipfs://" + cid + "/" + "/".join(clean)
     except (ValueError, UnicodeError):
         return ""
