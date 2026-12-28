@@ -106,5 +106,5 @@ def test_ws_error_fields_includes_rejection_status():
     assert fields['error'] == 'InvalidStatus'
     assert fields['http_status'] == 429
     assert fields['http_reason'] == 'Too Many Requests'
-    assert fields['error_body'] == 'rate limited'
+    assert 'error_body' not in fields
     assert feed_ab.ws_error_fields(ValueError('x')) == {'error': 'ValueError'}

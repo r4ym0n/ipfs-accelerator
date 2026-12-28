@@ -96,9 +96,6 @@ def ws_error_fields(exc):
         response = exc.response
         fields['http_status'] = response.status_code
         fields['http_reason'] = response.reason_phrase
-        body = response.body[:160].decode('utf-8', 'replace').strip()
-        if body:
-            fields['error_body'] = body
     return fields
 
 
