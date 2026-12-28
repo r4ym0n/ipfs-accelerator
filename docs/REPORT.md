@@ -995,6 +995,10 @@ entries 作轮询输入。
 2026-12-28 UTC。修复版 fleet（非阻塞 admission+hot drop 走 bounded retry、serve write deadline+超时 Reset、cache victim 清理）16 实例连续 soak：**01:33-03:35 UTC 满 2 小时 16/16 全部存活健康，合计 149 万 want entries（实例均值 9.3 万）**，唯一中断为重启后 ~14 分钟 mesh 热身期，watchdog 全程未触发（也不需要——设计意图）。对照实验教科书级收尾：同夜同网络 v22 keyed 实例（fetch/serve 全开）51 分钟内楔死，purelisten（无 fetch/serve）持续存活且流量上升——唯一变量证明楔死源在 fetch/serve 路径；且 purelisten 作为零回馈纯索取 peer 反而最长寿，bot 互惠降权假设再被独立证伪一次。运维附注：mesh 热身期 ~14 分钟是重启成本，VM 会话休眠会冻结长跑实验。
 
 
+## [R307 · DHT 拦截网格 PoC：全网规模实测、融入机制分解与覆盖率实证](rounds/R307.md)
+
+2026-12-28 UTC。**全网规模钉死**：Amino DHT 实测仅 ~2,200-2,500 server 节点（ProbeLab 2,515 + 自测 XOR 密度法 300 采样中位 2,176 互证），R303 成本模型高估 10-20 倍——500 节点理论覆盖 98.8%。48 节点 PoC fleet（dhtsniff，provider datastore 包装被动拦截）实证：被动拦截机制端到端成立（有机流量 3000+ 条/小时级、memecoin 命中 1 例 lead -888ms），融入跨重启累积不失效；自发布加速器（90s 超时，NAT 网络写入悬挂）每次成功触达 ~20 远程节点。**但覆盖率测量为零**：800+ 次网络自发布跨节点 0 拦截、149 次外发发布 0 拦截——机制分解发现融入分两层，直接表融入（自走接触过的节点）正常，传递性融入（任意发布者迭代查询经中间节点发现我们）小时级无爬升，whocheck 实测 8/8 节点不在自己 keyspace 位置最近 20。kad-dht 官方参数确认单 /24 每远程表最多 3 入项——生产级覆盖必须多 IP 分布。**决策含义**：upload-hint 商务路径主线确立；网格降级零成本后台实验，价值天花板重估为上传-上链间隔（秒-数十秒级）的复制滞后对冲而非分钟级 CID 领先，是否值得取决于平台请求时机分布（待测）。测量后台继续：跨节点拦截破零时间、memecoin lead 分布。
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。

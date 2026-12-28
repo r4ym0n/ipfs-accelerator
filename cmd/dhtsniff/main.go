@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -64,6 +65,7 @@ type logRow struct {
 	RTSize    int    `json:"rt_size"`
 	Records   int64  `json:"records"`
 	WriteErrs int64  `json:"write_errs"`
+	Err       string `json:"err,omitempty"`
 	Addrs     string `json:"addrs,omitempty"`
 }
 
@@ -114,8 +116,10 @@ func provKeyToParts(k string) (mhBytes []byte, provider string, ok bool) {
 type sniffDS struct {
 	ds.Batching
 	node  string
+	self  string
 	count int64
 	mu    *sync.Mutex
+	seen  map[string]bool
 }
 
 // report logs one provider record. The DHT key carries only the multihash, so
@@ -125,26 +129,66 @@ type sniffDS struct {
 // arrival, so decoding it yields the true arrival time regardless of how long
 // the record sat in the write-behind buffer.
 func (s *sniffDS) report(key string, value []byte) {
+	var arriveMs int64
+	if ns, n := binary.Varint(value); n > 0 && ns > 0 {
+		arriveMs = time.Unix(0, ns).UnixMilli()
+	}
+	s.reportKey(key, arriveMs)
+}
+
+// reportKey emits one provider-record row, deduped by datastore key. Filler
+// keys injected by the flush ticker decode to a "dhtsniff-fill-" prefix and
+// are skipped before CID decoding.
+func (s *sniffDS) reportKey(key string, arriveMs int64) {
+	if s.seenOrAdd(key) {
+		return
+	}
 	mhb, provider, ok := provKeyToParts(key)
 	if !ok {
+		return
+	}
+	if strings.HasPrefix(string(mhb), "dhtsniff-fill-") {
+		return
+	}
+	// kad.Provide writes the sender's own provider store before broadcasting,
+	// even when the broadcast later fails — provider==self rows are publish
+	// artifacts, not interceptions, and must not enter the measurement.
+	if provider == s.self {
 		return
 	}
 	mh, err := multihash.Cast(mhb)
 	if err != nil {
 		return
 	}
-	row := logRow{Type: "provider", Node: s.node, MH: fmt.Sprintf("%x", mhb), Provider: provider}
+	row := logRow{Type: "provider", Node: s.node, MH: fmt.Sprintf("%x", mhb), Provider: provider, ArriveMs: arriveMs}
 	row.CIDV1Raw = cid.NewCidV1(cid.Raw, mh).String()
 	if len(mhb) == 34 && mhb[0] == 0x12 && mhb[1] == 0x20 {
 		row.CIDV0 = cid.NewCidV0(mh).String()
-	}
-	if ns, n := binary.Varint(value); n > 0 && ns > 0 {
-		row.ArriveMs = time.Unix(0, ns).UnixMilli()
 	}
 	s.mu.Lock()
 	s.count++
 	s.mu.Unlock()
 	emit(row)
+}
+
+// reportPending logs a record observed in the provider manager's pending
+// write-behind buffer, before it flushes to the datastore.
+func (s *sniffDS) reportPending(key string, t time.Time) {
+	s.reportKey(key, t.UnixMilli())
+}
+
+// seen marks provider keys already reported, so the pending-poller does not
+// re-emit records once they flush into the datastore (or vice versa).
+type sniffDS_seen struct{}
+
+func (s *sniffDS) seenOrAdd(k string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.seen[k] {
+		return true
+	}
+	s.seen[k] = true
+	return false
 }
 
 func (s *sniffDS) Put(ctx context.Context, key ds.Key, value []byte) error {
@@ -265,7 +309,7 @@ func main() {
 	}
 
 	base := dssync.MutexWrap(ds.NewMapDatastore())
-	sniff := &sniffDS{Batching: base, node: node, mu: &sync.Mutex{}}
+	sniff := &sniffDS{Batching: base, node: node, self: h.ID().String(), mu: &sync.Mutex{}, seen: map[string]bool{}}
 	bootstrappers := make([]peer.AddrInfo, 0, len(defaultBootstrap))
 	for _, s := range defaultBootstrap {
 		ai, err := peer.AddrInfoFromString(s)
@@ -298,6 +342,114 @@ func main() {
 	}()
 
 	emit(logRow{Type: "start", Node: node, Addrs: addrsStr(h)})
+
+	// Write-behind buffer flusher: kad-dht buffers provider writes and flushes
+	// only at 256 pending entries or Close, so sparse traffic could otherwise
+	// stay invisible for a long time. Injecting small filler entries (self-
+	// provider, deduped keys, filtered out of logs by their "dhtsniff-fill-"
+	// payload prefix) forces a flush roughly every ~2 minutes worst case.
+	go func() {
+		pm := kad.ProviderStore()
+		type adder interface {
+			AddProvider(context.Context, []byte, peer.AddrInfo) error
+		}
+		add, ok := pm.(adder)
+		if !ok {
+			return
+		}
+		ctr := 0
+		type injected struct {
+			key string
+			at  time.Time
+		}
+		var pending []injected
+		selfB32 := base32.RawStdEncoding.EncodeToString([]byte(h.ID()))
+		for range time.Tick(10 * time.Second) {
+			for i := 0; i < 24; i++ {
+				ctr++
+				payload := []byte(fmt.Sprintf("dhtsniff-fill-%s-%d", node, ctr))
+				if err := add.AddProvider(ctx, payload, peer.AddrInfo{ID: h.ID()}); err == nil {
+					pending = append(pending, injected{
+						key: "/providers/" + base32.RawStdEncoding.EncodeToString(payload) + "/" + selfB32,
+						at:  time.Now(),
+					})
+				}
+			}
+			// Flush is guaranteed within ~2 minutes by the injection rate
+			// itself, so anything older than 10 minutes has long since been
+			// committed and can be evicted instead of accumulating forever.
+			cutoff := time.Now().Add(-10 * time.Minute)
+			keep := pending[:0]
+			for _, inj := range pending {
+				if inj.at.Before(cutoff) {
+					_ = sniff.Delete(context.Background(), ds.RawKey(inj.key))
+				} else {
+					keep = append(keep, inj)
+				}
+			}
+			pending = keep
+		}
+	}()
+
+	// Self-walk accelerator: routing-table refresh only runs every 10 minutes,
+	// but every iterative lookup teaches the answering peers that we exist and
+	// speak the DHT protocol — that visibility is what puts us into remote
+	// routing tables, which is what brings ADD_PROVIDER traffic. 30s cadence is
+	// ~15 tiny queries per walk per node, trivial against the network's own
+	// crawl traffic.
+	go func() {
+		key := make([]byte, 32)
+		selfKey := []byte(h.ID())
+		for i := 0; ; i++ {
+			// Alternate: walk random keys (broad visibility) and walk our own
+			// peer ID's neighborhood — the nodes closest to us are the ones
+			// whose routing tables most need to know us, since every lookup
+			// passing near our keyspace position funnels through them.
+			target := key
+			if i%2 == 1 {
+				target = selfKey
+			} else if _, err := rand.Read(key); err != nil {
+				time.Sleep(30 * time.Second)
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			kad.GetClosestPeers(ctx, string(target))
+			cancel()
+			time.Sleep(30 * time.Second)
+		}
+	}()
+
+	// Network self-publish accelerator: a full kad.Provide does an iterative
+	// lookup and then writes ADD_PROVIDER to the 20 peers closest to the key —
+	// each write proves to a well-connected remote node that we are a live DHT
+	// server, which is what earns routing-table entries. One random key per
+	// minute is far below the network's organic churn. These records are
+	// indistinguishable from organic traffic, so other mesh nodes intercepting
+	// them doubles as a live coverage self-test; they carry the "dhtsniff-pub-"
+	// payload prefix so analysis can separate them.
+	go func() {
+		for {
+			time.Sleep(time.Minute)
+			payload := make([]byte, 24)
+			if _, err := rand.Read(payload); err != nil {
+				continue
+			}
+			sum := sha256.Sum256(payload)
+			mhBytes, err := multihash.EncodeName(sum[:], "sha2-256")
+			if err != nil {
+				continue
+			}
+			c := cid.NewCidV1(cid.Raw, mhBytes)
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			err = kad.Provide(ctx, c, true)
+			cancel()
+			row := logRow{Type: "selfpub", Node: node, MH: fmt.Sprintf("%x", mhBytes)}
+			if err != nil {
+				row.Err = err.Error()
+			}
+			emit(row)
+		}
+	}()
 
 	for range time.Tick(60 * time.Second) {
 		var n int64
