@@ -123,6 +123,33 @@ func TestObserveOnlyPeerDoesNotRace(t *testing.T) {
 	}
 }
 
+func TestBitswapDeliversCIDv1BlockToCIDv0Waiter(t *testing.T) {
+	body := []byte("legacy inline image")
+	root := dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))
+	prefix := root.Cid().Prefix()
+	prefix.Version = 1
+	v1, err := prefix.Sum(root.RawData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Block, err := blocks.NewBlockWithCid(root.RawData(), v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &source{waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}
+	ch := make(chan blocks.Block, 1)
+	src.waiting[root.Cid()] = map[chan blocks.Block]*TransferStats{ch: transferStatsFrom(context.Background())}
+	src.deliver(v1Block.Cid(), v1Block)
+	select {
+	case got := <-ch:
+		if !got.Cid().Equals(v1) {
+			t.Fatal(got.Cid(), v1)
+		}
+	default:
+		t.Fatal("v1 response was not delivered to v0 waiter")
+	}
+}
+
 func TestProviderNormalizesEquivalentCIDv1BlockForCIDv0Want(t *testing.T) {
 	n := testProviders()
 	body := []byte("legacy inline image")
