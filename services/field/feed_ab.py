@@ -84,7 +84,7 @@ class Recorder:
     def __init__(self, outdir, duration, warmup, tie_ms):
         self.outdir = Path(outdir)
         self.outdir.mkdir(parents=True, exist_ok=True)
-        self.raw = open(self.outdir / 'events.jsonl', 'a', buffering=1, encoding='utf-8')
+        self.raw = open(self.outdir / 'events.jsonl', 'x', buffering=1, encoding='utf-8')
         self.duration = duration
         self.warmup = warmup
         self.tie_ms = tie_ms
@@ -392,6 +392,10 @@ def configure(args):
         raise ValueError('duplicate source name')
     if not args.outdir:
         args.outdir = str(Path.cwd() / 'runs' / 'feed-ab' / time.strftime('%Y%m%d-%H%M%S', time.gmtime()))
+    owned = [name for name in ('events.jsonl', 'summary.partial.json', 'summary.final.json', 'REPORT.md')
+             if (Path(args.outdir) / name).exists()]
+    if owned:
+        raise ValueError('outdir already contains feed-ab results; choose a new directory')
     return args
 
 

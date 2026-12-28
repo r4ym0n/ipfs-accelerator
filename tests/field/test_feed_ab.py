@@ -68,3 +68,11 @@ def test_analyze_pair_sign_and_coverage():
     assert result['sources']['shrine']['union_coverage'] == 0.5
     assert result['sources']['abc']['leader_wins'] == 1
     assert result['tx_hash_mismatch_tokens'] == 0
+
+
+def test_configure_rejects_result_reuse(monkeypatch, tmp_path):
+    monkeypatch.setenv('FEED_AB_RPC_ENDPOINTS', 'abc=wss://a.test')
+    monkeypatch.setenv('FEED_AB_OUTDIR', str(tmp_path))
+    (tmp_path / 'events.jsonl').write_text('{}\n')
+    with pytest.raises(ValueError, match='new directory'):
+        feed_ab.configure(feed_ab.parse_args([]))
