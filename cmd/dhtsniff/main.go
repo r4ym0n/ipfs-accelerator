@@ -17,13 +17,18 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	base32 "github.com/multiformats/go-base32"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+
+	base32 "github.com/multiformats/go-base32"
 
 	cid "github.com/ipfs/go-cid"
 	ds "github.com/ipfs/go-datastore"
@@ -47,27 +52,35 @@ var defaultBootstrap = []string{
 }
 
 type logRow struct {
-	Type     string `json:"type"`
-	TimeMs   int64  `json:"time_ms"`
-	Node     string `json:"node,omitempty"`
-	CID      string `json:"cid,omitempty"`
-	MH       string `json:"mh,omitempty"`
-	Provider string `json:"provider,omitempty"`
-	Conns    int    `json:"conns"`
-	RTSize   int    `json:"rt_size"`
-	Records  int64  `json:"records"`
-	Addrs    string `json:"addrs,omitempty"`
+	Type      string `json:"type"`
+	TimeMs    int64  `json:"time_ms"`
+	ArriveMs  int64  `json:"arrive_ms,omitempty"`
+	Node      string `json:"node,omitempty"`
+	CIDV0     string `json:"cid_v0,omitempty"`
+	CIDV1Raw  string `json:"cid_v1_raw,omitempty"`
+	MH        string `json:"mh,omitempty"`
+	Provider  string `json:"provider,omitempty"`
+	Conns     int    `json:"conns"`
+	RTSize    int    `json:"rt_size"`
+	Records   int64  `json:"records"`
+	WriteErrs int64  `json:"write_errs"`
+	Addrs     string `json:"addrs,omitempty"`
 }
 
 var (
-	outMu sync.Mutex
-	out   = json.NewEncoder(os.Stdout)
+	outMu     sync.Mutex
+	out       = json.NewEncoder(os.Stdout)
+	writeErrs int64
 )
 
 func emit(r logRow) {
 	r.TimeMs = time.Now().UnixMilli()
 	outMu.Lock()
-	out.Encode(r)
+	r.WriteErrs = writeErrs
+	if err := out.Encode(r); err != nil {
+		writeErrs++
+		fmt.Fprintf(os.Stderr, "log write error (total %d): %v\n", writeErrs, err)
+	}
 	outMu.Unlock()
 }
 
@@ -105,7 +118,13 @@ type sniffDS struct {
 	mu    *sync.Mutex
 }
 
-func (s *sniffDS) report(key string) {
+// report logs one provider record. The DHT key carries only the multihash, so
+// the codec is unknowable here: emit both candidate CID forms and let consumers
+// match on the multihash. The datastore value written by kad-dht's provider
+// manager is the receipt time (varint unixnano) captured at ADD_PROVIDER
+// arrival, so decoding it yields the true arrival time regardless of how long
+// the record sat in the write-behind buffer.
+func (s *sniffDS) report(key string, value []byte) {
 	mhb, provider, ok := provKeyToParts(key)
 	if !ok {
 		return
@@ -114,20 +133,22 @@ func (s *sniffDS) report(key string) {
 	if err != nil {
 		return
 	}
-	c := cid.NewCidV1(cid.Raw, mh)
+	row := logRow{Type: "provider", Node: s.node, MH: fmt.Sprintf("%x", mhb), Provider: provider}
+	row.CIDV1Raw = cid.NewCidV1(cid.Raw, mh).String()
 	if len(mhb) == 34 && mhb[0] == 0x12 && mhb[1] == 0x20 {
-		c = cid.NewCidV0(mh)
+		row.CIDV0 = cid.NewCidV0(mh).String()
+	}
+	if ns, n := binary.Varint(value); n > 0 && ns > 0 {
+		row.ArriveMs = time.Unix(0, ns).UnixMilli()
 	}
 	s.mu.Lock()
 	s.count++
-	n := s.count
 	s.mu.Unlock()
-	_ = n
-	emit(logRow{Type: "provider", Node: s.node, CID: c.String(), MH: fmt.Sprintf("%x", mhb), Provider: provider})
+	emit(row)
 }
 
 func (s *sniffDS) Put(ctx context.Context, key ds.Key, value []byte) error {
-	s.report(key.String())
+	s.report(key.String(), value)
 	return s.Batching.Put(ctx, key, value)
 }
 
@@ -145,12 +166,24 @@ type sniffBatch struct {
 }
 
 func (b *sniffBatch) Put(ctx context.Context, key ds.Key, value []byte) error {
-	b.s.report(key.String())
+	b.s.report(key.String(), value)
 	return b.Batch.Put(ctx, key, value)
 }
 
 func loadOrCreateKey(path string) (crypto.PrivKey, error) {
-	if raw, err := os.ReadFile(path); err == nil {
+	if st, err := os.Stat(path); err == nil {
+		// A pre-existing key asserts this node's long-lived network identity;
+		// refuse one another local user could have written or read.
+		if st.Mode().Perm() != 0600 {
+			return nil, fmt.Errorf("key file %s has permissions %o, refusing to trust it", path, st.Mode().Perm())
+		}
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
+			return nil, fmt.Errorf("key file %s owned by uid %d, refusing to trust it", path, sys.Uid)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
 		return crypto.UnmarshalPrivateKey(raw)
 	}
 	priv, _, err := crypto.GenerateEd25519Key(rand.Reader)
@@ -174,7 +207,8 @@ func main() {
 	}
 	keyPath := os.Getenv("DHTSNIFF_KEY_PATH")
 	if keyPath == "" {
-		keyPath = fmt.Sprintf("/tmp/dhtsniff-%s.key", port)
+		home, _ := os.UserHomeDir()
+		keyPath = filepath.Join(home, ".dhtsniff-"+port+".key")
 	}
 	priv, err := loadOrCreateKey(keyPath)
 	if err != nil {
@@ -240,6 +274,16 @@ func main() {
 	if err := kad.Bootstrap(ctx); err != nil {
 		fmt.Fprintln(os.Stderr, "bootstrap:", err)
 	}
+
+	sig := make(chan os.Signal, 2)
+	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sig
+		// kad.Close flushes the provider manager's write-behind buffer, so a
+		// clean stop loses no intercepted records.
+		kad.Close()
+		os.Exit(0)
+	}()
 
 	emit(logRow{Type: "start", Node: node, Addrs: addrsStr(h)})
 
