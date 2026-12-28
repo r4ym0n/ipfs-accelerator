@@ -239,6 +239,54 @@ func TestWarmJoinMetricsAndLead(t *testing.T) {
 	}
 }
 
+func TestGatewayQueueBudgetConfig(t *testing.T) {
+	for _, value := range []string{"149", "4001", "bad", "1_500"} {
+		t.Setenv("GATEWAY_READ_QUEUE_MS", value)
+		if _, err := newGateway("http://127.0.0.1:8080", nil); err == nil {
+			t.Fatalf("accepted queue budget %q", value)
+		}
+	}
+	t.Setenv("GATEWAY_READ_QUEUE_MS", "1750")
+	g, err := newGateway("http://127.0.0.1:8080", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g.queueBudget != 1750*time.Millisecond {
+		t.Fatal(g.queueBudget)
+	}
+}
+
+func TestGatewayQueuedReadWaitsForSlot(t *testing.T) {
+	b := dag.NewRawNode([]byte("queued-longer"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(g.slots) < cap(g.slots) {
+		g.slots <- struct{}{}
+	}
+	replies := make(chan *httptest.ResponseRecorder, 1)
+	started := time.Now()
+	go func() {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+		replies <- w
+	}()
+	time.Sleep(180 * time.Millisecond)
+	select {
+	case w := <-replies:
+		t.Fatalf("returned before freeing a slot: %d", w.Code)
+	default:
+	}
+	<-g.slots
+	w := <-replies
+	if w.Code != 200 || time.Since(started) < 180*time.Millisecond {
+		t.Fatal(w.Code, time.Since(started))
+	}
+}
+
 func TestGatewayReadQueueMetrics(t *testing.T) {
 	b := dag.NewRawNode([]byte("queued"))
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))

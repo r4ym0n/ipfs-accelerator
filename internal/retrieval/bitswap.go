@@ -24,6 +24,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/metrics"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	mh "github.com/multiformats/go-multihash"
 )
 
 const protocolID = "/ipfs/bitswap/1.2.0"
@@ -191,17 +192,45 @@ func (s *source) dropWant(c cid.Cid) bool {
 	return false
 }
 
+func cidAlias(c cid.Cid) (cid.Cid, bool) {
+	if c.Type() != cid.DagProtobuf {
+		return cid.Cid{}, false
+	}
+	switch c.Version() {
+	case 0:
+		return cid.NewCidV1(cid.DagProtobuf, c.Hash()), true
+	case 1:
+		decoded, err := mh.Decode(c.Hash())
+		if err != nil || decoded.Code != mh.SHA2_256 || decoded.Length != 32 {
+			return cid.Cid{}, false
+		}
+		return cid.NewCidV0(c.Hash()), true
+	}
+	return cid.Cid{}, false
+}
+
 func (s *source) deliver(c cid.Cid, b blocks.Block) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for ch, stats := range s.waiting[c] {
-		if b != nil {
-			stats.add(s.addr.ID, len(b.RawData()))
+	sent := map[chan blocks.Block]bool{}
+	deliverKey := func(key cid.Cid) {
+		for ch, stats := range s.waiting[key] {
+			if sent[ch] {
+				continue
+			}
+			sent[ch] = true
+			if b != nil {
+				stats.add(s.addr.ID, len(b.RawData()))
+			}
+			select {
+			case ch <- b:
+			default:
+			}
 		}
-		select {
-		case ch <- b:
-		default:
-		}
+	}
+	deliverKey(c)
+	if alias, ok := cidAlias(c); ok {
+		deliverKey(alias)
 	}
 }
 

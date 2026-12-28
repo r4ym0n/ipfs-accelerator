@@ -36,6 +36,7 @@ type gatewayReader struct {
 	acquire         acquire
 	copycat         copycatCacheConfig
 	deadline        time.Duration
+	queueBudget     time.Duration
 	obs             *observations
 	jobs, followers int
 	log             *slog.Logger
@@ -59,7 +60,11 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	queueBudget, err := gatewayQueueBudgetFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, queueBudget: queueBudget, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
@@ -139,6 +144,11 @@ type gatewayReply struct {
 
 func gatewayDeadlineFromEnv() (time.Duration, error) {
 	n, err := envBoundedInt("GATEWAY_READ_DEADLINE_MS", 5000, 500, 10000)
+	return time.Duration(n) * time.Millisecond, err
+}
+
+func gatewayQueueBudgetFromEnv() (time.Duration, error) {
+	n, err := envBoundedInt("GATEWAY_READ_QUEUE_MS", 1500, 150, 4000)
 	return time.Duration(n) * time.Millisecond, err
 }
 

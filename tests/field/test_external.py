@@ -179,6 +179,18 @@ def test_copycat_cache_settings(monkeypatch):
     monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5_000')
     with pytest.raises(settings.ConfigError, match='GATEWAY_READ_DEADLINE_MS'):
         settings.config()
+    monkeypatch.setenv('GATEWAY_READ_DEADLINE_MS', '5000')
+    monkeypatch.setenv('GATEWAY_READ_QUEUE_MS', '149')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_QUEUE_MS'):
+        settings.config()
+    monkeypatch.setenv('GATEWAY_READ_QUEUE_MS', '4001')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_QUEUE_MS'):
+        settings.config()
+    monkeypatch.setenv('GATEWAY_READ_QUEUE_MS', '1_500')
+    with pytest.raises(settings.ConfigError, match='GATEWAY_READ_QUEUE_MS'):
+        settings.config()
+    monkeypatch.setenv('GATEWAY_READ_QUEUE_MS', '1500')
+    settings.config()
 
 
 def test_gateway_bind(monkeypatch):

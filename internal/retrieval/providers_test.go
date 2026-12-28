@@ -6,6 +6,7 @@ import (
 	"time"
 
 	dag "github.com/ipfs/boxo/ipld/merkledag"
+	"github.com/ipfs/boxo/ipld/unixfs"
 	blocks "github.com/ipfs/go-block-format"
 	"github.com/ipfs/go-cid"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -119,6 +120,60 @@ func TestObserveOnlyPeerDoesNotRace(t *testing.T) {
 		if s.addr.ID == "c" {
 			t.Fatal("observe-only peer joined race")
 		}
+	}
+}
+
+func TestBitswapDeliversCIDv1BlockToCIDv0Waiter(t *testing.T) {
+	body := []byte("legacy inline image")
+	root := dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))
+	prefix := root.Cid().Prefix()
+	prefix.Version = 1
+	v1, err := prefix.Sum(root.RawData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Block, err := blocks.NewBlockWithCid(root.RawData(), v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &source{waiting: make(map[cid.Cid]map[chan blocks.Block]*TransferStats)}
+	ch := make(chan blocks.Block, 1)
+	src.waiting[root.Cid()] = map[chan blocks.Block]*TransferStats{ch: transferStatsFrom(context.Background())}
+	src.deliver(v1Block.Cid(), v1Block)
+	select {
+	case got := <-ch:
+		if !got.Cid().Equals(v1) {
+			t.Fatal(got.Cid(), v1)
+		}
+	default:
+		t.Fatal("v1 response was not delivered to v0 waiter")
+	}
+}
+
+func TestProviderNormalizesEquivalentCIDv1BlockForCIDv0Want(t *testing.T) {
+	n := testProviders()
+	body := []byte("legacy inline image")
+	root := dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))
+	prefix := root.Cid().Prefix()
+	prefix.Version = 1
+	v1, err := prefix.Sum(root.RawData())
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1Block, err := blocks.NewBlockWithCid(root.RawData(), v1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, err := n.raceProviders(ctx, root.Cid(), time.Hour, func(context.Context, *source, cid.Cid) blocks.Block {
+		return v1Block
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Block.Cid().Equals(root.Cid()) || string(r.Block.RawData()) != string(root.RawData()) {
+		t.Fatalf("got %s want %s", r.Block.Cid(), root.Cid())
 	}
 }
 
