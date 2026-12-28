@@ -279,7 +279,15 @@ ab_summary.paths.<endpoint>.meta 和 image 分别统计 winner、flight 和 bits
 
 `feed-ab` 比较的是输入源本身的到达时间和覆盖率，不下载 metadata 或图片；要比较 gateway 两跳下载速度仍使用上面的 `ab`。标准链上源必须是标准 Ethereum JSON-RPC WebSocket，支持 `eth_chainId` 和 `eth_subscribe logs`；工具只接受 chain ID 56。Shrine 使用自己的 launchpad `new_launch` 消息格式，不是标准链上 RPC，但对应 adapter 已内置并默认启用，用户只需要像配置普通源一样保留或覆盖 `FEED_AB_SHRINE_ENDPOINT`。其他私有协议不能靠改 URL 兼容，需要增加一个把私有事件归一化成 token/metadata/txHash 的小 adapter。
 
-把 `FEED_AB_RPC_ENDPOINTS` 写入 `.env` 或 shell 环境，格式为逗号分隔的 `name=wss://...`。下面示例同时比较名为 `abc` 的自定义 BSC WebSocket、PublicNode 和默认 Shrine。建议在目标线上地域运行；所有源在同一进程内用本机单调时钟计时，因此源间相对比较不受跨机器时钟误差影响。
+最快方式是使用一键 wrapper。源码仓库先编辑 `deploy/production/feed-ab.sh` 顶部的 `FEED_AB_RPC_ENDPOINTS`，例如改成 `abc=wss://你的BSC websocket,publicnode=wss://bsc-rpc.publicnode.com`；离线包则编辑包根目录的 `feed-ab.sh`。也可以不改文件，直接在命令前 export 同名变量覆盖。随后在仓库根目录执行：
+
+```sh
+bash deploy/production/feed-ab.sh
+```
+
+离线包内执行 `bash feed-ab.sh`。脚本自动检查当前镜像是否包含 `feed_ab`，缺失时先执行 `docker compose build accelerator`；每次运行创建时间戳结果目录，控制台实时输出并同步写入 `stdout.jsonl`。建议在目标线上地域运行；所有源在同一进程内用本机单调时钟计时，因此源间相对比较不受跨机器时钟误差影响。
+
+如需自行编排，可绕过 wrapper 直接使用 compose profile：
 
 ```sh
 case_dir="runs/feed-ab/$(date +%Y%m%d-%H%M%S)"
