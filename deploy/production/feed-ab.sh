@@ -72,17 +72,30 @@ run_name="feed-ab-$(date -u +%Y%m%d%H%M%S)-$$"
 cleanup_container() {
   docker rm -f "$run_name" >/dev/null 2>&1 || true
 }
+stop_with_cleanup() {
+  cleanup_container
+  exit "$1"
+}
 trap cleanup_container EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'stop_with_cleanup 129' HUP
+trap 'stop_with_cleanup 130' INT
+trap 'stop_with_cleanup 143' TERM
 
 echo "结果目录: $host_case_dir"
 docker compose --profile feed-ab run --rm --name "$run_name" --no-deps \
   --user "$(id -u):$(id -g)" \
   -v "$host_case_dir:/out" \
   -e FEED_AB_OUTDIR=/out \
-  feed-ab 2>&1 | tee "$host_case_dir/stdout.jsonl"
+  feed-ab 2>&1 | tee "$host_case_dir/stdout.jsonl" &
+measurement_pid=$!
+if wait "$measurement_pid"; then
+  measurement_rc=0
+else
+  measurement_rc=$?
+fi
+if [[ "$measurement_rc" -ne 0 ]]; then
+  exit "$measurement_rc"
+fi
 
 echo
 echo "报告: $host_case_dir/REPORT.md"
