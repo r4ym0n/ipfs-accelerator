@@ -135,7 +135,15 @@ func (n *Network) raceProviders(ctx context.Context, c cid.Cid, wait time.Durati
 			valid := false
 			if b != nil && len(b.RawData()) <= MaxBytes {
 				got, e := c.Prefix().Sum(b.RawData())
-				valid = e == nil && got.Equals(c) && b.Cid().Equals(c)
+				valid = e == nil && got.Equals(c)
+				if valid && !b.Cid().Equals(c) {
+					// CIDv0 dag-pb and CIDv1 dag-pb share the same multihash. Some
+					// peers answer a v0 want with the equivalent v1 block prefix;
+					// normalize it so DAG keys, writeback, and cache lookups keep
+					// the caller's exact root representation.
+					b, e = blocks.NewBlockWithCid(b.RawData(), c)
+					valid = e == nil
+				}
 			}
 			if !valid {
 				b = nil
