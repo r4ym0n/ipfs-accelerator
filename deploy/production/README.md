@@ -305,6 +305,8 @@ docker compose --profile feed-ab run --rm --no-deps \
 
 常用环境变量：`FEED_AB_ENABLE_SHRINE=0` 关闭 Shrine；`FEED_AB_SHRINE_ENDPOINT='shrine=wss://...'` 覆盖 Shrine；`FEED_AB_WARMUP_SECONDS` 默认 20；`FEED_AB_TIE_MS` 默认 20。endpoint URL 只作为输入，不会写入 `events.jsonl` 或 summary，避免把 key 写进结果文件；含 key 的地址仍应按秘钥管理，不要提交 `.env` 或 shell 历史。
 
+停止 wrapper 时它会按唯一容器名清理本次 feed-ab 容器。若启动时看到仍有运行中的 feed-ab 容器警告，部分供应商可能因并发连接或频控拒绝第二个 WebSocket，日志表现为 `InvalidStatus`；新版日志会同时给出 `http_status` 和 `http_reason`。确认不是有意并行测量后，按警告中的 `docker rm -f ...` 清掉旧容器再启动。
+
 ## 独立双节点 A/B 测速
 
 在源码仓库根目录执行。首次需要编译内嵌 Kubo。此 profile 仅用于隔离实验，离线发行包不含实验镜像。
