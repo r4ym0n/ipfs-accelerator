@@ -211,10 +211,14 @@ func main() {
 		keyPath = filepath.Join(home, ".dhtsniff-"+port+".key")
 		if _, err := os.Stat(keyPath); os.IsNotExist(err) {
 			// Pre-relocation nodes only have the former /tmp default; keep
-			// their identity instead of generating a fresh key. loadOrCreateKey
-			// applies the same trust checks there.
-			if _, err := os.Stat(fmt.Sprintf("/tmp/dhtsniff-%s.key", port)); err == nil {
-				keyPath = fmt.Sprintf("/tmp/dhtsniff-%s.key", port)
+			// their identity instead of generating a fresh key — but only when
+			// that legacy file passes the ownership check here, so a foreign
+			// plant cannot even deny startup: it is simply ignored.
+			legacy := fmt.Sprintf("/tmp/dhtsniff-%s.key", port)
+			if st, err := os.Stat(legacy); err == nil && st.Mode().Perm()&0077 == 0 {
+				if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) == os.Getuid() {
+					keyPath = legacy
+				}
 			}
 		}
 	}
