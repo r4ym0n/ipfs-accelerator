@@ -990,6 +990,11 @@ entries 作轮询输入。
 2026-12-27 UTC。DHT 探针直连测量 463 个新鲜 pump mint 的 provider 记录可见时机：**463/463 命中零超时，链事件后 lag p50 433ms/p90 1133ms，96.8% 在 2 秒内可见**——Amino PUT 传播需数秒，此分布只有在链前（pin 完成=上传时刻）发布才可能，**被动预链 CID 载体实证存在且唯一**（不依赖商务关系）。拦截网格成本模型：覆盖率≈1-(1-f)^20，500 轻量节点在 50k 全网假设下约 18%（不确定区间 2-3 倍，全网规模未实测）。决定：列二期候选暂不投入——upload-hint 商务路径严格占优，网格投入前须先实测全网规模；与链侧 intake 互补关系明确（链侧管全部 mint 秒级提前，网格管部分 mint 分钟级提前）。
 
 
+## [R304 · v23 fleet soak 验证通过：semaphore 级联修复后 2 小时无衰减](rounds/R304.md)
+
+2026-12-28 UTC。修复版 fleet（非阻塞 admission+hot drop 走 bounded retry、serve write deadline+超时 Reset、cache victim 清理）16 实例连续 soak：**01:33-03:35 UTC 满 2 小时 16/16 全部存活健康，合计 149 万 want entries（实例均值 9.3 万）**，唯一中断为重启后 ~14 分钟 mesh 热身期，watchdog 全程未触发（也不需要——设计意图）。对照实验教科书级收尾：同夜同网络 v22 keyed 实例（fetch/serve 全开）51 分钟内楔死，purelisten（无 fetch/serve）持续存活且流量上升——唯一变量证明楔死源在 fetch/serve 路径；且 purelisten 作为零回馈纯索取 peer 反而最长寿，bot 互惠降权假设再被独立证伪一次。运维附注：mesh 热身期 ~14 分钟是重启成本，VM 会话休眠会冻结长跑实验。
+
+
 ## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
 
 2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
