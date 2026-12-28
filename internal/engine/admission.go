@@ -9,7 +9,6 @@ import (
 
 const (
 	maxQueuedReads    = 96
-	queueBudget       = 150 * time.Millisecond
 	maxRecentFailures = 1024
 )
 
@@ -66,7 +65,7 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 			}
 			g.observeReaders()
 			g.mu.Unlock()
-		case <-time.After(queueBudget):
+		case <-time.After(g.queueBudget):
 		case <-ctx.Done():
 		}
 	}
