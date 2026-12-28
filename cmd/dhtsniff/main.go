@@ -174,7 +174,7 @@ func loadOrCreateKey(path string) (crypto.PrivKey, error) {
 	if st, err := os.Stat(path); err == nil {
 		// A pre-existing key asserts this node's long-lived network identity;
 		// refuse one another local user could have written or read.
-		if st.Mode().Perm() != 0600 {
+		if st.Mode().Perm()&0077 != 0 {
 			return nil, fmt.Errorf("key file %s has permissions %o, refusing to trust it", path, st.Mode().Perm())
 		}
 		if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
@@ -209,6 +209,14 @@ func main() {
 	if keyPath == "" {
 		home, _ := os.UserHomeDir()
 		keyPath = filepath.Join(home, ".dhtsniff-"+port+".key")
+		if _, err := os.Stat(keyPath); os.IsNotExist(err) {
+			// Pre-relocation nodes only have the former /tmp default; keep
+			// their identity instead of generating a fresh key. loadOrCreateKey
+			// applies the same trust checks there.
+			if _, err := os.Stat(fmt.Sprintf("/tmp/dhtsniff-%s.key", port)); err == nil {
+				keyPath = fmt.Sprintf("/tmp/dhtsniff-%s.key", port)
+			}
+		}
 	}
 	priv, err := loadOrCreateKey(keyPath)
 	if err != nil {
