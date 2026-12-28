@@ -90,6 +90,18 @@ def historical_feed_event(value, start_wall):
     return 0 < ts < start_wall
 
 
+def ws_error_fields(exc):
+    fields = {'error': type(exc).__name__}
+    if isinstance(exc, websockets.InvalidStatus):
+        response = exc.response
+        fields['http_status'] = response.status_code
+        fields['http_reason'] = response.reason_phrase
+        body = response.body[:160].decode('utf-8', 'replace').strip()
+        if body:
+            fields['error_body'] = body
+    return fields
+
+
 class Recorder:
     def __init__(self, outdir, duration, warmup, tie_ms):
         self.outdir = Path(outdir)
@@ -175,7 +187,7 @@ async def chain_flap_feed(rec, name, url):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await rec.status(name, 'error', error=type(exc).__name__)
+            await rec.status(name, 'error', **ws_error_fields(exc))
             await asyncio.sleep(2)
 
 
@@ -208,7 +220,7 @@ async def shrine_feed(rec, name, url):
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            await rec.status(name, 'error', error=type(exc).__name__)
+            await rec.status(name, 'error', **ws_error_fields(exc))
             await asyncio.sleep(2)
 
 

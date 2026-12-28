@@ -36,6 +36,14 @@ else
 fi
 cd "$root"
 
+existing_feed_ab="$(docker ps --filter label=com.docker.compose.service=feed-ab --format '{{.Names}}' 2>/dev/null || true)"
+if [[ -n "$existing_feed_ab" ]]; then
+  echo "警告：仍有运行中的 feed-ab 容器；部分供应商会拒绝第二个并发连接：" >&2
+  echo "$existing_feed_ab" >&2
+  existing_names="$(printf '%s\n' "$existing_feed_ab" | tr '\n' ' ')"
+  echo "如不是有意并行测量，请先执行：docker rm -f $existing_names" >&2
+fi
+
 image="$(docker compose --profile feed-ab config --images 2>/dev/null | sed -n '1p')"
 if [[ -z "$image" ]]; then
   echo "无法解析 feed-ab 镜像名；请在仓库根目录或离线包目录运行" >&2
@@ -60,8 +68,17 @@ for result_file in stdout.jsonl events.jsonl summary.partial.json summary.final.
   fi
 done
 
+run_name="feed-ab-$(date -u +%Y%m%d%H%M%S)-$$"
+cleanup_container() {
+  docker rm -f "$run_name" >/dev/null 2>&1 || true
+}
+trap cleanup_container EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 echo "结果目录: $host_case_dir"
-docker compose --profile feed-ab run --rm --no-deps \
+docker compose --profile feed-ab run --rm --name "$run_name" --no-deps \
   --user "$(id -u):$(id -g)" \
   -v "$host_case_dir:/out" \
   -e FEED_AB_OUTDIR=/out \

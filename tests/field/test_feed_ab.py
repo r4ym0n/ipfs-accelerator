@@ -94,3 +94,17 @@ def test_historical_feed_event_seconds_and_ms():
     assert not feed_ab.historical_feed_event(start + 1, start)
     assert not feed_ab.historical_feed_event(None, start)
     assert not feed_ab.historical_feed_event('bad', start)
+
+
+def test_ws_error_fields_includes_rejection_status():
+    import websockets
+    from websockets.datastructures import Headers
+    from websockets.http11 import Response
+
+    exc = websockets.InvalidStatus(Response(429, 'Too Many Requests', Headers(), b'rate limited'))
+    fields = feed_ab.ws_error_fields(exc)
+    assert fields['error'] == 'InvalidStatus'
+    assert fields['http_status'] == 429
+    assert fields['http_reason'] == 'Too Many Requests'
+    assert fields['error_body'] == 'rate limited'
+    assert feed_ab.ws_error_fields(ValueError('x')) == {'error': 'ValueError'}
