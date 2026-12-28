@@ -18,7 +18,7 @@
 
 同源 A/B 测速见[部署说明](deploy/production/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
 
-BSC 输入源竞速测速见[部署说明](deploy/production/README.md#bsc-输入源竞速测速)。配置任意标准 BSC WebSocket 后执行 `docker compose --profile feed-ab run --rm --no-deps feed-ab`；Shrine adapter 默认内置。
+BSC 输入源竞速测速见[部署说明](deploy/production/README.md#bsc-输入源竞速测速)。编辑 `deploy/production/feed-ab.sh` 顶部 endpoint 后执行 `bash deploy/production/feed-ab.sh`；Shrine adapter 默认内置。
 
 同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 允许 demand 冷读把 CID 发给公共 Filebase，并从下载开始参与 trustless 竞速，仅适用于允许披露的公开内容。详见[配置和限制](deploy/production/README.md)。
 

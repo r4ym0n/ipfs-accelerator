@@ -16,6 +16,6 @@ py=${PYTHON:-python3}
 if [ -x .venv/bin/python ] && .venv/bin/python -m pip --version >/dev/null 2>&1; then py=.venv/bin/python; fi
 "$py" -m pip download --only-binary=:all: --no-deps --platform manylinux2014_x86_64 --python-version 3.12 --implementation cp --abi cp312 --require-hashes -r deploy/production/requirements.lock -d "$stage"
 cp compose.yaml .env.example .env.advanced.example VERSION deploy/production/Dockerfile services/field/ab.py services/field/feed_ab.py services/field/bsc.py services/field/service.py services/field/start.py services/field/health.py services/field/ads.py services/field/ad_images.py services/field/settings.py services/field/telemetry.py services/fetchd/src/fetchd*.py services/fetchd/src/geyser_pb2.py services/fetchd/src/geyser_pb2_grpc.py services/fetchd/src/solana_storage_pb2.py services/field/watch.py services/field/probe.py services/field/ipni_store.py services/field/wantsniff.py "$stage/"
-cp services/field/check.py deploy/production/README.md deploy/production/scripts/kubo-tune.sh "$stage/"
+cp services/field/check.py deploy/production/README.md deploy/production/feed-ab.sh deploy/production/scripts/kubo-tune.sh "$stage/"
 printf '%s\n' '**' '!*.whl' '!acceleratord' '!bsc-blockfeed' '!start.py' '!ab.py' '!feed_ab.py' '!bsc.py' '!service.py' '!health.py' '!ads.py' '!ad_images.py' '!telemetry.py' '!settings.py' '!fetchd*.py' '!geyser_pb2.py' '!geyser_pb2_grpc.py' '!solana_storage_pb2.py' '!watch.py' '!probe.py' '!ipni_store.py' '!wantsniff.py' '!wantsniff' >"$stage/.dockerignore"
 echo "$stage"
