@@ -3,24 +3,30 @@
 # 使用方式：编辑下面参数后执行 bash deploy/production/feed-ab.sh；离线包内执行 bash feed-ab.sh。
 set -euo pipefail
 
-# 在开头追加自己的源：abc=wss://你的BSC websocket,
+# auto 表示不覆盖 .env；.env 也未设置时使用 compose.yaml 默认。
+# 要测自己的源，把 auto 改成如 abc=wss://你的BSC websocket,publicnode=wss://bsc-rpc.publicnode.com。
 # 多个源用英文逗号分隔，格式必须是 name=wss://...。
-FEED_AB_RPC_ENDPOINTS="${FEED_AB_RPC_ENDPOINTS:-publicnode=wss://bsc-rpc.publicnode.com}"
+FEED_AB_RPC_ENDPOINTS="${FEED_AB_RPC_ENDPOINTS:-auto}"
 
-# 总窗口、连接预热窗口和平局窗口。
-FEED_AB_SECONDS="${FEED_AB_SECONDS:-1800}"
-FEED_AB_WARMUP_SECONDS="${FEED_AB_WARMUP_SECONDS:-20}"
-FEED_AB_TIE_MS="${FEED_AB_TIE_MS:-20}"
+# 总窗口、连接预热窗口和平局窗口；auto 同样表示沿用 .env 或 compose 默认。
+FEED_AB_SECONDS="${FEED_AB_SECONDS:-auto}"
+FEED_AB_WARMUP_SECONDS="${FEED_AB_WARMUP_SECONDS:-auto}"
+FEED_AB_TIE_MS="${FEED_AB_TIE_MS:-auto}"
 
-# Shrine adapter 默认开启；改成 0 可关闭。通常不需要改 Shrine endpoint。
-FEED_AB_ENABLE_SHRINE="${FEED_AB_ENABLE_SHRINE:-1}"
-FEED_AB_SHRINE_ENDPOINT="${FEED_AB_SHRINE_ENDPOINT:-shrine=wss://api.shrine.trade/bnb/api/launches/ws?protocols=FLAP}"
+# Shrine adapter 默认由 compose 开启；把 auto 改成 0 可关闭。通常不需要改 Shrine endpoint。
+FEED_AB_ENABLE_SHRINE="${FEED_AB_ENABLE_SHRINE:-auto}"
+FEED_AB_SHRINE_ENDPOINT="${FEED_AB_SHRINE_ENDPOINT:-auto}"
 
 # 结果根目录。每次运行自动创建时间戳子目录；也可用 FEED_AB_CASE_DIR 指定完整目录。
 FEED_AB_OUT_ROOT="${FEED_AB_OUT_ROOT:-runs/feed-ab}"
 
-export FEED_AB_RPC_ENDPOINTS FEED_AB_SECONDS FEED_AB_WARMUP_SECONDS FEED_AB_TIE_MS
-export FEED_AB_ENABLE_SHRINE FEED_AB_SHRINE_ENDPOINT
+for config_name in FEED_AB_RPC_ENDPOINTS FEED_AB_SECONDS FEED_AB_WARMUP_SECONDS FEED_AB_TIE_MS FEED_AB_ENABLE_SHRINE FEED_AB_SHRINE_ENDPOINT; do
+  if [[ "${!config_name}" == "auto" ]]; then
+    unset "$config_name"
+  else
+    export "$config_name"
+  fi
+done
 
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
 if [[ -f "$script_dir/compose.yaml" ]]; then
