@@ -1006,3 +1006,7 @@ entries 作轮询输入。
 ## [R298 · 大型 image DAG leaf/range HTTP 专项反证](rounds/R298.md)
 
 2026-12-27 UTC。VM 用 fresh PumpDev 同窗双臂验证大型多块 image DAG 的 leaf-level HTTP 专项，含初版 `format=raw`、reactive raw leaf 与 reactive byte-range 三种形态。20 分钟正式窗 **302 races/295 paired ok** 中 11 个多块 image pair 无 strict rescue，union image P50 **228.21ms vs baseline 182.59ms**；reactive raw pilot 2 个大图触发后仅 **16,545/10,401 bytes** 小错误页，byte-range pilot 触发案例 **18 requests/7,110 bytes**，三者 hash-verified leaf/range contributor 均为 **0**。机制上 direct Bitswap 本已 leaf-level 并行，fresh leaf 尚未复制到 gateway，HTTP 请求不能稳定触发正确 provider 复制；已复制/copycat 内容又本来几十毫秒完成。结论：不采纳、不开性能 PR，download chain-arm 暂不扩张 lane，剩余长尾回到上传侧可见性与预链输入；其中 12.4% 仅指 want 通道上限，IPNI probe fleet 分区仍是待验证被动杠杆。
+
+## R309 IPNI speculative 预算收缩（2026-12-29）
+
+rc.8 生产日志证据（34 分钟窗）：IPNI speculative pin 约 96% 永不被引用、占 pin 容量大头（image_task ~5.4/s 贴近 8/s 全局限速）、失败各烧 60s timeout；仅 3.87% 的 IPNI CID 后来被 preheat 引用且多为链上先到——实际角色是 backfill/corroboration。fetchd 新增 `INTAKE_UNBOUND_SOURCE_RATES` 按 source:trust 桶限速覆盖；未显式配置全局速率时 ipni:speculative 内置收缩为 0.5/s（16 倍），`.env.advanced.example` 置为生效行。保留低速率而非清零：少数 IPNI 先到的重叠样本是真实 pre-chain 价值，已完成 pin 进入共享缓存供 corroboration 命中。probe 扫描不动（便宜且分类库有加速价值）；idle-gate 终态留待与 download 侧协调。测试 105 passed 含 3 新增。见 docs/rounds/R309.md。
