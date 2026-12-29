@@ -55,39 +55,46 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	defer j.cancel()
 	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", direct: "not_started", winner: "none"}
 	if !j.reserved {
+		laneFor := func(fast bool) chan struct{} {
+			if fast && g.fastSlots != nil {
+				return g.fastSlots
+			}
+			return g.slots
+		}
 		g.mu.Lock()
-		lane := j.lane
+		lane := laneFor(j.fast)
 		wake := j.wake
 		g.mu.Unlock()
-		if lane == nil {
-			lane = g.slots
-		}
 		timer := time.NewTimer(g.queueBudget)
 	waitLane:
 		for {
 			select {
 			case lane <- struct{}{}:
 				acquired := false
+				var release chan struct{}
 				g.mu.Lock()
-				if j.lane != nil && j.lane != lane {
-					<-lane
-					lane = j.lane
+				if desired := laneFor(j.fast); desired != lane {
+					release = lane
+					lane = desired
 				} else if j.readers > 0 {
+					j.lane = lane
 					j.reserved = true
 					acquired = true
 				} else {
-					<-lane
+					release = lane
 				}
 				g.observeReaders()
 				g.mu.Unlock()
+				if release != nil {
+					<-release
+					continue
+				}
 				if acquired {
 					break waitLane
 				}
 			case <-wake:
 				g.mu.Lock()
-				if j.lane != nil {
-					lane = j.lane
-				}
+				lane = laneFor(j.fast)
 				g.mu.Unlock()
 			case <-timer.C:
 				break waitLane

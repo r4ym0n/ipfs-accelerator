@@ -408,7 +408,6 @@ func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
 	if j := g.active[c]; j != nil {
 		if fast && !j.fast && j.queued && !j.reserved && g.fastSlots != nil {
 			j.fast = true
-			j.lane = g.fastSlots
 			g.coldJobs--
 			g.fastJobs++
 			if j.wake != nil {
