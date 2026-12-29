@@ -287,6 +287,103 @@ func TestGatewayQueuedReadWaitsForSlot(t *testing.T) {
 	}
 }
 
+func TestGatewayWarmLaneBypassesColdQueue(t *testing.T) {
+	b := dag.NewRawNode([]byte("warm-fast-lane"))
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	f := &flight{origin: "warm", started: time.Now(), ready: make(chan struct{}), blocks: []blocks.Block{b}}
+	close(f.ready)
+	var calls atomic.Int32
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) {
+		calls.Add(1)
+		return f, "join_warm"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.warmEvidence = func(cid.Cid, time.Time) bool { return true }
+	for len(g.slots) < cap(g.slots) {
+		g.slots <- struct{}{}
+	}
+	g.coldJobs = maxReadJobs + maxQueuedReads
+	g.jobs = g.coldJobs
+	g.failures[b.Cid()] = recentFailure{count: 4, last: time.Now(), retry: time.Now().Add(time.Minute)}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 200 || w.Body.String() != "warm-fast-lane" || w.Header().Get("X-Accelerator-Winner") != "bitswap" || w.Header().Get("X-Accelerator-Lane") != "fast" {
+		t.Fatalf("%d %q %v", w.Code, w.Body.String(), w.Header())
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("execution probe missing: %d acquire calls", calls.Load())
+	}
+	if len(g.slots) != cap(g.slots) {
+		t.Fatal("warm read consumed or released the cold lane")
+	}
+}
+
+func TestGatewayFastLaneDoesNotStartColdDownload(t *testing.T) {
+	b := dag.NewRawNode([]byte("evaporated-warm"))
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	var coldStarts atomic.Int32
+	g, err := newGateway(up.URL, func(_ cid.Cid, joinOnly bool) (*flight, string) {
+		if !joinOnly {
+			coldStarts.Add(1)
+			return nil, "busy"
+		}
+		return nil, "local_root"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.warmEvidence = func(cid.Cid, time.Time) bool { return true }
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Header().Get("X-Accelerator-Lane") != "fast" || coldStarts.Load() != 0 {
+		t.Fatalf("lane=%q coldStarts=%d code=%d", w.Header().Get("X-Accelerator-Lane"), coldStarts.Load(), w.Code)
+	}
+}
+
+func TestGatewayCachedFileBypassesColdQueue(t *testing.T) {
+	b := dag.NewRawNode([]byte("gateway-file-cache"))
+	up := httptest.NewServer(http.NotFoundHandler())
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(g.slots) < cap(g.slots) {
+		g.slots <- struct{}{}
+	}
+	g.verified = []verifiedFile{{key: b.Cid(), body: b.RawData(), expiry: time.Now().Add(time.Minute)}}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 200 || w.Body.String() != "gateway-file-cache" || w.Header().Get("X-Accelerator-Winner") != "cache" || w.Header().Get("X-Accelerator-Lane") != "fast" {
+		t.Fatalf("%d %q %v", w.Code, w.Body.String(), w.Header())
+	}
+	if len(g.slots) != cap(g.slots) {
+		t.Fatal("cached read consumed or released the cold lane")
+	}
+}
+
+func TestGatewayColdLaneBypassesFullFastLane(t *testing.T) {
+	b := dag.NewRawNode([]byte("cold-lane-isolated"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	for len(g.fastSlots) < cap(g.fastSlots) {
+		g.fastSlots <- struct{}{}
+	}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+	if w.Code != 200 || w.Header().Get("X-Accelerator-Lane") != "cold" {
+		t.Fatalf("%d lane=%q", w.Code, w.Header().Get("X-Accelerator-Lane"))
+	}
+}
+
 func TestGatewayReadQueueMetrics(t *testing.T) {
 	b := dag.NewRawNode([]byte("queued"))
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))

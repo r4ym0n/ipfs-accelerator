@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,23 +24,25 @@ import (
 
 type acquire func(cid.Cid, bool) (*flight, string)
 type gatewayReader struct {
-	verified        []verifiedFile
-	verifiedBytes   int
-	paths           *pathReader
-	limit           int
-	mu              sync.Mutex
-	active          map[cid.Cid]*sharedRead
-	slots           chan struct{}
-	failures        map[cid.Cid]recentFailure
-	base            string
-	client          *http.Client
-	acquire         acquire
-	copycat         copycatCacheConfig
-	deadline        time.Duration
-	queueBudget     time.Duration
-	obs             *observations
-	jobs, followers int
-	log             *slog.Logger
+	verified                            []verifiedFile
+	verifiedBytes                       int
+	paths                               *pathReader
+	limit                               int
+	mu                                  sync.Mutex
+	active                              map[cid.Cid]*sharedRead
+	slots                               chan struct{}
+	fastSlots                           chan struct{}
+	failures                            map[cid.Cid]recentFailure
+	base                                string
+	client                              *http.Client
+	acquire                             acquire
+	warmEvidence                        func(cid.Cid, time.Time) bool
+	copycat                             copycatCacheConfig
+	deadline                            time.Duration
+	queueBudget                         time.Duration
+	obs                                 *observations
+	jobs, coldJobs, fastJobs, followers int
+	log                                 *slog.Logger
 }
 
 func newGateway(base string, start acquire) (*gatewayReader, error) {
@@ -64,7 +67,8 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &gatewayReader{limit: limit, slots: make(chan struct{}, min(maxReadJobs, (96<<20)/limit)), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, queueBudget: queueBudget, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
+	readCap := min(maxReadJobs, (96<<20)/limit)
+	return &gatewayReader{limit: limit, slots: make(chan struct{}, readCap), fastSlots: make(chan struct{}, readCap), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, queueBudget: queueBudget, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
 // Fetch already verified every hash and checked DAG reachability. Preserve link
@@ -216,6 +220,17 @@ func (g *gatewayReader) native(ctx context.Context, c cid.Cid) gatewayReply {
 	return gatewayReply{data: data, status: 200}
 }
 
+func (g *gatewayReader) negativeRetryAfter(c cid.Cid) time.Duration {
+	g.mu.Lock()
+	retry := g.failures[c].retry
+	g.mu.Unlock()
+	d := time.Until(retry)
+	if d < time.Second {
+		return time.Second
+	}
+	return d
+}
+
 func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "GET" && r.Method != "HEAD" {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -249,7 +264,11 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	j, joined, reason := g.admitRead(c)
 	if j == nil {
 		g.log.Info("gateway_reject", "cid", c.String(), "reason", reason)
-		w.Header().Set("Retry-After", "1")
+		retryAfter := time.Second
+		if reason == "retry_later" {
+			retryAfter = g.negativeRetryAfter(c)
+		}
+		w.Header().Set("Retry-After", strconv.FormatInt(int64(math.Ceil(retryAfter.Seconds())), 10))
 		http.Error(w, reason, http.StatusServiceUnavailable)
 		return
 	}
@@ -262,7 +281,12 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := j.result
 	state, winner, written, age := reply.state, reply.winner, reply.written, reply.age
+	lane := "cold"
+	if j.fast {
+		lane = "fast"
+	}
 	h := w.Header()
+	h.Set("X-Accelerator-Lane", lane)
 	h.Set("X-Accelerator-Flight", state)
 	h.Set("X-Accelerator-Winner", winner)
 	h.Set("X-Accelerator-Bitswap", reply.direct)
@@ -284,7 +308,7 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if reply.warmLeadSet {
 			warmLead = reply.warmLeadMS
 		}
-		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "bitswap", reply.direct, "written", written, "age_ms", age, "deadline_ms", g.deadline.Milliseconds(), "warm_lead_ms", warmLead, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
+		g.log.Info("gateway_read", "cid", c.String(), "shared", joined, "lane", lane, "queue_ms", reply.queueMS, "task_ms", taskMS, "flight", state, "winner", winner, "bitswap", reply.direct, "written", written, "age_ms", age, "deadline_ms", g.deadline.Milliseconds(), "warm_lead_ms", warmLead, "fetch_status", reply.status, "bytes", len(reply.data), "fetch_ms", fetchMS, "status", stats.status, "sent", stats.sent, "write_failed", stats.failed, "canceled", r.Context().Err() != nil, "total_ms", time.Since(t).Milliseconds())
 	}()
 	if reply.stream != nil {
 		g.streamKubo(stats, r, "/ipfs/"+c.String(), reply.stream)
@@ -314,6 +338,8 @@ type sharedRead struct {
 	readers  int
 	reserved bool
 	queued   bool
+	fast     bool
+	lane     chan struct{}
 	result   readResult
 }
 type readResult struct {
@@ -324,8 +350,9 @@ type readResult struct {
 	warmLeadSet           bool
 }
 
-// Reserve up to 24 independent payloads, including files still being sent.
-// Followers reuse a payload and cannot consume a new CID's reservation.
+// Bound independent cold retrieval and reused warm payload assembly in
+// separate lanes. Followers reuse a payload and cannot consume a new CID's
+// reservation.
 const (
 	maxReadJobs      = 24
 	maxReadFollowers = 128
@@ -347,8 +374,8 @@ func (g *gatewayReader) observeReaders() {
 	}
 	g.obs.readers.WithLabelValues("jobs").Set(float64(g.jobs))
 	g.obs.readers.WithLabelValues("followers").Set(float64(g.followers))
-	g.obs.readers.WithLabelValues("reserved").Set(float64(len(g.slots)))
-	g.obs.readers.WithLabelValues("capacity").Set(float64(cap(g.slots)))
+	g.obs.readers.WithLabelValues("reserved").Set(float64(len(g.slots) + len(g.fastSlots)))
+	g.obs.readers.WithLabelValues("capacity").Set(float64(cap(g.slots) + cap(g.fastSlots)))
 }
 
 func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
@@ -365,26 +392,55 @@ func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
 		g.countReadAdmission("join")
 		return j, true, ""
 	}
-	if time.Now().Before(g.failures[c].retry) {
+	now := time.Now()
+	fast := false
+	if g.warmEvidence != nil {
+		fast = g.warmEvidence(c, now)
+	} else if g.acquire != nil {
+		warm, _ := g.acquire(c, true)
+		fast = warm != nil
+	}
+	fast = fast || g.cachedFileLocked(c, now) != nil
+	// Warm and cached work must not wait behind cold network retrieval. It gets
+	// an isolated lane and also bypasses a stale negative entry: new verified
+	// evidence is a stronger signal than the last miss.
+	if !fast && time.Now().Before(g.failures[c].retry) {
 		g.countReadAdmission("retry_later")
 		return nil, false, "retry_later"
 	}
-	if g.jobs >= maxReadJobs+maxQueuedReads {
-		g.countReadAdmission("queue_full")
-		return nil, false, "queue_full"
+	if fast {
+		if g.fastJobs >= maxReadJobs+maxQueuedReads {
+			g.countReadAdmission("queue_full")
+			return nil, false, "queue_full"
+		}
+		g.fastJobs++
+	} else {
+		if g.coldJobs >= maxReadJobs+maxQueuedReads {
+			g.countReadAdmission("queue_full")
+			return nil, false, "queue_full"
+		}
+		g.coldJobs++
 	}
 	g.jobs++
 	ctx, cancel := context.WithTimeout(context.Background(), g.deadline)
+	lane := g.slots
+	if fast && g.fastSlots != nil {
+		lane = g.fastSlots
+	}
 	reserved := false
 	select {
-	case g.slots <- struct{}{}:
+	case lane <- struct{}{}:
 		reserved = true
 	default:
 	}
-	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1, reserved: reserved, queued: !reserved}
+	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1, reserved: reserved, queued: !reserved, fast: fast, lane: lane}
 	g.active[c] = j
 	g.observeReaders()
-	g.countReadAdmission("start")
+	if fast {
+		g.countReadAdmission("fast_start")
+	} else {
+		g.countReadAdmission("start")
+	}
 	go g.runRead(ctx, c, j)
 	return j, false, ""
 }
@@ -399,8 +455,17 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 	}
 	j.result.stream.discard()
 	g.jobs--
+	if j.fast {
+		g.fastJobs--
+	} else {
+		g.coldJobs--
+	}
 	if j.reserved {
-		<-g.slots
+		lane := j.lane
+		if lane == nil {
+			lane = g.slots
+		}
+		<-lane
 	}
 	g.observeReaders()
 	if g.active[c] == j {
@@ -408,7 +473,11 @@ func (g *gatewayReader) leave(c cid.Cid, j *sharedRead) {
 		j.cancel() // The independent, bounded Bitswap flight may still fill Kubo.
 	}
 }
-func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...time.Time) (out readResult) {
+func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...time.Time) readResult {
+	return g.fetchMode(ctx, c, true, demandTimes...)
+}
+
+func (g *gatewayReader) fetchMode(ctx context.Context, c cid.Cid, allowCold bool, demandTimes ...time.Time) (out readResult) {
 	started := time.Now()
 	demandAt := started
 	if len(demandTimes) != 0 {
@@ -530,11 +599,15 @@ func (g *gatewayReader) fetch(ctx context.Context, c cid.Cid, demandTimes ...tim
 
 			if grace != nil {
 				grace = nil
-				launch(false)
+				if allowCold {
+					launch(false)
+				}
 			}
 		case <-grace:
 			grace = nil
-			launch(false)
+			if allowCold {
+				launch(false)
+			}
 		case <-peer:
 			if directReady() {
 				return

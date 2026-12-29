@@ -83,7 +83,7 @@ func TestGatewayBurst(t *testing.T) {
 			close(gate)
 			wg.Wait()
 			g.mu.Lock()
-			if g.jobs != 0 || g.followers != 0 || len(g.active) != 0 || len(g.slots) != 0 {
+			if g.jobs != 0 || g.coldJobs != 0 || g.fastJobs != 0 || g.followers != 0 || len(g.active) != 0 || len(g.slots) != 0 || len(g.fastSlots) != 0 {
 				t.Error("reservation leak")
 			}
 			g.mu.Unlock()
@@ -104,7 +104,7 @@ func TestGatewayBurst(t *testing.T) {
 func TestFollowerBudget(t *testing.T) {
 	c := dag.NewRawNode([]byte("busy")).Cid()
 	existing := &sharedRead{readers: 1, cancel: func() {}}
-	g := gatewayReader{active: map[cid.Cid]*sharedRead{c: existing}, jobs: 1}
+	g := gatewayReader{active: map[cid.Cid]*sharedRead{c: existing}, jobs: 1, coldJobs: 1}
 	for range maxReadFollowers {
 		if j, joined, _ := g.admit(c); !joined || j != existing {
 			t.Fatal("too few slots")
@@ -116,7 +116,7 @@ func TestFollowerBudget(t *testing.T) {
 	for range maxReadFollowers + 1 {
 		g.leave(c, existing)
 	}
-	if g.jobs != 0 || g.followers != 0 {
+	if g.jobs != 0 || g.coldJobs != 0 || g.fastJobs != 0 || g.followers != 0 {
 		t.Fatal("reservation leak")
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/pinning"
 )
 
 // Protected by flights.Mutex. Keep only completed verified writes. A hit
@@ -210,6 +212,25 @@ func (p *flights) lookup(c cid.Cid, now time.Time) *flight {
 	return f
 }
 
+// warmEvidence is a read-only admission probe. It deliberately does not renew
+// cache entries, mark hot evidence, or count a retrieval admission.
+func (p *flights) warmEvidence(c cid.Cid, now time.Time) bool {
+	p.Lock()
+	defer p.Unlock()
+	if p.active[c] != nil {
+		return true
+	}
+	for _, rows := range [][]recentFlight{p.recentHot, p.recentLow} {
+		for _, row := range rows {
+			if row.key.Equals(c) && row.expiry.After(now) {
+				return true
+			}
+		}
+	}
+	state, pending := pinning.State(p.pins.Current(c))
+	return state == "ok" || pending
+}
+
 func hotRecent(f *flight) bool {
 	return f.hotEvidence || f.priority >= confirmed || f.origin != "speculative"
 }
@@ -294,6 +315,11 @@ func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
 func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.cachedFileLocked(c, now)
+}
+
+// cachedFileLocked is called with g.mu held.
+func (g *gatewayReader) cachedFileLocked(c cid.Cid, now time.Time) []byte {
 	for len(g.verified) > 0 && !g.verified[0].expiry.After(now) {
 		g.dropFile()
 	}

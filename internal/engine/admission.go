@@ -44,7 +44,7 @@ func (g *gatewayReader) remember(c cid.Cid, status int, now time.Time) {
 		f = recentFailure{}
 	}
 	f.last = now
-	f.count = min(f.count+1, 5)
+	f.count = min(f.count+1, 7)
 	if f.count >= 2 {
 		f.retry = now.Add((250 * time.Millisecond) << (f.count - 2))
 	}
@@ -55,13 +55,17 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	defer j.cancel()
 	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", direct: "not_started", winner: "none"}
 	if !j.reserved {
+		lane := j.lane
+		if lane == nil {
+			lane = g.slots
+		}
 		select {
-		case g.slots <- struct{}{}:
+		case lane <- struct{}{}:
 			g.mu.Lock()
 			if j.readers > 0 {
 				j.reserved = true
 			} else {
-				<-g.slots
+				<-lane
 			}
 			g.observeReaders()
 			g.mu.Unlock()
@@ -83,7 +87,7 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 		g.obs.readQueue.WithLabelValues(queueOutcome).Observe(queued.Seconds())
 	}
 	if j.reserved && ctx.Err() == nil {
-		result = g.fetch(ctx, c, j.started)
+		result = g.fetchMode(ctx, c, !j.fast, j.started)
 	}
 	result.queueMS = queued.Milliseconds()
 	g.mu.Lock()
