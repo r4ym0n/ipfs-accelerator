@@ -540,6 +540,43 @@ def test_unbound_intake_rate_limit_is_per_source_and_trust(tmp_path, monkeypatch
     assert intake["unbound_rate_limited_ipni:speculative"] == 1
 
 
+def test_unbound_ipni_default_contracted_without_explicit_global_rate(tmp_path, monkeypatch):
+    import queue
+    monkeypatch.delenv("INTAKE_UNBOUND_RATE_PER_SEC", raising=False)
+    monkeypatch.delenv("INTAKE_UNBOUND_SOURCE_RATES", raising=False)
+    monkeypatch.setenv("INTAKE_UNBOUND_BURST", "1")
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    assert store.unbound_source_rates.get("ipni:speculative") == 0.5
+    cid2 = CID[:-1] + "5"
+    one = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    two = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=cid2)
+    assert store.admission(queue.Queue(), one).reason == "unbound_speculative"
+    # Burst 1 admits the first; refilling at 0.5/s cannot serve a second immediately.
+    assert store.admission(queue.Queue(), two).reason == "unbound_rate_limited"
+
+
+def test_unbound_explicit_global_rate_overrides_builtin_contraction(tmp_path, monkeypatch):
+    import queue
+    monkeypatch.setenv("INTAKE_UNBOUND_RATE_PER_SEC", "100")
+    monkeypatch.delenv("INTAKE_UNBOUND_SOURCE_RATES", raising=False)
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    assert "ipni:speculative" not in store.unbound_source_rates
+
+
+def test_unbound_source_rates_override_and_zero_disable(tmp_path, monkeypatch):
+    import queue
+    monkeypatch.delenv("INTAKE_UNBOUND_RATE_PER_SEC", raising=False)
+    monkeypatch.setenv("INTAKE_UNBOUND_SOURCE_RATES", "ipni:speculative=0,want-have:speculative=50")
+    store = fetchd.Store(str(tmp_path / "state.sqlite"))
+    store.speculative_hints = HintSink()
+    assert store.unbound_source_rates["ipni:speculative"] == 0
+    assert store.unbound_source_rates["want-have:speculative"] == 50
+    one = fetchd.Signal("ipni", kind=fetchd.KIND_UNKNOWN, trust=fetchd.TRUST_SPECULATIVE, cid=CID)
+    assert store.admission(queue.Queue(), one).reason == "unbound_rate_limited"
+    assert not store.admission(queue.Queue(), one).image_hint_offered
+
+
 def intake_row(rows, **want):
     for row in rows:
         if all(row.get(key) == value for key, value in want.items()):
