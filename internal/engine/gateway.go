@@ -282,8 +282,11 @@ func (g *gatewayReader) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	reply := j.result
 	state, winner, written, age := reply.state, reply.winner, reply.written, reply.age
+	g.mu.Lock()
+	fastLane := j.fast
+	g.mu.Unlock()
 	lane := "cold"
-	if j.fast {
+	if fastLane {
 		lane = "fast"
 	}
 	h := w.Header()
