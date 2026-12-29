@@ -109,6 +109,7 @@ func TestGatewayJoin(t *testing.T) {
 		joined <- struct{}{}
 		return f, state
 	})
+	h.warmEvidence = p.warmEvidence
 	replies := make(chan *httptest.ResponseRecorder, 2)
 	for range 2 {
 		go func() {
@@ -318,6 +319,59 @@ func TestGatewayWarmLaneBypassesColdQueue(t *testing.T) {
 	}
 	if len(g.slots) != cap(g.slots) {
 		t.Fatal("warm read consumed or released the cold lane")
+	}
+}
+
+func TestGatewayQueuedReadWakesWhenWarmEvidenceArrives(t *testing.T) {
+	b := dag.NewRawNode([]byte("queued-becomes-warm"))
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(b.RawData()) }))
+	defer up.Close()
+	g, err := newGateway(up.URL, func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warm atomic.Bool
+	g.warmEvidence = func(cid.Cid, time.Time) bool { return warm.Load() }
+	for len(g.slots) < cap(g.slots) {
+		g.slots <- struct{}{}
+	}
+	replies := make(chan *httptest.ResponseRecorder, 2)
+	read := func() {
+		w := httptest.NewRecorder()
+		g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+b.Cid().String(), nil))
+		replies <- w
+	}
+	go read()
+	deadline := time.Now().Add(time.Second)
+	for {
+		g.mu.Lock()
+		j := g.active[b.Cid()]
+		queued := j != nil && j.queued && !j.reserved && !j.fast
+		g.mu.Unlock()
+		if queued {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("first read did not queue in the cold lane")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	warm.Store(true)
+	go read()
+	for range 2 {
+		select {
+		case w := <-replies:
+			if w.Code != 200 || w.Header().Get("X-Accelerator-Lane") != "fast" {
+				t.Fatalf("%d lane=%q", w.Code, w.Header().Get("X-Accelerator-Lane"))
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("warmed queued read did not leave the cold queue")
+		}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.coldJobs != 0 || g.fastJobs != 0 || len(g.fastSlots) != 0 {
+		t.Fatalf("lane accounting leaked: cold=%d fast=%d fastSlots=%d", g.coldJobs, g.fastJobs, len(g.fastSlots))
 	}
 }
 

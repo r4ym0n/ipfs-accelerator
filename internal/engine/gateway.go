@@ -340,6 +340,7 @@ type sharedRead struct {
 	queued   bool
 	fast     bool
 	lane     chan struct{}
+	wake     chan struct{}
 	result   readResult
 }
 type readResult struct {
@@ -378,10 +379,41 @@ func (g *gatewayReader) observeReaders() {
 	g.obs.readers.WithLabelValues("capacity").Set(float64(cap(g.slots) + cap(g.fastSlots)))
 }
 
+// fastEvidence is called with g.mu held.
+func (g *gatewayReader) fastEvidence(c cid.Cid, now time.Time) bool {
+	if g.warmEvidence != nil {
+		if g.warmEvidence(c, now) {
+			return true
+		}
+	} else if g.acquire != nil {
+		// Tests and diagnostics may not have a read-only probe. Fall back to the
+		// real acquire hook there; production uses warmEvidence and does not pay
+		// the admission-count or cache-renewal cost twice.
+		if warm, _ := g.acquire(c, true); warm != nil {
+			return true
+		}
+	}
+	return g.cachedFileLocked(c, now) != nil
+}
+
 func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	now := time.Now()
+	fast := g.fastEvidence(c, now)
 	if j := g.active[c]; j != nil {
+		if fast && !j.fast && j.queued && !j.reserved && g.fastSlots != nil {
+			j.fast = true
+			j.lane = g.fastSlots
+			g.coldJobs--
+			g.fastJobs++
+			if j.wake != nil {
+				select {
+				case j.wake <- struct{}{}:
+				default:
+				}
+			}
+		}
 		if g.followers >= maxReadFollowers {
 			g.countReadAdmission("followers_full")
 			return nil, false, "followers_full"
@@ -392,19 +424,10 @@ func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
 		g.countReadAdmission("join")
 		return j, true, ""
 	}
-	now := time.Now()
-	fast := false
-	if g.warmEvidence != nil {
-		fast = g.warmEvidence(c, now)
-	} else if g.acquire != nil {
-		warm, _ := g.acquire(c, true)
-		fast = warm != nil
-	}
-	fast = fast || g.cachedFileLocked(c, now) != nil
 	// Warm and cached work must not wait behind cold network retrieval. It gets
 	// an isolated lane and also bypasses a stale negative entry: new verified
 	// evidence is a stronger signal than the last miss.
-	if !fast && time.Now().Before(g.failures[c].retry) {
+	if !fast && now.Before(g.failures[c].retry) {
 		g.countReadAdmission("retry_later")
 		return nil, false, "retry_later"
 	}
@@ -433,7 +456,7 @@ func (g *gatewayReader) admitRead(c cid.Cid) (*sharedRead, bool, string) {
 		reserved = true
 	default:
 	}
-	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1, reserved: reserved, queued: !reserved, fast: fast, lane: lane}
+	j := &sharedRead{done: make(chan struct{}), started: time.Now(), cancel: cancel, readers: 1, reserved: reserved, queued: !reserved, fast: fast, lane: lane, wake: make(chan struct{}, 1)}
 	g.active[c] = j
 	g.observeReaders()
 	if fast {

@@ -55,22 +55,51 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	defer j.cancel()
 	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", direct: "not_started", winner: "none"}
 	if !j.reserved {
+		g.mu.Lock()
 		lane := j.lane
+		wake := j.wake
+		g.mu.Unlock()
 		if lane == nil {
 			lane = g.slots
 		}
-		select {
-		case lane <- struct{}{}:
-			g.mu.Lock()
-			if j.readers > 0 {
-				j.reserved = true
-			} else {
-				<-lane
+		timer := time.NewTimer(g.queueBudget)
+	waitLane:
+		for {
+			select {
+			case lane <- struct{}{}:
+				acquired := false
+				g.mu.Lock()
+				if j.lane != nil && j.lane != lane {
+					<-lane
+					lane = j.lane
+				} else if j.readers > 0 {
+					j.reserved = true
+					acquired = true
+				} else {
+					<-lane
+				}
+				g.observeReaders()
+				g.mu.Unlock()
+				if acquired {
+					break waitLane
+				}
+			case <-wake:
+				g.mu.Lock()
+				if j.lane != nil {
+					lane = j.lane
+				}
+				g.mu.Unlock()
+			case <-timer.C:
+				break waitLane
+			case <-ctx.Done():
+				break waitLane
 			}
-			g.observeReaders()
-			g.mu.Unlock()
-		case <-time.After(g.queueBudget):
-		case <-ctx.Done():
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
 		}
 	}
 	queued := time.Since(j.started)
