@@ -140,13 +140,13 @@ func (s *sniffDS) report(key string, value []byte) {
 // keys injected by the flush ticker decode to a "dhtsniff-fill-" prefix and
 // are skipped before CID decoding.
 func (s *sniffDS) reportKey(key string, arriveMs int64) {
-	if s.seenOrAdd(key) {
-		return
-	}
 	mhb, provider, ok := provKeyToParts(key)
 	if !ok {
 		return
 	}
+	// Filter before dedupe: filler and self-publish keys are unique by
+	// construction, so admitting them to the seen set leaks memory at the
+	// filler injection rate for the process lifetime.
 	if strings.HasPrefix(string(mhb), "dhtsniff-fill-") {
 		return
 	}
@@ -154,6 +154,9 @@ func (s *sniffDS) reportKey(key string, arriveMs int64) {
 	// even when the broadcast later fails — provider==self rows are publish
 	// artifacts, not interceptions, and must not enter the measurement.
 	if provider == s.self {
+		return
+	}
+	if s.seenOrAdd(key) {
 		return
 	}
 	mh, err := multihash.Cast(mhb)
@@ -347,7 +350,7 @@ func main() {
 	// only at 256 pending entries or Close, so sparse traffic could otherwise
 	// stay invisible for a long time. Injecting small filler entries (self-
 	// provider, deduped keys, filtered out of logs by their "dhtsniff-fill-"
-	// payload prefix) forces a flush roughly every ~2 minutes worst case.
+	// payload prefix) forces a flush in well under a minute worst case.
 	go func() {
 		pm := kad.ProviderStore()
 		type adder interface {
@@ -365,7 +368,7 @@ func main() {
 		var pending []injected
 		selfB32 := base32.RawStdEncoding.EncodeToString([]byte(h.ID()))
 		for range time.Tick(10 * time.Second) {
-			for i := 0; i < 24; i++ {
+			for i := 0; i < 72; i++ {
 				ctr++
 				payload := []byte(fmt.Sprintf("dhtsniff-fill-%s-%d", node, ctr))
 				if err := add.AddProvider(ctx, payload, peer.AddrInfo{ID: h.ID()}); err == nil {
