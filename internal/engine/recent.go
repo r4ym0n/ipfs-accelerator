@@ -227,8 +227,8 @@ func (p *flights) warmEvidence(c cid.Cid, now time.Time) bool {
 			}
 		}
 	}
-	state, pending := pinning.State(p.pins.Current(c))
-	return state == "ok" || pending
+	state, _ := pinning.State(p.pins.Current(c))
+	return state == "ok"
 }
 
 func hotRecent(f *flight) bool {
