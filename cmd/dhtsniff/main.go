@@ -140,13 +140,13 @@ func (s *sniffDS) report(key string, value []byte) {
 // keys injected by the flush ticker decode to a "dhtsniff-fill-" prefix and
 // are skipped before CID decoding.
 func (s *sniffDS) reportKey(key string, arriveMs int64) {
-	if s.seenOrAdd(key) {
-		return
-	}
 	mhb, provider, ok := provKeyToParts(key)
 	if !ok {
 		return
 	}
+	// Filter before dedupe: filler and self-publish keys are unique by
+	// construction, so admitting them to the seen set leaks memory at the
+	// filler injection rate for the process lifetime.
 	if strings.HasPrefix(string(mhb), "dhtsniff-fill-") {
 		return
 	}
@@ -154,6 +154,9 @@ func (s *sniffDS) reportKey(key string, arriveMs int64) {
 	// even when the broadcast later fails — provider==self rows are publish
 	// artifacts, not interceptions, and must not enter the measurement.
 	if provider == s.self {
+		return
+	}
+	if s.seenOrAdd(key) {
 		return
 	}
 	mh, err := multihash.Cast(mhb)
