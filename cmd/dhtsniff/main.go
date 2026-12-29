@@ -347,7 +347,7 @@ func main() {
 	// only at 256 pending entries or Close, so sparse traffic could otherwise
 	// stay invisible for a long time. Injecting small filler entries (self-
 	// provider, deduped keys, filtered out of logs by their "dhtsniff-fill-"
-	// payload prefix) forces a flush roughly every ~2 minutes worst case.
+	// payload prefix) forces a flush in well under a minute worst case.
 	go func() {
 		pm := kad.ProviderStore()
 		type adder interface {
@@ -365,7 +365,7 @@ func main() {
 		var pending []injected
 		selfB32 := base32.RawStdEncoding.EncodeToString([]byte(h.ID()))
 		for range time.Tick(10 * time.Second) {
-			for i := 0; i < 24; i++ {
+			for i := 0; i < 72; i++ {
 				ctr++
 				payload := []byte(fmt.Sprintf("dhtsniff-fill-%s-%d", node, ctr))
 				if err := add.AddProvider(ctx, payload, peer.AddrInfo{ID: h.ID()}); err == nil {
