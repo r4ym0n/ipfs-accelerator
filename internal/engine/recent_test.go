@@ -276,3 +276,23 @@ func TestVerifiedHTTPHitRenewsGatewayCache(t *testing.T) {
 		t.Fatal("gateway cache hit did not renew expiry")
 	}
 }
+
+func TestWarmEvidenceProbe(t *testing.T) {
+	now := time.Now()
+	activeCID := dag.NewRawNode([]byte("warm-active")).Cid()
+	recentCID := dag.NewRawNode([]byte("warm-recent")).Cid()
+	expiredCID := dag.NewRawNode([]byte("warm-expired")).Cid()
+	missingCID := dag.NewRawNode([]byte("warm-missing")).Cid()
+	p := &flights{
+		active: map[cid.Cid]*flight{activeCID: &flight{}},
+		recentHot: []recentFlight{
+			{key: recentCID, task: &flight{}, expiry: now.Add(time.Minute)},
+			{key: expiredCID, task: &flight{}, expiry: now.Add(-time.Minute)},
+		},
+	}
+	for c, want := range map[cid.Cid]bool{activeCID: true, recentCID: true, expiredCID: false, missingCID: false} {
+		if got := p.warmEvidence(c, now); got != want {
+			t.Fatalf("%s got %v want %v", c, got, want)
+		}
+	}
+}

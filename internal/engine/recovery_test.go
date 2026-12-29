@@ -49,7 +49,7 @@ func TestBackoffBound(t *testing.T) {
 	g := gatewayReader{failures: make(map[cid.Cid]recentFailure)}
 	c := dag.NewRawNode([]byte("x")).Cid()
 	now := time.Now()
-	for _, ms := range []int{0, 250, 500, 1000, 2000, 2000} {
+	for _, ms := range []int{0, 250, 500, 1000, 2000, 4000, 8000, 8000} {
 		g.remember(c, 504, now)
 		f := g.failures[c]
 		if ms == 0 && !f.retry.IsZero() || ms != 0 && f.retry.Sub(now) != time.Duration(ms)*time.Millisecond {
@@ -66,5 +66,16 @@ func TestBackoffBound(t *testing.T) {
 	}
 	if len(g.failures) != maxRecentFailures {
 		t.Fatal(len(g.failures))
+	}
+}
+
+func TestRetryLaterHeaderReflectsBackoff(t *testing.T) {
+	c := dag.NewRawNode([]byte("negative-backoff")).Cid()
+	g, _ := newGateway("http://127.0.0.1:8080", func(cid.Cid, bool) (*flight, string) { return nil, "busy" })
+	g.failures[c] = recentFailure{count: 6, last: time.Now(), retry: time.Now().Add(3 * time.Second)}
+	w := httptest.NewRecorder()
+	g.ServeHTTP(w, httptest.NewRequest("GET", "/ipfs/"+c.String(), nil))
+	if w.Code != 503 || w.Header().Get("Retry-After") != "3" {
+		t.Fatalf("%d retry-after=%q", w.Code, w.Header().Get("Retry-After"))
 	}
 }

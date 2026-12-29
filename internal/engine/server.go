@@ -272,6 +272,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return nil, nil, err
 	}
 	public.obs = pool.obs
+	public.warmEvidence = pool.warmEvidence
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths.load = newPaths(n, public).load
 		public.paths = paths

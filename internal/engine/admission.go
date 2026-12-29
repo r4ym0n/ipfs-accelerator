@@ -44,7 +44,7 @@ func (g *gatewayReader) remember(c cid.Cid, status int, now time.Time) {
 		f = recentFailure{}
 	}
 	f.last = now
-	f.count = min(f.count+1, 5)
+	f.count = min(f.count+1, 7)
 	if f.count >= 2 {
 		f.retry = now.Add((250 * time.Millisecond) << (f.count - 2))
 	}
@@ -55,18 +55,58 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 	defer j.cancel()
 	result := readResult{gatewayReply: gatewayReply{status: 503}, state: "queue_timeout", direct: "not_started", winner: "none"}
 	if !j.reserved {
-		select {
-		case g.slots <- struct{}{}:
-			g.mu.Lock()
-			if j.readers > 0 {
-				j.reserved = true
-			} else {
-				<-g.slots
+		laneFor := func(fast bool) chan struct{} {
+			if fast && g.fastSlots != nil {
+				return g.fastSlots
 			}
-			g.observeReaders()
-			g.mu.Unlock()
-		case <-time.After(g.queueBudget):
-		case <-ctx.Done():
+			return g.slots
+		}
+		g.mu.Lock()
+		lane := laneFor(j.fast)
+		wake := j.wake
+		g.mu.Unlock()
+		timer := time.NewTimer(g.queueBudget)
+	waitLane:
+		for {
+			select {
+			case lane <- struct{}{}:
+				acquired := false
+				var release chan struct{}
+				g.mu.Lock()
+				if desired := laneFor(j.fast); desired != lane {
+					release = lane
+					lane = desired
+				} else if j.readers > 0 {
+					j.lane = lane
+					j.reserved = true
+					acquired = true
+				} else {
+					release = lane
+				}
+				g.observeReaders()
+				g.mu.Unlock()
+				if release != nil {
+					<-release
+					continue
+				}
+				if acquired {
+					break waitLane
+				}
+			case <-wake:
+				g.mu.Lock()
+				lane = laneFor(j.fast)
+				g.mu.Unlock()
+			case <-timer.C:
+				break waitLane
+			case <-ctx.Done():
+				break waitLane
+			}
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
 		}
 	}
 	queued := time.Since(j.started)
@@ -83,7 +123,10 @@ func (g *gatewayReader) runRead(ctx context.Context, c cid.Cid, j *sharedRead) {
 		g.obs.readQueue.WithLabelValues(queueOutcome).Observe(queued.Seconds())
 	}
 	if j.reserved && ctx.Err() == nil {
-		result = g.fetch(ctx, c, j.started)
+		g.mu.Lock()
+		fast := j.fast
+		g.mu.Unlock()
+		result = g.fetchMode(ctx, c, !fast, j.started)
 	}
 	result.queueMS = queued.Milliseconds()
 	g.mu.Lock()
