@@ -472,6 +472,21 @@ func TestGatewayReadQueueMetrics(t *testing.T) {
 	}
 }
 
+func TestGatewayKuboConnectionsCoverBothLanes(t *testing.T) {
+	t.Setenv("GATEWAY_MAX_FILE_MB", "4")
+	g, err := newGateway("http://127.0.0.1:8080", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport, ok := g.client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("unexpected transport %T", g.client.Transport)
+	}
+	if cap(g.slots) != 24 || transport.MaxConnsPerHost != 48 {
+		t.Fatalf("slots=%d maxConns=%d", cap(g.slots), transport.MaxConnsPerHost)
+	}
+}
+
 func TestGatewayBoundary(t *testing.T) {
 	if _, e := newGateway("https://example.org", nil); e == nil {
 		t.Fatal("accepted remote")

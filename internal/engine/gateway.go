@@ -54,7 +54,9 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 	if e != nil || u.Scheme != "http" || !localKuboHost(u.Hostname()) || u.Port() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
 		return nil, errors.New("invalid local Kubo gateway")
 	}
-	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: 24, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	readCap := min(maxReadJobs, (96<<20)/limit)
+	maxConns := max(24, 2*readCap)
+	cl := &http.Client{Transport: &http.Transport{MaxConnsPerHost: maxConns, MaxIdleConnsPerHost: 16, IdleConnTimeout: 30 * time.Second, DisableCompression: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	cacheCfg, err := copycatConfigFromEnv()
 	if err != nil {
 		return nil, err
@@ -67,7 +69,6 @@ func newGateway(base string, start acquire) (*gatewayReader, error) {
 	if err != nil {
 		return nil, err
 	}
-	readCap := min(maxReadJobs, (96<<20)/limit)
 	return &gatewayReader{limit: limit, slots: make(chan struct{}, readCap), fastSlots: make(chan struct{}, readCap), failures: make(map[cid.Cid]recentFailure), active: make(map[cid.Cid]*sharedRead), base: base, client: cl, acquire: start, copycat: cacheCfg, deadline: deadline, queueBudget: queueBudget, log: slog.New(slog.NewJSONHandler(os.Stdout, nil))}, nil
 }
 
