@@ -44,7 +44,7 @@ func (n *Network) PeerStats() map[string]any {
 		id := s.addr.ID
 		seen[id] = true
 		cost, count := s.health.snapshot()
-		rows = append(rows, map[string]any{"rank": rank, "cost_ms": cost, "observations": count, "peer": id.String(), "observe_only": s.observeOnly, "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load(), "inbound_wants": s.wants.Load()})
+		rows = append(rows, map[string]any{"rank": rank, "cost_ms": cost, "observations": count, "peer": id.String(), "observe_only": s.observeOnly, "dynamic": s.dynamic, "connected": n.h.Network().Connectedness(id) == network.Connected, "background_dials": s.attempts.Load(), "verified_wins": s.wins.Load(), "dont_have": s.misses.Load(), "inbound_wants": s.wants.Load(), "cancels_sent": s.cancelsSent.Load(), "dynamic_activations": s.activations.Load()})
 	}
 	for rank, s := range n.ranked("") {
 		rowFor(rank+1, s)
@@ -59,7 +59,13 @@ func (n *Network) PeerStats() map[string]any {
 	for _, id := range extra {
 		rowFor(0, n.sources[id])
 	}
-	return map[string]any{"adaptive": n.adaptive, "want_feed": n.WantFeedEnabled(), "want_dropped": n.WantDropped(), "want_filtered": n.WantFiltered(), "self": n.h.ID().String(), "peers": rows}
+	out := map[string]any{"adaptive": n.adaptive, "want_feed": n.WantFeedEnabled(), "want_dropped": n.WantDropped(), "want_filtered": n.WantFiltered(), "self": n.h.ID().String(), "peers": rows}
+	if n.bw != nil {
+		total := n.bw.GetBandwidthTotals()
+		bitswap := n.bw.GetBandwidthForProtocol(protocolID)
+		out["bandwidth"] = map[string]any{"total_in": total.TotalIn, "total_out": total.TotalOut, "bitswap_in": bitswap.TotalIn, "bitswap_out": bitswap.TotalOut}
+	}
+	return out
 }
 
 // MaintainPeers uses only our own host. Demand may still dial immediately.

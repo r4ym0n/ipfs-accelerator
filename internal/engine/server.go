@@ -52,6 +52,18 @@ func Handler(n *retrieval.Network, api string) (http.Handler, error) {
 }
 
 // Handlers keeps the control socket and the read-only listener separate.
+
+// demandHTTPRace keeps operator-configured launchpad upstreams in the cold-read
+// race while honoring the gateway Filebase opt-out for caller-driven CIDs.
+func demandHTTPRace(race *warmHTTPRace, allowFallbacks bool) *warmHTTPRace {
+	if race == nil || allowFallbacks {
+		return race
+	}
+	limited := *race
+	limited.fallbacks = nil
+	return &limited
+}
+
 func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Handler, error) {
 	newTransport := func() *http.Transport {
 		return &http.Transport{MaxConnsPerHost: 8, IdleConnTimeout: 30 * time.Second}
@@ -73,7 +85,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 	}
 	cl := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	pinCl := &http.Client{Transport: pinTr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", maxBytes)
+	earlyLimit, err := fileLimit("IMAGE_PREFETCH_MB", 8<<20)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -93,7 +105,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return nil, nil, err
 	}
 	cacheCfg.fileLimit = limit
-	warmRace, err := warmHTTPRaceFromEnv(cl, base)
+	warmRace, err := warmHTTPRaceFromEnv()
 	if err != nil {
 		return nil, nil, err
 	}
@@ -106,16 +118,6 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 	})
 	pool.pins = pins
 	var warmPaths *pathWarmer
-	var fallback *rawFallback
-	warmDAGHTTP := os.Getenv("ENGINE_WARM_DAG_HTTP") == "1"
-	if warmDAGHTTP || (gateway != "" && os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1") {
-		fallback = newFallback()
-		delay, err := fallbackDelayFromEnv()
-		if err != nil {
-			return nil, nil, err
-		}
-		fallback.delay = delay
-	}
 	var download func(downloadSpec) func(*flight)
 	download = func(spec downloadSpec) func(*flight) {
 		c, limit, metadata, readGateway, upstream := spec.CID, spec.Limit, spec.Metadata, spec.ReadGateway, spec.Upstream
@@ -126,18 +128,26 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return func(f *flight) {
 			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
 			defer cancel()
+			transfer := retrieval.NewTransferStats()
+			ctx = retrieval.WithTransferStats(ctx, transfer)
+			f.transferStats = transfer
+			f.httpTransfers = newHTTPTransferStats()
+			ctx = withHTTPTransferStats(ctx, f.httpTransfers)
 			f.pipeline(ctx, c, func(publish func(blocks.Block) error) ([]blocks.Block, string, error) {
 				observe := func(b blocks.Block) error {
-					if (gateway != "" || warmDAGHTTP) && c.Type() == cid.DagProtobuf {
-						f.noteBlock(b)
+					select {
+					case <-f.ready:
+						return errWritebackClosed
+					default:
 					}
 					if metadata && c.Equals(b.Cid()) {
 						if image := logoRoot(b); image.Defined() {
+							level := pool.current(f)
 							origin := "early"
-							if level := pool.current(f); level < confirmed {
+							if level < confirmed {
 								origin = level.String()
 							}
-							pool.launch(image, origin, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin}))
+							pool.launchPriority(image, origin, level, false, download(downloadSpec{CID: image, Limit: earlyLimit, ReadGateway: earlyLimit > maxBytes, Upstream: upstream, Pin: spec.Pin, FallbackReadd: true}))
 						} else if warmPaths != nil && pool.current(f) >= confirmed {
 							warmPaths.early(b)
 						}
@@ -146,17 +156,23 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 				}
 				transportRace := warmRace
 				if f.origin == "demand" {
-					transportRace = nil
+					transportRace = demandHTTPRace(warmRace, os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1")
 				}
-				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, c, limit,
+				if spec.FallbackReaddCar {
+					transportRace = transportRace.readdCarFallback()
+				} else if !spec.FallbackReadd {
+					transportRace = transportRace.carOnlyFallback()
+				}
+				bs, who, fetchErr := raceTransports(ctx, transportRace, upstream, f.origin == "demand" && upstream == "", c, limit,
 					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
 						return fetchVerified(n, raceCtx, c, limit, readGateway, racePublish)
-					}, observe)
-				if fetchErr != nil && warmDAGHTTP && f.origin != "demand" && c.Type() == cid.DagProtobuf {
-					if restored, e := f.recoverFlat(ctx, fallback, c, limit, publish); e == nil {
-						return restored, "filebase_http", nil
-					}
-				}
+					}, observe,
+					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
+						return fetchLocalKubo(raceCtx, cl, base, c, limit, racePublish)
+					},
+					func(raceCtx context.Context, racePublish func(blocks.Block) error) ([]blocks.Block, string, error) {
+						return fetchNetworkKubo(raceCtx, cl, base, c, limit, racePublish)
+					})
 				return bs, who, fetchErr
 			}, func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) })
 			if spec.Pin && f.err == nil && f.writeErr == nil {
@@ -172,7 +188,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		warmPaths = &pathWarmer{paths: paths, api: api, slots: make(chan struct{}, 4),
 			store: func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) },
 			launch: func(child cid.Cid) {
-				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true}))
+				pool.launch(child, "early", false, download(downloadSpec{CID: child, Limit: earlyLimit, ReadGateway: true, FallbackReadd: true}))
 			}}
 		mux.Handle("POST /v1/resolve-path", warmPaths)
 	}
@@ -217,7 +233,7 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		}
 		demand := r.URL.Path == "/v1/demand"
 		limit := min(req.Limit, maxBytes)
-		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand}))
+		f, state := pool.start(c, demand, req.Hot, download(downloadSpec{CID: c, Limit: limit, Metadata: !demand && req.Metadata, Pin: !demand, FallbackReadd: demand || !req.Metadata, FallbackReaddCar: !demand && req.Metadata}))
 		w.Header().Set("Content-Type", "application/json")
 		if demand {
 			m := map[string]any{"state": state}
@@ -250,36 +266,16 @@ func Handlers(n *retrieval.Network, api, gateway string) (http.Handler, http.Han
 		return mux, nil, nil
 	}
 	public, err := newGateway(gateway, func(c cid.Cid, joinOnly bool) (*flight, string) {
-		return pool.start(c, true, joinOnly, download(downloadSpec{CID: c, Limit: limit, Metadata: true, ReadGateway: true}))
+		return pool.start(c, true, joinOnly, download(downloadSpec{CID: c, Limit: limit, Metadata: true, ReadGateway: true, FallbackReadd: true}))
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	public.obs = pool.obs
+	public.warmEvidence = pool.warmEvidence
 	if os.Getenv("ENABLE_UNIXFS_PATHS") == "1" {
 		paths.load = newPaths(n, public).load
 		public.paths = paths
-	}
-	if os.Getenv("ENABLE_FILEBASE_FALLBACK") == "1" {
-		public.fallback = fallback
-		public.fallback.log = public.log
-		public.fallback.wholeLimit = public.limit
-		public.fallback.whole = os.Getenv("ENABLE_DAG_HTTP") == "1"
-		public.fallback.leaf = os.Getenv("ENABLE_LEAF_FALLBACK") == "1"
-		public.fallback.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
-	}
-	if path := os.Getenv("UNIFIED_SOCKET"); path != "" {
-		public.pinata = pinataFallback(path)
-		if public.pinata != nil {
-			public.pinata.log = public.log
-			public.pinata.whole = public.fallback != nil && public.fallback.whole
-			public.pinata.wholeLimit = public.limit
-			public.pinata.store = func(ctx context.Context, b blocks.Block) error { return put(ctx, cl, base, b) }
-		}
-		mux.HandleFunc("GET /ipfs/", func(w http.ResponseWriter, r *http.Request) {
-			public.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), previewRequest{}, true)))
-		})
-		return mux, pool.obs.observe(UnifiedGateway(public, path, os.Getenv("IPFS_ACCELERATION_MODE") == "aggressive")), nil
 	}
 	return mux, pool.obs.observe(public), nil
 }
@@ -311,8 +307,6 @@ type flight struct {
 	priority     priority
 	ready        chan struct{}
 	writeErr     error
-	progressMu   sync.Mutex
-	progress     []blocks.Block
 	blocks       []blocks.Block
 	done         chan struct{}
 	started      time.Time
@@ -324,6 +318,8 @@ type flight struct {
 	// Set when any non-speculative producer joined, including a low-priority chain retry.
 	hotEvidence        bool
 	elapsed, fetchTime time.Duration
+	transferStats      *retrieval.TransferStats
+	httpTransfers      *httpTransferStats
 }
 
 // A disconnected caller must not cancel work that another reader needs.
@@ -335,7 +331,13 @@ func (p *flights) start(c cid.Cid, demand, hot bool, run func(*flight)) (*flight
 	return p.launch(c, origin, hot, run)
 }
 func (p *flights) launch(c cid.Cid, origin string, hot bool, run func(*flight)) (*flight, string) {
-	level := priorityFor(origin)
+	return p.launchPriority(c, origin, priorityFor(origin), hot, run)
+}
+
+// launchPriority separates observability origin from scheduling priority. A
+// metadata-derived image keeps the "early" origin but inherits its parent
+// flight's priority because it is already on that request's critical path.
+func (p *flights) launchPriority(c cid.Cid, origin string, level priority, hot bool, run func(*flight)) (*flight, string) {
 	demand := level == demandPriority
 	count := func(result string) {
 		if p.obs != nil {

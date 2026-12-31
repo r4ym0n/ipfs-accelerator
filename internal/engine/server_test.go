@@ -12,6 +12,17 @@ import (
 	"testing"
 )
 
+func TestDemandHTTPRaceHonorsFallbackOptOut(t *testing.T) {
+	race := &warmHTTPRace{upstreams: map[string]string{"pump": "https://pump.example"}, fallbacks: []string{"https://fallback.example"}}
+	limited := demandHTTPRace(race, false)
+	if limited == race || len(limited.fallbacks) != 0 || limited.upstreams["pump"] == "" || len(race.fallbacks) != 1 {
+		t.Fatal(limited, race)
+	}
+	if demandHTTPRace(race, true) != race {
+		t.Fatal("opt-in race copied")
+	}
+}
+
 func TestRPCBoundaries(t *testing.T) {
 	for _, addr := range []string{"http://example.com:5001", "http://0.0.0.0:5001", "unix://relative", "http://127.0.0.1:5001/other"} {
 		if _, err := Handler(nil, addr); err == nil {
@@ -72,28 +83,28 @@ func TestFlights(t *testing.T) {
 	if state != "start" {
 		t.Fatal(state)
 	}
-	for i := 1; i < 4; i++ {
+	for i := 1; i < 8; i++ {
 		p.start(key(byte(i)), false, false, run)
 	}
-	if _, s := p.start(key(4), false, false, run); s != "busy" {
+	if _, s := p.start(key(8), false, false, run); s != "busy" {
 		t.Fatal(s)
 	}
-	for i := 4; i < 6; i++ {
+	for i := 8; i < 10; i++ {
 		if _, s := p.start(key(byte(i)), true, false, run); s != "start" {
 			t.Fatal(s)
 		}
 	}
-	if _, s := p.start(key(6), true, false, run); s != "busy" {
+	if _, s := p.start(key(10), true, false, run); s != "busy" {
 		t.Fatal(s)
 	}
-	if _, s := p.start(key(6), true, true, run); s != "local_root" {
+	if _, s := p.start(key(10), true, true, run); s != "local_root" {
 		t.Fatal(s)
 	}
 	for range 32 {
 		if same, s := p.start(key(0), true, true, run); s != "join_warm" || same != f {
 			t.Fatal(s)
 		}
-		if _, s := p.start(key(5), true, false, run); s != "join_demand" {
+		if _, s := p.start(key(8), true, false, run); s != "join_demand" {
 			t.Fatal(s)
 		}
 	}
@@ -115,7 +126,7 @@ func TestFlightEviction(t *testing.T) {
 
 func TestLogoRoot(t *testing.T) {
 	ref := dag.NewRawNode([]byte("img")).Cid()
-	for _, prefix := range []string{"ipfs://", "https://example.org/ipfs/"} {
+	for _, prefix := range []string{"ipfs://", "https://example.org/ipfs/", "/ipfs/", ""} {
 		body := []byte(`{"image":"` + prefix + ref.String() + `"}`)
 		for _, b := range []blocks.Block{dag.NewRawNode(body), dag.NodeWithData(unixfs.FilePBData(body, uint64(len(body))))} {
 			if !logoRoot(b).Equals(ref) {
@@ -123,7 +134,7 @@ func TestLogoRoot(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"ipfs://" + ref.String() + "/other", "file:///tmp", "https://example.org/logo.png"} {
+	for _, bad := range []string{"ipfs://" + ref.String() + "/other", "/ipfs/" + ref.String() + "/other", "file:///tmp", "https://example.org/logo.png", "not-a-cid"} {
 		if logoRoot(dag.NewRawNode([]byte(`{"image":"` + bad + `"}`))).Defined() {
 			t.Fatal(bad)
 		}

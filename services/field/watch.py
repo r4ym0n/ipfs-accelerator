@@ -1,5 +1,5 @@
 """Observe the one fixed public Pinata publisher. Do not fetch advertised user files."""
-import time,json,base64,re,sys,http.client,threading,concurrent.futures as cf
+import time,json,base64,re,sys,http.client,threading,concurrent.futures as cf,os
 import service
 host='production-epr-ipfs-ads.s3.us-east-1.amazonaws.com'
 peer='Qmdv6yNikmUWUWXufLJLRNkv6Y9sY5cmgeX5RVWA4WNMz4'
@@ -27,7 +27,39 @@ def get(key):
         raise
 def error(e):
     return str(e) if type(e)==ValueError and str(e) in ('cid','link','size','401','403','404','429') else type(e).__name__
-def entries(ad,key):
+def env_depth(name,default,low=1,high=2000):
+    try:
+        return max(low,min(high,int(os.getenv(name,str(default)))))
+    except ValueError:
+        return default
+
+def backfill_depth():
+    return env_depth('INTAKE_IPNI_BACKFILL_ADS',400)
+
+def scan_limit(first):
+    return backfill_depth() if first else 8
+
+def checkpoint_file():
+    return os.getenv('INTAKE_IPNI_CHECKPOINT_FILE','/data/ipni-watcher-checkpoint.json')
+
+def load_checkpoint(path):
+    try:
+        with open(path) as src:
+            key=json.load(src).get('ad','')
+    except (OSError,ValueError,TypeError,AttributeError):
+        return ''
+    return key if key and re.fullmatch('baguqeera[a-z2-7]{52}',key) else ''
+
+def save_checkpoint(path,key):
+    if not path or not key or not re.fullmatch('baguqeera[a-z2-7]{52}',key):return
+    tmp=path+'.tmp'
+    try:
+        with open(tmp,'w') as out:json.dump({'ad':key,'t':time.time()},out)
+        os.replace(tmp,path)
+    except OSError as e:
+        log('checkpoint_error',reason=type(e).__name__)
+
+def entries(ad,key,depth=0):
     for page in range(8):
         try:
             try:obj,n=get(key)
@@ -35,7 +67,7 @@ def entries(ad,key):
                 obj,n=get(key)
             hashes=[base64.b64decode(x['/']['bytes']+'===') for x in obj['Entries']]
             nxt=(obj.get('Next') or {}).get('/')
-            log('page',ad=ad,key=key,n=n,page=page,more=bool(nxt),mh=[h.hex() for h in hashes])
+            log('page',ad=ad,key=key,n=n,page=page,depth=depth,more=bool(nxt),mh=[h.hex() for h in hashes])
             if not nxt:return
             key=nxt
         except Exception as e:
@@ -45,7 +77,9 @@ def entries(ad,key):
 def run(sec):
     seen=set()
     end=time.monotonic()+sec
-    log('start',seconds=sec)
+    path=checkpoint_file()
+    boundary=load_checkpoint(path)
+    log('start',seconds=sec,checkpoint=bool(boundary))
     with cf.ThreadPoolExecutor(2) as pool:
         while time.monotonic()<end and not halt.is_set():
             t=time.monotonic()
@@ -54,8 +88,10 @@ def run(sec):
                 key=doc['head']['/']
                 log('head',key=key,n=n)
                 first=not seen
-                for depth in range(8):
-                    if not key or key in seen:break
+                limit=scan_limit(first)
+                walk=[]
+                for depth in range(limit):
+                    if not key or key in seen or (boundary and key==boundary):break
                     a,n=get(key)
                     if a.get('Provider')!=peer:raise ValueError('provider')
                     prev=(a.get('PreviousID') or {}).get('/')
@@ -64,11 +100,15 @@ def run(sec):
                     meta=base64.b64decode(a['Metadata']['/']['bytes']+'===')
                     log('ad',ctx_entry=ctx==a['Entries']['/'].encode(),protocol=meta.hex() if len(meta)<8 else 'other',fields=sorted(a),key=key,n=n,prev=prev,depth=depth,remove=remove)
                     seen.add(key)
-                    if not remove:pool.submit(entries,key,a['Entries']['/'])
-                    if first:break
+                    walk.append(key)
+                    if not remove:pool.submit(entries,key,a['Entries']['/'],depth)
                     key=prev
                 else:
-                    if key and key not in seen:log('gap',key=key)
+                    if key and key not in seen and not (boundary and key==boundary):log('gap',key=key)
+                if walk:
+                    # Lag one ad behind the head so a restart re-scans the newest
+                    # boundary ad and its entries instead of skipping them.
+                    save_checkpoint(path,walk[1] if len(walk)>1 else walk[0])
             except Exception as e:
                 log('error',reason=error(e))
                 halt.wait(2)

@@ -11,7 +11,6 @@ import urllib.request
 import websockets
 import fetchd as f
 import bsc
-import logo_feed
 
 
 def root(ref):
@@ -38,7 +37,6 @@ def parse(event):
 class FieldStore(f.Store):
     def __init__(self,path,metadata_cache_entries=10000):
         super().__init__(path,metadata_cache_entries=metadata_cache_entries)
-        self.logo_feed = logo_feed.configured()
         mode = self.db.execute("pragma journal_mode=WAL").fetchone()[0]
         self.db.execute("pragma synchronous=FULL")
         emit("sqlite",journal=mode,synchronous="FULL")
@@ -57,15 +55,6 @@ class FieldStore(f.Store):
         if event == 'queue_full':
             emit('queue_full','WARNING',chain=cand.chain,source=cand.source,token=cand.token,
                  mint=cand.token if cand.chain=='solana' else None)
-
-    def after_admit(self, cand):
-        if self.logo_feed:
-            meta = bool(cand.metadata_ref)
-            cid = root(cand.metadata_ref if meta else cand.image_ref)
-            if cid:
-                offered = self.logo_feed.offer(cid, meta=meta)
-                emit('logo_offer', chain=cand.chain, cid=cid, metadata=meta, offered=offered)
-
 
 class Processor(f.Processor):
     def process(self, cand):
@@ -122,7 +111,7 @@ class Processor(f.Processor):
         self.t["image_via"] = "unixfs_path"
         try:
             dirs, child = f.resolve_image_path(self.args.accelerator_socket, api, normalized)
-            limit = int(os.getenv("IMAGE_PREFETCH_MB", "4")) << 20
+            limit = int(os.getenv("IMAGE_PREFETCH_MB", "8")) << 20
             if not 1 << 20 <= limit <= 16 << 20:
                 raise ValueError("image budget")
             # Use the existing leaf/file warming and pin path; never recursively
@@ -300,6 +289,31 @@ class SolanaGrpcSource(f.SolanaGrpcSource):
             time.sleep(3)
 
 
+class SolanaPreprocessedSource(f.SolanaPreprocessedSource):
+    def feed_fields(self):
+        fields = dict(chain='solana', source=self.name)
+        endpoint = f.endpoint_authority(self.wss_url)
+        if endpoint:
+            fields['endpoint'] = endpoint
+        return fields
+
+    def connected(self):
+        super().connected()
+        emit('feed_connected', status='connected', **self.feed_fields())
+
+    def run(self):
+        while True:
+            try:
+                asyncio.run(self.listen())
+                self.last_error = 'disconnected'
+            except Exception as exc:
+                self.last_error = type(exc).__name__
+            self.store.incr(self.name + '_errors')
+            emit('feed_reconnect', 'WARNING', reason=self.last_error, retry_s=3,
+                 status='reconnecting', **self.feed_fields())
+            time.sleep(3)
+
+
 def startup_sources(sources):
     rows = [f.describe_source(src) for src in sources]
     emit('feed_sources', count=len(rows), sources=rows)
@@ -349,6 +363,15 @@ def want_sources(args, q, store):
     return [f.WantSignalSource(q, store, args.accelerator_socket)]
 
 
+def upload_hint_sources(args, q, store):
+    if os.getenv('ENABLE_FEED', '1') != '1' or os.getenv('INTAKE_UPLOAD_HINT_ENABLED') != '1':
+        return []
+    endpoint = os.getenv('INTAKE_UPLOAD_HINT_ENDPOINT', 'http://127.0.0.1:16062/events')
+    return [f.SignalStreamSource(q, store, endpoint, name='upload-hint', chain='solana',
+                                 default_source='upload-hint', kinds=(f.KIND_METADATA, f.KIND_IMAGE),
+                                 fixed_source=True)]
+
+
 def runtime_argv(env):
     pump_ws = env.get('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT', 'wss://pumpdev.io/ws')
     argv = ['--early-ws-roots','--bsc-lookback','16','--no-enable-robinhood',
@@ -374,8 +397,9 @@ def main():
     logging.basicConfig(level=logging.WARNING,handlers=[SanitizedWarnings()])
     f.main(bsc_factory=bsc_sources, argv=runtime_argv(os.environ), store_cls=FieldStore,
            processor_cls=Processor, solana_source_cls=Source, solana_logs_source_cls=SolanaLogsSource,
-           solana_grpc_source_cls=SolanaGrpcSource, heartbeat_func=heartbeat, startup_func=startup_sources,
-           extra_source_factories=(ipni_sources, want_sources))
+           solana_grpc_source_cls=SolanaGrpcSource, solana_preprocessed_source_cls=SolanaPreprocessedSource,
+           heartbeat_func=heartbeat, startup_func=startup_sources,
+           extra_source_factories=(ipni_sources, want_sources, upload_hint_sources))
 
 
 if __name__ == '__main__':

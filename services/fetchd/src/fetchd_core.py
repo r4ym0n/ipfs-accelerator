@@ -12,7 +12,7 @@ from dataclasses import dataclass, fields
 
 log = logging.getLogger("fetchd")
 UA = {"User-Agent": "meme-image-fetchd/0.1"}
-MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_IMAGE_BYTES = 8 * 1024 * 1024
 CID_RE = re.compile(r"^(Qm[1-9A-HJ-NP-Za-km-z]{44}|baf[a-z2-7]{20,}|bafk[a-z2-7]{20,})")
 
 DEFAULT_BSC_RPC = "https://bsc-rpc.publicnode.com"
@@ -497,7 +497,7 @@ def image_path_ref(ref):
             if (not name or name in (".", "..") or len(name.encode()) > 255
                     or any(c in "/\\%" or ord(c) < 32 or 127 <= ord(c) <= 159 for c in name)):
                 return ""
-            clean.append(urllib.parse.quote(name, safe=""))
+            clean.append(urllib.parse.quote(name, safe="+,;=:@$&"))
         return "ipfs://" + cid + "/" + "/".join(clean)
     except (ValueError, UnicodeError):
         return ""

@@ -69,8 +69,6 @@ LEGACY_INTAKE_ENV = {
     'PREHEAT_BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
     'BSC_WSS': 'INTAKE_BSC_FLAP_WSS_ENDPOINT',
     'BSC_FLAP_STALL_SECONDS': 'INTAKE_BSC_FLAP_STALL_SECONDS',
-    'PREHEAT_LOGO': 'ACQ_LOGO_PREWARM_ENABLED',
-    'LOGO_PREHEAT': 'ACQ_LOGO_PREWARM_ENABLED',
     'PREHEAT_ADS': 'INTAKE_IPNI_ENABLED',
     'ENABLE_ADS': 'INTAKE_IPNI_ENABLED',
     'PREHEAT_AD_IMAGES': 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED',
@@ -148,7 +146,7 @@ def config():
                                hint='use distinct RPC, gateway and accelerator endpoints'))
         else:
             seen[url] = field
-    if os.getenv('IMAGE_PREFETCH_MB', '4') not in {str(n) for n in range(1, 17)}:
+    if os.getenv('IMAGE_PREFETCH_MB', '8') not in {str(n) for n in range(1, 17)}:
         issues.append(dict(field='IMAGE_PREFETCH_MB', reason='invalid_file_limit', hint='use integer 1-16 MiB'))
     for field, low, high, default in [
             ('ENGINE_COPYCAT_TTL_SECONDS', 1, 86400, 300),
@@ -160,14 +158,20 @@ def config():
             ('ENGINE_COPYCAT_MAX_MB', 1, 1024, 64),
             ('ENGINE_SPECULATIVE_CACHE_MAX_MB', 1, 1024, 16),
             ('GATEWAY_COPYCAT_MAX_MB', 1, 1024, 48),
-            ('GATEWAY_FILEBASE_FALLBACK_MS', 0, 4000, 1500),
             ('GATEWAY_READ_DEADLINE_MS', 500, 10000, 5000),
+            ('GATEWAY_READ_QUEUE_MS', 150, 4000, 1500),
             ('INTAKE_BSC_FLAP_STALL_SECONDS', 10, 600, 120),
             ('METADATA_CACHE_ENTRIES', 0, 1000000, 10000),
             ('INTAKE_UNBOUND_DEDUPE_SECONDS', 0, 3600, 60),
             ('INTAKE_UNBOUND_DEDUPE_ENTRIES', 1, 100000, 10000),
             ('INTAKE_UNBOUND_RATE_PER_SEC', 0, 1000, 8),
-            ('INTAKE_UNBOUND_BURST', 1, 1000, 16)]:
+            ('INTAKE_UNBOUND_BURST', 1, 1000, 16),
+            ('INTAKE_IPNI_BACKFILL_ADS', 1, 2000, 400),
+            ('INTAKE_IPNI_PROBE_WORKERS', 1, 64, 24),
+            ('INTAKE_IPNI_PROBE_RATE_PER_SEC', 1, 100, 32),
+            ('INTAKE_IPNI_PROBE_QUEUE_ENTRIES', 128, 100000, 32768),
+            ('INTAKE_IPNI_ENTRY_CACHE_ENTRIES', 1024, 1000000, 100000),
+            ('INTAKE_IPNI_CLASSIFY_DB_ENTRIES', 1024, 50000000, 500000)]:
         try:
             raw = os.getenv(field, str(default))
             if not re.fullmatch(r'[+-]?[0-9]+', raw):
@@ -176,17 +180,16 @@ def config():
                 raise ValueError()
         except ValueError:
             issues.append(dict(field=field, reason='invalid_range', hint=f'{low}..{high}'))
-    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_WARM_HTTP_RACE','GATEWAY_PINATA_RAW','ENGINE_WARM_DAG_HTTP', 'ENABLE_DAG_HTTP', 'ENABLE_UNIXFS_PATHS','ENABLE_LEAF_FALLBACK','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
-                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED'):
+    for flag in ('ENGINE_PROVIDER_RACE','ENGINE_PROVIDER_CANCEL','ENGINE_WARM_HTTP_RACE','ENABLE_UNIXFS_PATHS','ENABLE_FILEBASE_FALLBACK', 'ENABLE_GATEWAY', 'ENABLE_FEED', 'INTAKE_IPNI_ENABLED', 'ACQ_IPNI_IMAGE_WRITEBACK_ENABLED', 'IPFS_ALLOW_DOCKER0', 'INTAKE_SOLANA_ENABLED', 'INTAKE_BSC_ENABLED',
+                 'INTAKE_BSC_FLAP_ENABLED', 'INTAKE_BSC_SHRINE_ENABLED', 'INTAKE_BSC_FOURMEME_ENABLED', 'INTAKE_BSC_NEWBLOCK_ENABLED', 'INTAKE_WANTFEED_ENABLED',
+                 'INTAKE_IPNI_BITSWAP_FALLBACK_ENABLED', 'INTAKE_UPLOAD_HINT_ENABLED'):
         if os.getenv(flag, '0') not in ('0', '1'):
             issues.append(dict(field=flag, reason='invalid_flag', hint='use 0 or 1'))
     if os.getenv('ENABLE_DAG_BATCH', 'auto') not in ('0', '1', 'auto'):
         issues.append(dict(field='ENABLE_DAG_BATCH', reason='invalid_flag', hint='use 0, 1 or auto'))
-    if os.getenv('ENABLE_LEAF_FALLBACK')=='1' and os.getenv('ENABLE_FILEBASE_FALLBACK')!='1':
-        issues.append(dict(field='ENABLE_LEAF_FALLBACK',reason='missing_filebase',hint='enable Filebase or disable leaf fallback'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_SOLANA_ENABLED','1') == '1':
         from urllib.parse import urlsplit
-        for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT'):
+        for name in ('INTAKE_SOLANA_PUMPDEV_WSS_ENDPOINT','INTAKE_SOLANA_LOGS_WSS_ENDPOINT','INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT'):
             value = os.getenv(name, '')
             if not value:
                 continue
@@ -221,6 +224,22 @@ def config():
             if not token.strip() or any(ch.isspace() for ch in token):
                 issues.append(dict(field='INTAKE_SOLANA_GRPC_TOKEN', reason='missing_or_invalid_token',
                                    hint='set the provider x-token/API key without whitespace'))
+    if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_UPLOAD_HINT_ENABLED') == '1':
+        from urllib.parse import urlsplit
+        value = os.getenv('INTAKE_UPLOAD_HINT_ENDPOINT', 'http://127.0.0.1:16062/events')
+        try:
+            u = urlsplit(value)
+            if (u.scheme != 'http' or not u.hostname or u.username is not None or u.password is not None
+                    or u.fragment or any(ch.isspace() for ch in value)):
+                raise ValueError
+            if u.hostname.lower() != 'localhost':
+                if not ipaddress.ip_address(u.hostname).is_loopback:
+                    raise ValueError
+            if u.port is not None and not 1 <= u.port <= 65535:
+                raise ValueError
+        except ValueError:
+            issues.append(dict(field='INTAKE_UPLOAD_HINT_ENDPOINT', reason='invalid_endpoint',
+                               hint='expected loopback http URL without credentials'))
     if os.getenv('ENABLE_FEED','1') == '1' and os.getenv('INTAKE_BSC_ENABLED') == '1':
         if os.getenv('INTAKE_BSC_FLAP_ENABLED','1') == '1':
             from urllib.parse import urlsplit
@@ -259,21 +278,6 @@ def config():
             except ValueError:
                 issues.append(dict(field='INTAKE_BSC_NEWBLOCK_TARGET', reason='invalid_endpoint',
                                    hint='expected comma-separated enode://128hex@host:port URLs without spaces'))
-    if os.getenv('ENABLE_GATEWAY')=='1':
-        if os.getenv('IPFS_ACCELERATION_MODE','standard') not in ('standard','aggressive'):
-            issues.append(dict(field='IPFS_ACCELERATION_MODE',reason='use_standard_or_aggressive'))
-        for field in ('ENABLE_PINATA','ACQ_LOGO_PREWARM_ENABLED'):
-            if os.getenv(field,'0') not in ('0','1'):
-                issues.append(dict(field=field,reason='invalid_flag'))
-        if os.getenv('ENABLE_PINATA')=='1' and os.getenv('PINATA_HOST') and not re.fullmatch(r'[a-z0-9-]+\.mypinata\.cloud',os.getenv('PINATA_HOST','')):
-            issues.append(dict(field='PINATA_HOST',reason='expected_dedicated_pinata_host'))
-        for field,low,high,default in [('LOGO_SIZE',32,512,240),('LOGO_QUALITY',1,100,80),
-                ('PINATA_RPM',0,10000,60),('METADATA_DELAY_MS',0,300,25),('LOGO_DELAY_MS',0,300,50)]:
-            try:
-                if not low<=int(os.getenv(field,str(default)))<=high:
-                    raise ValueError()
-            except ValueError:
-                issues.append(dict(field=field,reason='invalid_range',hint=f'{low}..{high}'))
     if issues:
         raise ConfigError(issues)
     return endpoints['IPFS_API'], endpoints['IPFS_GATEWAY'], port
@@ -303,6 +307,10 @@ def effective_features():
         if grpc_urls:
             sources.append('solana_grpc')
             sources.extend('solana_grpc_' + str(i) for i in range(2, len(grpc_urls) + 1))
+        preprocessed_urls = [x.strip() for x in os.getenv('INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT', '').split(',') if x.strip()]
+        if preprocessed_urls:
+            sources.append('solana_preprocessed')
+            sources.extend('solana_preprocessed_' + str(i) for i in range(2, len(preprocessed_urls) + 1))
     if bsc:
         if on('INTAKE_BSC_FLAP_ENABLED', '1'):
             raw_ws = os.getenv('INTAKE_BSC_FLAP_WSS_ENDPOINT', 'default')
@@ -318,49 +326,32 @@ def effective_features():
             sources.append('fourmeme')
         if on('INTAKE_BSC_NEWBLOCK_ENABLED'):
             sources.append('newblock')
+    upload_hint = feed and on('INTAKE_UPLOAD_HINT_ENABLED')
     want_have = feed and on('INTAKE_WANTFEED_ENABLED')
     filebase = gateway and on('ENABLE_FILEBASE_FALLBACK')
-    pinata = gateway and on('ENABLE_PINATA') and bool(os.getenv('PINATA_HOST')) and int(os.getenv('PINATA_RPM', '60')) > 0
-    logo = 'off'
-    if on('ACQ_LOGO_PREWARM_ENABLED') and sources:
-        if gateway:
-            logo = 'unified'
-        elif on('LOGO_METADATA'):
-            logo = 'legacy_target'
     inactive = {}
-    if not gateway:
-        for key in ('ENABLE_PINATA', 'ENABLE_FILEBASE_FALLBACK'):
-            if on(key):
-                inactive[key] = 'gateway_disabled'
-        if os.getenv('IPFS_ACCELERATION_MODE') == 'aggressive':
-            inactive['IPFS_ACCELERATION_MODE'] = 'gateway_disabled'
-    elif on('ENABLE_PINATA') and not pinata:
-        inactive['ENABLE_PINATA'] = 'zero_budget' if os.getenv('PINATA_HOST') else 'missing_pinata_host'
-    for key in ('ENABLE_DAG_HTTP', 'ENABLE_LEAF_FALLBACK'):
-        if on(key) and not filebase:
-            inactive[key] = 'requires_gateway_and_filebase'
-    if on('ACQ_LOGO_PREWARM_ENABLED') and logo == 'off':
-        inactive['ACQ_LOGO_PREWARM_ENABLED'] = 'no_event_source' if not sources else 'no_logo_target'
+    if not gateway and on('ENABLE_FILEBASE_FALLBACK'):
+        inactive['ENABLE_FILEBASE_FALLBACK'] = 'gateway_disabled'
     if not feed and on('INTAKE_BSC_ENABLED'):
         inactive['INTAKE_BSC_ENABLED'] = 'feed_disabled'
+    if on('INTAKE_UPLOAD_HINT_ENABLED') and not feed:
+        inactive['INTAKE_UPLOAD_HINT_ENABLED'] = 'feed_disabled'
     if on('INTAKE_WANTFEED_ENABLED') and not feed:
         inactive['INTAKE_WANTFEED_ENABLED'] = 'feed_disabled'
     if on('INTAKE_BSC_NEWBLOCK_ENABLED') and not bsc:
         inactive['INTAKE_BSC_NEWBLOCK_ENABLED'] = 'feed_disabled' if not feed else 'bsc_disabled'
     preheat_sources = list(sources)
+    if upload_hint:
+        preheat_sources.append('upload-hint')
     if want_have:
         preheat_sources.append('want-have')
     return dict(
         app_mode=os.getenv('APP_MODE', 'auto'),
-        gateway=dict(mode=os.getenv('IPFS_ACCELERATION_MODE', 'standard') if gateway else 'off',
-                     ipfs_v2=gateway, pinata_raw=pinata and on("GATEWAY_PINATA_RAW"), pinata_http=pinata, filebase_http=filebase,
-                     filebase_delay_ms=int(os.getenv('GATEWAY_FILEBASE_FALLBACK_MS', '1500')) if filebase else None,
-                     read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None,
-                     leaf=filebase and on('ENABLE_LEAF_FALLBACK'),
-                     dag_http=filebase and on('ENABLE_DAG_HTTP')),
-        preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED'), logo_target=logo),
-        shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
-                    image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '4'))),
+        gateway=dict(enabled=gateway, filebase_http=filebase,
+                     read_deadline_ms=int(os.getenv('GATEWAY_READ_DEADLINE_MS', '5000')) if gateway else None),
+        preheat=dict(sources=preheat_sources, ads=on('INTAKE_IPNI_ENABLED')),
+        shared=dict(provider_race=os.getenv("ENGINE_PROVIDER_RACE","1")=="1", provider_cancel=os.getenv("ENGINE_PROVIDER_CANCEL","1")=="1", warm_http_race=on("ENGINE_WARM_HTTP_RACE", "1"), dag_batch=os.getenv('ENABLE_DAG_BATCH','auto')!='0', unixfs_paths=on('ENABLE_UNIXFS_PATHS'),
+                    image_prefetch_mib=int(os.getenv('IMAGE_PREFETCH_MB', '8'))),
         inactive=inactive)
 
 

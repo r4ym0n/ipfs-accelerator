@@ -38,12 +38,23 @@ func (n *Network) noteWant(id peer.ID, c cid.Cid, wantType string) {
 	if n.wantSeen == nil {
 		n.wantSeen = make(map[string]time.Time)
 	}
+	if n.wantLatest == nil {
+		n.wantLatest = make(map[string]time.Time)
+	}
+	n.wantLatest[key] = now
 	if prior, ok := n.wantSeen[key]; ok && now.Sub(prior) < wantRepeatWindow {
 		n.wantFiltered.Add(1)
 		n.wantMu.Unlock()
 		return
 	}
 	n.wantSeen[key] = now
+	if len(n.wantLatest) > wantQueueCapacity {
+		for oldKey, at := range n.wantLatest {
+			if now.Sub(at) >= wantRepeatWindow {
+				delete(n.wantLatest, oldKey)
+			}
+		}
+	}
 	if len(n.wantSeen) > wantQueueCapacity {
 		for oldKey, at := range n.wantSeen {
 			if now.Sub(at) >= wantRepeatWindow {

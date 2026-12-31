@@ -32,7 +32,11 @@ func main() {
 	if spec := strings.TrimSpace(os.Getenv("ACCELERATOR_OBSERVE_PEERS")); spec != "" {
 		observe = strings.Split(spec, ",")
 	}
-	n, e := retrieval.OpenObserved(strings.Split(*peers, ","), observe)
+	var dynamic []string
+	if spec := strings.TrimSpace(os.Getenv("ACCELERATOR_DYNAMIC_PEERS")); spec != "" {
+		dynamic = strings.Split(spec, ",")
+	}
+	n, e := retrieval.OpenObserved(strings.Split(*peers, ","), observe, dynamic)
 	if e != nil {
 		log.Fatal(e)
 	}

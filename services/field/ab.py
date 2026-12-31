@@ -121,8 +121,10 @@ def read(ep, cid, deadline, meta, row):
     digest = hashlib.sha256()
     size = 0
     try:
+        request_start = time.monotonic()
         conn.request('GET', ep.target(cid), headers={'User-Agent':'ipfs-accelerator-ab/0.4'})
         with conn.getresponse() as res:
+            row[row['stage']+'_ttfb_ms'] = round((time.monotonic()-request_start)*1000, 2)
             for key in ('Winner','Flight','Bitswap'):
                 value = res.getheader('X-Accelerator-'+key)
                 if value:
@@ -152,6 +154,8 @@ def read(ep, cid, deadline, meta, row):
     if codec == 0x55 and digest.digest() != expected:
         raise ValueError('digest')
     row[row['stage']+'_sha'] = digest.hexdigest()
+    row[row['stage']+'_bytes'] = size
+    row['bytes'] = row.get('bytes', 0) + size
     if meta:
         obj = json.loads(data)
         return root(obj.get('image') if isinstance(obj, dict) else None)
@@ -168,7 +172,6 @@ def read(ep, cid, deadline, meta, row):
                 row['decoded'] = im.format
         except (OSError, Image.DecompressionBombError, SyntaxError, ValueError) as exc:
             raise ValueError('image_format') from exc
-    row['bytes'] = size
 
 
 def measure(ep, cid, start, timeout):

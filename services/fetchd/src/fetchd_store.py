@@ -26,6 +26,29 @@ def env_int(name, default):
         return default
 
 
+def env_float(name, default):
+    try:
+        return float(os.environ.get(name, str(default)))
+    except ValueError:
+        return default
+
+
+def env_rate_map(name):
+    """Parse 'bucket=rate,bucket=rate' — e.g. 'ipni:speculative=0.5,wantsniff:hint=4'."""
+    out = {}
+    raw = os.environ.get(name, "")
+    for part in raw.split(","):
+        part = part.strip()
+        if not part or "=" not in part:
+            continue
+        bucket, _, rate = part.rpartition("=")
+        try:
+            out[bucket.strip()] = float(rate)
+        except ValueError:
+            continue
+    return out
+
+
 class Store:
     speculative_hints = None
 
@@ -117,17 +140,23 @@ class Store:
                 local.add(key)
                 unseen.append((ref, mode, key))
             decision = "ok" if unseen else "duplicate"
-            if unseen and self.unbound_rate > 0:
+            if unseen:
                 bucket = source + ":" + trust
-                tokens, updated = self.unbound_buckets.get(bucket, (float(self.unbound_burst), now))
-                tokens = min(float(self.unbound_burst), tokens + max(0.0, now - updated) * self.unbound_rate)
-                if tokens < 1.0:
-                    self.unbound_buckets[bucket] = (tokens, now)
+                rate = self.unbound_source_rates.get(bucket, self.unbound_rate)
+                if bucket in self.unbound_source_rates and rate <= 0:
                     self.intake_stats["unbound_rate_limited"] += 1
                     self.intake_stats["unbound_rate_limited_" + bucket] += 1
                     decision = "rate_limited"
-                else:
-                    self.unbound_buckets[bucket] = (tokens - 1.0, now)
+                elif rate > 0:
+                    tokens, updated = self.unbound_buckets.get(bucket, (float(self.unbound_burst), now))
+                    tokens = min(float(self.unbound_burst), tokens + max(0.0, now - updated) * rate)
+                    if tokens < 1.0:
+                        self.unbound_buckets[bucket] = (tokens, now)
+                        self.intake_stats["unbound_rate_limited"] += 1
+                        self.intake_stats["unbound_rate_limited_" + bucket] += 1
+                        decision = "rate_limited"
+                    else:
+                        self.unbound_buckets[bucket] = (tokens - 1.0, now)
             if decision == "ok":
                 if self.unbound_dedupe_seconds > 0:
                     expiry = now + self.unbound_dedupe_seconds
@@ -295,7 +324,18 @@ class Store:
         self.source_specs = {}
         self.unbound_dedupe_seconds = max(0, env_int("INTAKE_UNBOUND_DEDUPE_SECONDS", 60))
         self.unbound_dedupe_entries = max(1, env_int("INTAKE_UNBOUND_DEDUPE_ENTRIES", 10000))
-        self.unbound_rate = max(0, env_int("INTAKE_UNBOUND_RATE_PER_SEC", 8))
+        self.unbound_rate = max(0.0, env_float("INTAKE_UNBOUND_RATE_PER_SEC", 8))
+        # Production evidence (2026-12-29 rc.8 logs): ipni speculative pins are
+        # ~96% never-referenced standalone work consuming most pin capacity, so
+        # the bucket default is contracted hard; corroboration value survives at
+        # low rate, and operators can retune or zero-disable per bucket.
+        # The built-in contraction applies only when the operator has not
+        # explicitly chosen a global rate; explicit config always wins, and
+        # INTAKE_UNBOUND_SOURCE_RATES overrides per bucket either way.
+        self.unbound_source_rates = {}
+        if "INTAKE_UNBOUND_RATE_PER_SEC" not in os.environ:
+            self.unbound_source_rates["ipni:speculative"] = 0.5
+        self.unbound_source_rates.update(env_rate_map("INTAKE_UNBOUND_SOURCE_RATES"))
         self.unbound_burst = max(1, env_int("INTAKE_UNBOUND_BURST", 16))
         self.intake_lock = threading.Lock()
         self.unbound_seen = OrderedDict()

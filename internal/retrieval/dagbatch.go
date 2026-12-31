@@ -27,13 +27,16 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 		ch := make(chan blocks.Block, 1)
 		chans[i] = ch
 		if s.waiting[c] == nil {
-			s.waiting[c] = make(map[chan blocks.Block]bool)
+			s.waiting[c] = make(map[chan blocks.Block]*TransferStats)
 		}
-		s.waiting[c][ch] = true
+		s.waiting[c][ch] = transferStatsFrom(ctx)
 		m.AddEntry(c, 1, pb.Message_Wantlist_Block, true)
 	}
 	s.mu.Unlock()
-	defer func() {
+	for _, c := range ids {
+		s.addWant(c)
+	}
+	cleanup := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		for i, c := range ids {
@@ -42,6 +45,13 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 				delete(s.waiting, c)
 			}
 		}
+	}
+	defer func() {
+		if ctx.Err() != nil {
+			time.AfterFunc(150*time.Millisecond, cleanup)
+		} else {
+			cleanup()
+		}
 	}()
 	sent := false
 	if n.h.Connect(ctx, s.addr) == nil {
@@ -49,25 +59,30 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 			if d, ok := ctx.Deadline(); ok {
 				st.SetWriteDeadline(d)
 			}
-			stop := context.AfterFunc(ctx, func() { st.Reset() })
 			sent = m.ToNetV1(st) == nil
 			if sent {
 				st.CloseWrite()
 			}
 			defer st.Close()
-			defer stop()
 		}
 	}
 	done := make(chan struct{}, len(ids))
 	for i, c := range ids {
 		go func() {
-			defer func() { done <- struct{}{} }()
+			terminal := false
+			defer func() {
+				if s.dropWant(c) && sent && !terminal {
+					n.sendCancel(s, c)
+				}
+				done <- struct{}{}
+			}()
 			var b blocks.Block
 			if sent {
 				select {
 				case <-ctx.Done():
 					return
 				case b = <-chans[i]:
+					terminal = true
 				}
 			}
 			select {
@@ -86,44 +101,116 @@ func (n *Network) requestBatch(ctx context.Context, s *source, ids []cid.Cid, ou
 func (n *Network) batch(ctx context.Context, ids []cid.Cid, primary peer.ID, wait time.Duration, send sendBatch, out chan<- batchReply) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	started := time.Now()
 	pending := make(map[cid.Cid]bool)
 	for _, c := range ids {
 		pending[c] = true
 	}
 	replies := make(chan batchReply, len(ids)*len(n.sources))
-	peers := n.ranked(primary)
 	active := 0
-	launch := func() {
-		var todo []cid.Cid
+	launched := make(map[*source]bool, len(n.sources))
+	todo := func() []cid.Cid {
+		var out []cid.Cid
 		for _, c := range ids {
 			if pending[c] {
-				todo = append(todo, c)
+				out = append(out, c)
 			}
 		}
-		active += len(todo)
-		go send(ctx, peers[0], todo, replies)
-		peers = peers[1:]
+		return out
+	}
+	launch := func() bool {
+		targets := todo()
+		if len(targets) == 0 {
+			return false
+		}
+		for _, s := range n.ranked(primary, targets...) {
+			if launched[s] {
+				continue
+			}
+			if s.dynamic && time.Since(started) < dynamicProviderStartDelay {
+				continue
+			}
+			sendTargets := targets
+			if s.dynamic {
+				sendTargets = nil
+				now := time.Now()
+				for _, target := range targets {
+					if n.wantActive(s.addr.ID, target, now) {
+						sendTargets = append(sendTargets, target)
+					}
+				}
+				if len(sendTargets) == 0 {
+					continue
+				}
+			}
+			launched[s] = true
+			active += len(sendTargets)
+			if s.dynamic {
+				s.activations.Add(1)
+			}
+			go send(ctx, s, sendTargets, replies)
+			return true
+		}
+		return false
+	}
+	hasDynamic := false
+	for _, s := range n.sources {
+		hasDynamic = hasDynamic || (n.wantFeed && s.dynamic)
+	}
+	moreProviders := func() bool {
+		targets := todo()
+		if len(targets) == 0 {
+			return false
+		}
+		for _, s := range n.ranked(primary, targets...) {
+			if launched[s] {
+				continue
+			}
+			if !s.dynamic || time.Since(started) < dynamicProviderStartDelay {
+				return true
+			}
+		}
+		return hasDynamic && time.Since(started) < dynamicProviderRescueDelay
 	}
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
+	resetTimer := func() {
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		delay := wait
+		if hasDynamic {
+			elapsed := time.Since(started)
+			if elapsed < dynamicProviderStartDelay {
+				delay = min(delay, dynamicProviderStartDelay-elapsed)
+			} else if elapsed < dynamicProviderRescueDelay {
+				delay = min(delay, dynamicProviderRescueDelay-elapsed)
+			}
+		}
+		if delay <= 0 {
+			delay = time.Millisecond
+		}
+		timer.Reset(delay)
+	}
 	for len(pending) > 0 {
 		if ctx.Err() != nil {
 			break
 		}
 		if active == 0 {
-			if len(peers) == 0 {
+			launch()
+			if active == 0 && !moreProviders() {
 				break
 			}
-			launch()
-			timer.Reset(wait)
+			resetTimer()
 		}
 		select {
 		case <-ctx.Done():
 		case <-timer.C:
-			if len(peers) > 0 {
-				launch()
-				timer.Reset(wait)
-			}
+			launch()
+			resetTimer()
 		case x := <-replies:
 			active--
 			b := x.r.Block

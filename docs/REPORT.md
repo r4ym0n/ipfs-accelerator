@@ -815,3 +815,206 @@ entries 本地扫描不是秒级瓶颈：ad detection 到 page0 P50 342.47 ms，
 ## [R257 · Helius Yellowstone gRPC 与 PumpDev 的 region 对照](rounds/R257.md)
 
 2026-12-24 UTC。VM 用 mint-authority PDA 过滤后的 Yellowstone gRPC transaction stream 与 PumpDev 按精确 signature、本地 first-seen 配对；`create_v2` mint/URI 在两个窗口全部 exact match，断连和 decode error 均为 0。Oregon/Portland VM 上，TYO 300 秒 238 对中 PumpDev 先到 179 次、gRPC 中位晚 26.959 ms；同一 decoder 改到地理近的 LAX 后，150 秒 127/127 全部由 gRPC 先到，中位早 48.266 ms。结论是 filtered gRPC 可以成为快路，但强依赖 consumer 与 Helius region 的地理 proximity；跨区消费会吃掉服务端优势。由于 R256 的 Helius WSS logs 已对 PumpDev 领先 P50 61.014 ms 且实现更简单，下一步应在生产部署 region 做同机同窗 WSS logs/nearest gRPC/PumpDev 三路对照，不能直接按“gRPC 更底层”接入生产。
+
+## [R258 · 当前 main 下载层 Kubo/加速器完整 A/B](rounds/R258.md)
+
+2026-12-25 UTC。VM 用独立一次性 Kubo 与“同等 Kubo + 当前 accelerator”同机配对，关闭 Intake/wantfeed 预热污染，按同 CID、SHA-256 校验分别测 metadata、image、metadata→image chain、hot repeat 与实时 BSC Flap 新 CID。历史 batch=4 五次重复合计每场景 100 对：chain 加速器 P50 85.16 ms 对裸 Kubo 192.74 ms，paired median 快 76.61 ms，B 赢 78/100；image 单对象 paired median 快 66.96 ms、B 赢 74/100，但 P95 略差。metadata 单对象 paired median 基本中性，主要价值是把 Kubo 约 1.1 秒 outlier 压进 500 ms；hot cache 无差异。
+
+batch=1 chain 20/20 由加速器获胜，paired median 快 60.54 ms，且 20/20 个 image 请求都 join 到 metadata 解析后的 early flight；batch=4 只有 20/100 join early，说明并发下低优先 prefetch 被容量保护抑制，chain 收益主要来自 direct retrieval/provider race。实时两个窗口 30 对全部成功，加速器 P50 448.23 ms 对 Kubo 790.76 ms，paired median 快 299.36 ms，1 秒内完成 27/30 对 20/30。成本方向明确：full5 image/chain Bitswap ingress 约为 payload 的 1.9×，RSS 高 55–65 MiB；放大主要来自多 provider/direct race，不是 backing Kubo 重复下载。结论是下载加速层对首次 metadata→image seed 和长尾保护有用，但不能宣称所有单 CID 都快；下一步优先做 per-flight/provider byte accounting、loser cancellation 和 transport-aware admission。
+
+## [R259 · 竞速输家取消与 per-flight 传输记账](rounds/R259.md)
+
+2026-12-26 UTC。VM 在 R258 同一隔离 A/B harness 上为下载竞速增加 flight/provider 级 accepted payload 记账、`bitswap_writeback.transfers`、`/v1/peers.cancels_sent`，并实现 winner 校验后的 best-effort Bitswap loser cancel；`ENGINE_PROVIDER_CANCEL=0` 可关闭。使用同一二进制、同一批 60 个历史对象做 3 组 cancel-off/on 交替回放。image 中 cancel-on 的 B 胜率为 50/60 对 off 34/55，chain 为 57/60 对 off 49/58，但 paired median saving 没有一致提升，因此只能认为未观察到速度退化、胜率方向偏好 on，不能当作严格因果。成本上 cancel outbound 每场景只增加几 KiB 到十几 KiB；chain ingress/payload 均值从 off 2.496× 降到 on 2.107×，image 基本打平，steady metadata 因小 payload 比例升高。结论是保留默认开启的 best-effort cancel，但不把它当作已验证降本手段；真正稳定的收益是后续可以按 flight/provider 看见重复块尾流量，用同一口径继续优化 early image admission 和 provider 排序。
+
+## [R260 · metadata 派生图片继承关键路径优先级](rounds/R260.md)
+
+2026-12-26 UTC。VM 用 R258/R259 同一隔离 A/B harness、20 个历史 chain 对象做 4 组交替回放，每臂 80 链。变更是 metadata 验证后派生的 image 保留 `origin=early`，但继承父 metadata flight 的调度优先级；demand metadata 的 critical image 因而可以使用 demand 槽位，confirmed/speculative/background 不越级。batch=4 下 image join early 从 base 11/80 提高到 new 51/80，验证 R258 的容量诊断。跨 run 网络噪声很大，同对象 pooled delta 为 total median 快 19.1 ms、image median 快 18.5 ms、metadata median 基本不变，但 pair c 反向，不能宣称严格 P50 因果提升。后三个正常窗口 chain ingress/payload base 1.906×、new 1.906–1.941×，outbound 每 20 链只多约 0.7 KiB。结论是保留：这是 critical-path 调度修正，不是扩大低优先预热；下一步单独评估 confirmed production prewarm 是否也应放宽容量。
+
+## [R261 · confirmed metadata→image 预热容量对齐生产 worker 形状](rounds/R261.md)
+
+2026-12-26 UTC。VM 用 R258 隔离 lab 直接回放生产形 confirmed `/v1/tasks`：4 个 worker、60 个历史 metadata→image 对象、`IMAGE_PREFETCH_MB=8`。原「非 demand 4 / 总 6」两轮合计只有 80/120 metadata、81/120 image 返回 200，image join early 8/120，admission busy 149 次；中间「6/8」消除外部 503 但仍有 7 次内部 early image busy。最终「非 demand 8 / 总 10、demand 保留 2 槽」两轮 image join early 117/120、admission busy 0，3 个 metadata 502 是公共网络取块失败而非容量拒绝。最终 Bitswap ingress/payload 为 1.441×、1.518×，RSS 166–170 MiB，未看到一致额外放大；但 HTTP fallback 字节未纳入，且未模拟 legacy fallback，不能宣称端到端 P50/P95 已提速。结论是采纳 8/10 作为生产 4 worker × metadata+image 交接形状的容量修正，而不是新增排队或 retry 状态机。
+
+## [R264 · exact-want 动态 provider 延迟激活实时原型](rounds/R264.md)
+
+2026-12-26 UTC。VM 用 PumpDev 实时事件和两个隔离 accelerator+fake Kubo 对照，实现 `ENGINE_DYNAMIC_PEERS`：热点 peer 平时只观察，只有 1 秒内 want 过同一 exact CID 才作为延迟约 250 ms 的 CID-scoped hedge 加入 outbound race。立即激活版本 229 个事件虽有 2 个 WPt 因果 rescue，但 334 次激活只换 7 个 verified winner、155 个 dont-have，Bitswap ingress +11.74%，且固定提交顺序污染速度结论；延迟激活 203 个事件中 dynamic 完整图片 ready 182/203 对 baseline 176/203，metadata failed 27→21，dynamic-only 6/0，6 个全部由 WPt metadata root 明确促成。WPt-only 复核 184 个事件中 ready 163/184 对 161/184，dynamic-only 3/1，3 个 rescue 仍全部由 WPt 明确促成；45 次激活产生 8 个 verified winner，Bitswap ingress 只增约 0.83%。因无激活 race 也受外部污染，不宣称 P50 改善；可信结论是低成本长尾 rescue。采纳为默认关闭的高级传输功能，生产先只配置 WPt，WMW/WPW 仍为实验候选；下一步需 warm HTTP race 全开的 production-shaped 对照。
+
+## [R265 · warm HTTP readd 本地 UnixFS importer](rounds/R265.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo、loopback upstream 和交替 old/new 二进制测量 dag-pb upstream readd。新实现在 accelerator 内按 Kubo 单文件默认 balanced UnixFS 规则本地构造并校验 DAG，去掉关键路径上的 2 次完整文件 multipart add 和逐块 block/get；正确性用 CIDv0 小文件 `QmWwi4LHcyayfnNUNYvLt4fe8K4cz5FUu6X2q3afdV9Rwd` 与 600,000-byte CIDv1/raw-leaves `bafybeifg4wgkr7kd6ukff3ubap4nhf72ofajjpqjs45tqtlyn2vhmd55da` 对齐 embedded Kubo。548,921-byte/4-block Pump 图片 10/10 有效 pair 中，wall median 24.605→15.570 ms，paired median 快 9.085 ms，fetch median 18→4 ms；真实 gateway 顺序对照因外部噪声不作为结论。采纳为确定性小提速和 Kubo RPC/lock 降载；下一步瓶颈变为逐块顺序 writeback。
+
+## [R266 · 有界并行写回已验证块](rounds/R266.md)
+
+2026-12-26 UTC。VM 在 R265 local importer 基础上，把每个 flight 的 verified writeback 从 1 个顺序 writer 改为最多 4 个 writer；gateway 仍只消费 verified blocks，warm receipt 仍等待完整 drain，任一写回失败仍记 `writeErr`。loopback embedded Kubo 对照中，548,921-byte/4-block 图片 wall median 21.400→14.645 ms、paired median 快 5.325 ms、after-fetch median 15→8 ms；4,194,304-byte/17-block 本地对象 wall median 91.555→58.720 ms、paired median 快 36.680 ms、after-fetch median 67→27.5 ms，8/8 pair 同向改善。采纳为所有 transport 共用的本地写回提速；高并发下 Kubo 8 conn/host、CPU 和 blockstore lock 仍需生产观测。
+
+## [R267 · UnixFS leaf 并行构造](rounds/R267.md)
+
+2026-12-26 UTC。VM 在 R265 local importer 与 R266 并行写回之上，把 depth-1 balanced UnixFS 的 leaf hash/protobuf 构造改为最多 8 worker 并行，root 仍按 chunk 顺序串行组装；单块、空文件和超深度边界仍走 boxo importer。embedded Kubo anchored 的 CIDv0/CIDv1 non-raw 与 CIDv1 raw 600,000-byte 多块用例全部 exact match。4,194,304-byte/17-block loopback readd 8/8 pair 改善，wall median 48.870→36.130 ms、paired median 快 11.795 ms、fetch median 21→11 ms。采纳为有界 CPU 换速度；公网高 latency 下百分比收益较低，多 flight CPU 超订阅需生产观测。
+
+## [R268 · 流式 CAR 验证与写回重叠](rounds/R268.md)
+
+2026-12-26 UTC。VM 用同一 embedded Kubo/accelerator steady-state harness 对比 12 个唯一 4MiB/18-block CAR：HTTP CAR lane 从完整下载后验证写回改为 root-first 流式 hash/membership 验证和 `publishOnce` 写回，最终完整 DAG validation 不变。64KiB/2ms 限速 loopback upstream 第二轮 median 为 fetch 191.5→178 ms、after-fetch 7.5→1.5 ms、wall 199.915→180.84 ms，两臂 12/12 成功且 winner 均为 fallback CAR。采纳；乱序 CAR 正确但可能没有重叠收益，benchmark 是机制验证不是公网 percentile。
+
+## [R269 · readd 流式 leaf 构造与 speculative 写回](rounds/R269.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo、限速 loopback raw upstream 和 exact `origin/main` 对照二进制测量 pump upstream readd。CIDv1 raw-leaves fast path 在 256KiB chunk 完整后立即并行构造 leaf，并把 individually hash-verified leaf speculative 写入统一写回队列；最终 exact root 与完整 `validateLimit` 仍是成功边界。4,194,304-byte/17-block 对象 8/8 pair 有效，fetch median 143.5→138 ms、after-fetch 28→4 ms、wall 177.11→144.105 ms、paired median 快 28.815 ms。采纳为速度优先优化；CIDv1 non-raw mismatch 可能留下 valid-but-unrelated leaf 占用，CIDv0/嵌套仍走原 fallback，benchmark 是机制证据不是公网 percentile。
+
+## [R270 · demand 冷读 trustless HTTP 竞速](rounds/R270.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo、不可达 Bitswap peer 和限速 loopback upstream 隔离 cold-demand 长尾。demand flight 从只跑 Bitswap 改为同时竞速 trustless HTTP；demand 无 upstream key 时同时竞速 pump/flap，有 key 任务仍只打对应 upstream，其他无 key 任务不额外竞速发射台。20,277-byte raw 对象 4/4 pair 从 4×504/wall median 5002.755ms 变为 4×200/111.975ms；4,194,304-byte/17-block 对象从 4×504/5002.935ms 变为 4×200/268.34ms。采纳为长尾救援优化；代价是 demand 可同时产生 pump、flap 与 Bitswap 多路出口请求，公共 fallback 仅在 gateway Filebase opt-in 后加入，benchmark 是机制证据不是公网 percentile。
+
+## [R271 · warm HTTP production-shaped 对照与流量记账](rounds/R271.md)
+
+2026-12-26 UTC。VM 用 262 个实时 PumpDev 事件、两个隔离 accelerator+fake Kubo，在 warm HTTP race 全开下复测 exact-want dynamic provider，并为 `bitswap_writeback` 增加按 HTTP lane 的 `http_transfers` request/payload 记账。baseline ready 240/262，dynamic 249/262，但严格 winner 归因后只有 1/262 是由 WPt 直接救回 metadata；共同成功 paired P50 反而 +8.32ms，activation race +49.93ms，Bitswap ingress +4.93%。HTTP 两臂合计 54.07MB response payload 对 87.99MB verified DAG bytes，其中 loser payload 8.32MB，约为 verified 的 9.5%；32.5% 请求取消前零 payload。结论是保留 HTTP 成本记账，dynamic 继续默认关闭，WPt-only 只作显式高级长尾选项；后续优先优化 HTTP winner 路径和 fallback CAR loser，而不是扩大 Bitswap fanout。
+
+## [R272 · 生产形 IPNI entries fresh-first shadow 实测](rounds/R272.md)
+
+2026-12-26 UTC。VM 用实时 PumpDev 事件、公开 Pinata `/head`+`PreviousID` 扫描和隔离 embedded Kubo 复测生产形 intake shadow：默认 16 worker/16 次每秒下，warm 217 个唯一 metadata 中 62 个 entries scan 早于事件，42/217（19.35%）在事件前验证出 image CID，命中样本领先 P50 112.95 秒、P90 308.96 秒；47 个全体命中经链上复核 mint/CID exact match，45 个也早于 confirmed blockTime。baseline 事件后 image CID 验证 warm P50 125.28ms，因此命中子集净领先约 113 秒；但 entries 输入约 22.33/s 高于 probe 16/s，scan→probe P90 155.43s，96.87% probe 是噪声，不能宣称整体中位或聚合 ready 改善。采纳为 speculative intake 补充，生产需按外部请求成本调 rate 或关闭。
+
+## [R273 · gateway 旧 Filebase fallback 硬切收口](rounds/R273.md)
+
+2026-12-26 UTC。VM 在 R271 后硬切删除 gateway 旧 Filebase raw/leaf/DAG fallback 与 `ENGINE_WARM_DAG_HTTP` recovery，只保留下载层 trustless HTTP race、独立专属 Pinata raw hedge 和 Kubo 读取。`GATEWAY_FILEBASE_FALLBACK` 语义收窄为 demand 冷读是否允许公共 Filebase lane；`GATEWAY_FILEBASE_FALLBACK_MS`、`GATEWAY_LEAF_FALLBACK`、`GATEWAY_DAG_HTTP`、`ENGINE_WARM_DAG_HTTP` 不再消费。engine 单测/race、43 项 field 配置测试和 diff 检查通过；新增 winner 映射测试，HTTP fallback/upstream 不再误标为 Bitswap。接受 engine busy 时不再有旧公共 Filebase 二级 fallback 的边缘变化，换取无重复竞速的简单 serving 状态机。
+
+## [R274 · 大 DAG Bitswap 滑动窗口调度](rounds/R274.md)
+
+2026-12-26 UTC。VM 用 fresh embedded Kubo/accelerator、trustless HTTP 关闭、WN6-only pure Bitswap 对照 19-link/4.85MB 大 dag-pb 图片。非 batch 逐块路径从 4-wide 固定 wave 改为 8-wide sliding window：leaf 完成后立即补位，验证、provider race、完整 DAG limit 和交付边界不变。 concurrent 对照中 width4 wave → width8 sliding 为 5/5 valid 更快、wall median 654.58→553.35ms、paired median 快 101.23ms，另 1  pair 是 old 502/new 200；width8 fixed wave → width8 sliding 为 4/5 更快、wall median 659.73→547.39ms、paired median 快 74.72ms。pure Bitswap payload 中位数均为 exact DAG 4,855,590 bytes。采纳为大 DAG 长尾优化；顺序 harness 的远端预热偏差、单对象/单 peer 限制和并发资源抢占 caveat 已记录，慢 root adaptive batch 保留。
+
+## [R275 · Solana pre-execution intake 竞速与 image CID 领先量](rounds/R275.md)
+
+2026-12-27 UTC。VM 用同一 600 秒窗口同时观测 PumpDev、公共 Solana logs、Helius LaserStream logs/gRPC、`preprocessedSubscribe` 与 `preconfSubscribe`，并对 307 个首次使用 IPFS metadata 分别测量最早 source、PumpDev baseline、公共 logs baseline 的 metadata hash 校验与 image CID 解析。`preprocessed` 覆盖 confirmed/processed reference 414/430（96.28%），对 PumpDev 408/408 更早但 P50 只有 61.575ms；公共 Solana logs 比 PumpDev 慢 P50 1,197.783ms，不能混作 baseline。validated image CID 至少领先 PumpDev 500ms 的首次使用样本只有 1/307（0.33%），即使假设 metadata 获取零耗时也只有 1/307，证明 90%@500ms 无法靠链侧/pre-execution source 或单纯压下载达成；相对公共 logs 的对应命中是 156/307（50.81%）。repeat/copycat 62/62 命中但首次使用只有 1/307，必须分开报告。采纳可选付费 `INTAKE_SOLANA_PREPROCESSED_WSS_ENDPOINT` 作为 `metadata/speculative` 预热源；不接入 preconf（5 条消息估算 1,500 credits）。下一步应测量上传/IPNI 可见→交易发送 gap，而不是继续堆链上订阅。
+
+## [R276 · IPNI 可见性到链上交易时间差拆解](rounds/R276.md)
+
+2026-12-27 UTC。VM 用同一 600 秒窗口只读扫描公共 Pinata IPNI advertisement/entries chain，并同时记录 PumpDev confirmed create 与 Helius `preprocessedSubscribe`，把 metadata CID 的 sha2-256 multihash 与 entries 精确匹配；scanner 不下载用户内容，因此结果是理想零 metadata 获取成本的可见性上界。warmup 10s 后 247 个首次使用 metadata 中，公开 IPNI scan 在 PumpDev 前至少 500ms 可见的只有 **64/247（25.91%）**；对已观测 entries 再假设 scan/advertisement 全部零延迟的 object-creation oracle 也只有 **82/247（33.20%）**。命中子集领先 P50 93.022 秒、P90 284.651 秒，但非命中后续匹配样本通常在交易后 P50 8.911 秒才可见；公开 pipeline 中 entries object→advertisement object P50 6 秒，本机 scan-after-ad P50 仅 465ms。warmup 120s 敏感性为 60/203（29.56%）和 object oracle 75/203（36.95%）。formal2 复核 257 个分母中 scan 60/257（23.35%）、object oracle 75/257（29.18%），warmup 120s 为 55/208（26.44%）和 68/208（32.69%）；258 条重复 entries 只有 2 个匹配 metadata 用到更早 object oracle，结论稳定。决定：保留 IPNI 作为低成本 shadow prefill，不把它作为 90%@500ms 主路径；若 baseline 是 PumpDev，需要 launchpad/Pinata 上传侧 webhook、创建流程插件或交易广播前可信 hint 等授权输入，仍以 `metadata/speculative` 进入统一 admission，confirmed 事件才绑定 token ownership。
+
+## [R277 · IPNI + 链侧 union 同窗实测与 image CID 协议拆解](rounds/R277.md)
+
+2026-12-27 UTC。VM 用六个独立 600 秒窗口同窗测量公开 Pinata IPNI entries probe、Helius `preprocessedSubscribe` 触发 metadata hash 验证、PumpDev 与普通 Solana `logsSubscribe`。strict union 只计 metadata 验证后的 image CID；relaxed `union_cid` 另计入正确匹配 expected image 的 speculative raw/DAG-PB image prefix candidate。高容量 formal5/6（24 worker、32/s fresh-priority）均清空 probe queue；formal6 改用 validation-aware metadata race 后 chain validated **255/255**、无 fetch error，但 warmup 10s 后领先 PumpDev ≥500ms 仍只有 strict **48/255（18.82%）**、relaxed **53/255（20.78%）**，对普通 public logs 为 **138/255（54.12%）/140/255（54.90%）**。六轮范围为 PumpDev strict **8.47–18.82%**、relaxed **10.35–22.33%**，public strict **41.65–69.64%**、relaxed **42.35–70.00%**；public logs 自身滞后 P50 在 0.89–2.99s 间波动，不能跨窗口做严格 A/B。IPNI 贡献几乎所有 PumpDev 前命中，direct image candidate 只额外增加少量样本且 formal5 全量预热的 object-size 上限约 64.8MB/10min，需按带宽成本决策。pump 公共 `coins/boards/new` 直接返回正确 image CID（覆盖 125/126、正确 84/85），但 0/125 早于 PumpDev、P50 晚 1,041ms，只适合作 correctness/reconciliation oracle；前端 NATS creation 领先 PumpDev P50 52.886ms，同样不足。结论：被动公共协议面无法达到 90% image CID 领先 PumpDev 500ms；若坚持该 baseline，需要 launchpad/Pinata 上传侧 webhook、创建流程插件或交易广播前授权 hint。
+
+## [R278 · trustless transport union 下载](rounds/R278.md)
+
+2026-12-27 UTC。VM 用两个 isolated fake Kubo+accelerator 同窗订阅 PumpDev，在 warm HTTP race 全开、生产默认 Filebase fallback 下复测 metadata→image。变更是 Bitswap、fallback CAR 与 upstream readd 不再必须等 single lane 收齐 DAG：已 hash 校验块从 verified root 递归证明 membership 后可跨 transport 合成完整 UnixFS，最终仍执行原 `validateLimit` 并只在完整 verified file 后交付。约 10.1 分钟 399 个事件、283 个 race 中 35 个多块 image；writeback 可配对 34 个，image fetch P50 419→294ms、P90 657→552ms，paired median 快 29ms、union 快 26/35。第二个 lane-tagged 360 秒窗口 30 个多块 image 同向改善，image fetch P50 341→265ms、union 快 19/30、P95 749→623ms。总 HTTP+Bitswap bytes paired median 为 0，未见一致放大。第一窗口 12/35（34.3%）多块 image winner 使用 mixed transport contributor；这些行在同一网络到达序列下必然早于任何 single-lane completion。大图 ≥1MiB 子集在两窗口方向不一致，保留为待扩大样本。历史 19-link 单对象复测方向相反但两臂不是同一网络实现，记录为测量噪声而非反证。采纳为大 dag-pb 长尾优化；width16、大 batch、并行 batch wave 和朴素 HTTP Range 探针均不采纳。
+
+## [R279 · 创建流程插件可预计算 image CID 的上传格式复核](rounds/R279.md)
+
+2026-12-27 UTC。VM 对 R277 formal5/formal6 真实样本中的 image CID 做离线格式复核：709 个唯一 CID 中按 codec 分层抽 raw 100 + DAG-PB 100，200/200 下载成功且 200/200 可由标准 UnixFS importer 布局 exact 复算。raw 100/100 为 CIDv1 raw-leaves；DAG-PB 中 69/100 为 legacy CIDv0 DAG-PB leaves、30/100 为 CIDv1 raw-leaves、1/100 为 CIDv1 DAG-PB leaves。按输入总体 codec 分层外推，CIDv1 raw-leaves 约覆盖 78.67%；按 codec+multihash 归一化后，125/200 样本在同窗 IPNI entries exact 可见，其中 DAG-PB 可见部分仍混有 legacy CIDv0 46 个和 v1 raw 19 个，因此公开 entries 不能证明唯一当前上传布局。静态复核当前 pump 前端确认图片在点击创建后才上传，随后才上传 metadata 和进入签名交易；因此创建流程插件可在上传前/上传中本地预计算 CID，天然早于 Pinata webhook，但集成方必须按自己的上传实现选择/校验 importer 布局。决定：把创建流程插件 + PR #92 speculative upload-hint 作为 90%@500ms 主授权路径，不再优先做 Pinata webhook receiver；下一步必须用授权创建流程实测选择/点击、上传、metadata、交易广播的计时分布。
+
+## [R280 · 普通 Solana logsSubscribe baseline 的 passive union 复测与未命中分解](rounds/R280.md)
+
+2026-12-27 UTC。VM 用最新 main 对普通 Solana `logsSubscribe` baseline 复测 passive union/intake。两个 600 秒窗口证实 slack 分布窗口间波动极大（public−pumpdev P50 365ms vs 2218ms，≥500ms 占比 41.9% vs 80.6%），strict hit 43.0% vs 75.4% 不能跨窗归因于优化。同窗因果分析显示深回补（8→400 广告）边际收益 +2.2%。未命中分解：35% 为老上传/copycat 复用资产（cid.contact 16/16 有 provider 记录但窗内扫不到），31% 为临链上传受 Pinata entries→advertisement 批量发布延迟（约 6s）约束，passive 协议面无法覆盖。跨窗口 entries 重复率仅 0.7%，证明覆盖完全依赖 watcher 持续在线时长。决定：watcher checkpoint + 深回补作为运营正确性修复合入；下一轮实现持久化 entries 分类库攻击老上传群体；90%@500ms 的临链上传缺口只能由 upload-hint 授权路径覆盖。
+
+
+## [R281 · fallback 普通文件响应本地 readd](rounds/R281.md)
+
+2026-12-27 UTC。VM 用 exact `afd52e8` baseline 与隔离 accelerator/fake Kubo 复测 fresh PumpDev metadata→image，并把 dag-pb fallback 按任务类型改为 selective plain-readd：image/demand 先读普通文件响应本地重算 UnixFS DAG，失败才顺序回退 CAR；metadata/unknown 仍直接使用 CAR。历史 19-link/4.85MB 对照 8/8 valid 更快，wall median 352.08→107.47ms、paired median -247.59ms。最终 600 秒实时窗口 220 个 race 两臂状态一致（各 219 ok、1 metadata_failed），metadata fetch P50 173→172ms；多块 dag-pb image 36 对 fetch P50 371→46ms、paired median -73ms、27/36 更快，end-to-end ready paired median -62.075ms。≥1MiB writeback 8/8 更快，multi total HTTP+Bitswap bytes paired median -33,404，未见持续放大。采纳 selective/sequential 形态；readd+CAR 常态并发 neutral/worse、不采纳，全部 dag-pb readd-only 因 metadata 回归、不采纳。
+
+## [R282 · P2P 被动通道：DHT provider 覆盖与 Bitswap wantlist 嗅探可行性](rounds/R282.md)
+
+2026-12-27 UTC。VM 探测链前 CID 获取的 P2P 协议面。推翻旧假设：新鲜 pump image CID 74%（182/246）在公共 Amino DHT 有 provider 记录且 provider 集中于 Pinata 集群；实时 probe 证明记录在 pin 完成时即发布，早于 IPNI 广告链约 6s 批量窗口，理论上可覆盖 IPNI 结构性扫不到的临链上传，但被动拦截需千实例级均匀网格且覆盖率本身只有 74%，列为二期。Bitswap wantlist 被动嗅探（不服务只记录）15 分钟捕获 5466 唯一 mh：窗口 17% mint 的 CID 曾入站，**配对样本中 want 领先普通 Solana logsSubscribe P50 2833ms、P90 6371ms**，而领先 pumpdev 仅 P50 33ms——want 是快源事件驱动的传播层，恰好在用户确认的 public-logs baseline 上构成大杠杆。决定：实现 wantlist 嗅探 speculative prewarm intake 并扩网，测 publish→chain 分布后再议 DHT 网格。
+
+## [R285 · wantlist 嗅探 intake 同窗实测（生产形态 want arm）](rounds/R285.md)
+
+2026-12-27 UTC。VM 中速窗口（slack P50 1085ms、61.9%≥500ms）900 秒实测生产版 wantsniff：分母 269，union before public 51.67%（strict）/55.39%（relaxed），被动侧对链侧加速臂增量 +24 mint（+8.9pt）。want channel probe 验证率 3.7% 为 entries 噪声的 2.6 倍，证实 depth -1 优先设计。本窗 want 臂增量约 +2pt 偏小：冷启动 mesh 覆盖低，且完整 probe 验证吃掉约一半领先（raw sighting 覆盖 5.1% vs 验证后 2.3%）——生产 prewarm 只需 hint 级 sighting，测量口径为保守下限。决定：sniffer 常驻扩网复测，评估 hint 级先行 prewarm 语义。
+
+## [R287 · 持久分类库因果命中、want 网格稳定性与 DHT 时延](rounds/R287.md)
+
+2026-12-27，925 秒同窗复测（want 嗅探 intake 生产形态第二轮）。union before
+public 54.3%（strict）/ 54.7%（cid），与 R285 持平略升。三个分解结论：
+(1) 分类库朴素命中 57.9% 系同窗扫描伪影，因果修正后 pre-chain 27.1%、
+pre-window（纯老资产）7.5%，方向正确但需天级积累；(2) want 覆盖率完全由
+网格中活跃 bot peer 数决定且极不稳定（35.8%→1.5%），leech 节点被 bitswap
+广播选择降权——reciprocity sniffer（服务所持块换取留在广播集）是工程化
+前提；(3) DHT provider 时延首轮样本太小且选择偏差大，下轮改用 IPNI 新鲜
+entries 作轮询输入。
+
+## [R289 · hot-peer fleet 同窗正式测量：want 覆盖与转化瓶颈分解](rounds/R289.md)
+
+2026-12-27，900 秒同窗正式测量（16 实例 wantsniff fleet：种子列表+fast-serve+pinata-only+negcache hot TTL+watchdog 全套）。union before public 54.1%（strict）/57.6%（cid）。want 通道核心：mint metadata sighting 覆盖 **64.9%** 早于 public（R287 塌陷期 1.5%），其中 **44.8% 领先 ≥500ms**（p50 1282ms/p90 7078ms）；image CID sighting 覆盖 51.9%、≥500ms 40.7%——90%@500ms 目标在 sighting 层首次过半。转化瓶颈分解：69% sighted mint 从未 validated，机制为负缓存被动过期+ bot 只 want 一次+ pinata 复制滞后 404 三者叠加，修复为主动有界重试（12s×4，见 wantsniff retry PR）；转化成功时 sight→validate 仅 p50 841ms。分类库因果命中 35.8%（朴素 56.2%）。种子解决连通性但 bot 广播纳入仍按实例 reciprocity 挣得，fleet 并集+老化是生产形态。
+
+## [R291 · 主动重试转化复测与分钟级复制滞后定位](rounds/R291.md)
+
+2026-12-27，900 秒同窗复测（16 实例 v15 fleet 含主动重试 12s×4）。本窗 public 基线显著更快（chain before public 41.2% vs R289 48.9%），union=chain 重合、ipni 零贡献。sighting 层稳中略升：meta 覆盖 67.5%（R289 64.9%）。核心因果口径首次启用——**sighted→validated 转化率 30.8%→32.8% 仅 +2pt**，重试收益远低于预期；机制定位：8/8 未转化 mint metadata 在窗口 25 分钟后 32-538ms 即可取到，pinata 复制滞后为分钟级，48s 重试包络太短。修复：重试 schedule 拉伸 12s/30s/60s/2m/4m（PR #124，v16 已部署）。upload-hint 主线并行交付 cmd/upstreamhint 参考 producer（PR #123）。
+
+## [R283 · metadata fallback plain+CAR 小负载竞速](rounds/R283.md)
+
+2026-12-27 UTC。VM 用 127 个 fresh PumpDev dag-pb metadata 并发探测 Filebase/pump gateway，并用 206 个同窗 race 做集成 sanity。`?format=raw` exact root block payload 虽小于 CAR，但 paired latency delta P50 仅 -0.74ms，不采纳。Filebase plain 单独 P50 595.68ms 慢于 CAR 174.07ms，不能替代 CAR；但 plain 在 38/127 个样本更快，获胜子集优势 P50 85.755ms，同 CID `min(car, plain)` mean 低 28.84ms。最终只对显式 metadata 的公共 dag-pb fallback 并发 plain readd+CAR；image/demand 仍保持 readd-first 后顺序 CAR，unknown 仍 CAR-only，raw CID 不变。实时集成中 dag-pb 两臂状态一致（各 118 ok、2 metadata_failed），新增 lane 26 次成为 winner，HTTP 成本为每任务 +1 个小请求、payload paired median +132.5 bytes；raw 未变更对照组也呈现代谢改善，因此 live latency 不作为因果速度证据。采纳为小成本局部快速路径利用，不宣称解决冷复制长尾。
+
+## [R284 · legacy CIDv0 readd 流式叶块与裸 image CID 关键路径](rounds/R284.md)
+
+2026-12-27 UTC。VM 用隔离 embedded/fake Kubo 与限速 loopback upstream 对照 exact merged `main` 和候选二进制。R279 显示真实 DAG-PB 图片样本中 legacy CIDv0 占主导，因此本轮把 R269 的流式 readd 从 CIDv1 raw-leaves 扩展到 CIDv0 DAG-PB leaves，并在 UnixFS `blocksizes` 中记录原始 chunk 长度；最终 exact root 与完整 `validateLimit` 不变，layout mismatch 仍回退 buffered generic importer。4MiB/17-block legacy CIDv0 对照 8/8 pair 有效且全部更快，wall median **179.62→146.825ms**、paired median **-30.76ms**、after-fetch median **26.5→0.5ms**；收益来自消除下载完成后的本地构造/导入串行尾部，不增加 HTTP 请求、payload 或 Bitswap 流量。同步补齐裸 CID 与 `/ipfs/CID` metadata image 引用：5-pair pilot 中 image flight 从 baseline 5/5 `start` 变为 5/5 `join_early`，paired wall median 快 10.87ms 但只有 3/5 new 更快，因此作为 correctness/critical-path coverage 保留而非单独速度结论。writeback worker 8、Filebase 静态 peer、HTTP Range/block 并行和 width16 均不采纳。
+
+## [R286 · 本地 Kubo 离线仓库竞速](rounds/R286.md)
+
+2026-12-27 UTC。VM 用隔离 embedded/fake Kubo、限速 loopback upstream 与 exact merged `main` 对照本地仓库 lane。对 copycat miss 但本地 Kubo 已有 verified blocks 的内容，engine 现在用显式 `offline=true` 的 `block/get`/`cat` 与 Bitswap/HTTP 并发竞速，dag-pb 字节流复用 deterministic UnixFS reconstruction，exact root/完整 DAG/大小边界不变。4MiB/17-block legacy CIDv0 图片先写入 Kubo、重启 accelerator 清空 copycat 后重复提交，6/6 pair 有效且全部更快，repeat wall median **142.9→22.285ms**、paired median **-120.385ms**、fetch median **141.5→20.5ms**，new winner 6/6 为 `kubo-local`。fresh 冷 CID 4-pair 对照未见系统性回退；128KiB raw pilot 验证 `block/get` 集成路径。公共 Pinata fresh probe 虽 16/16 最终 200，但 plain/car P50 约 **5.0/5.1s**，不采纳为 speed fallback。
+
+## [R288 · 在线 Kubo 网络竞速与 4MiB+ copycat 覆盖](rounds/R288.md)
+
+2026-12-27 UTC。VM 用独立 embedded Kubo 双臂实时对照 exact merged `main` 与候选：候选在 R286 offline `kubo-local` 之外追加不带 `offline=true` 的 `kubo-network` lane，让同机 Kubo 的 Bitswap/provider discovery 与 engine Bitswap/HTTP 并发竞速。600 秒 173 个 fresh PumpDev race 中，baseline 为 169 ok、2 metadata_failed、2 unsupported，candidate 为 171 ok、2 unsupported；baseline 的 2 个 metadata_failed 全部由 `kubo-network` 严格救回（metadata fetch **1081/297ms**），另有 1 个双 ok 长尾 ready **4378.49→2575.84ms**。169 个双 ok pair 中 candidate 96 快、baseline 71 快，paired delta P50 **-2.9ms**、P90 ready **693.26→651.49ms**；engine+Kubo 总输入口径约 **61.01→61.18MiB**，未见持续成本放大。fresh 4MiB 对照 paired median **+2.12ms**，属于噪声级快路径成本。同步删除 copycat 的 encoded-size 4MiB 硬拒绝：4MiB/17-block 图片同进程 repeat 6/6 更快，wall median **25.105→0.415ms**，state 6/6 为 `recent`。
+
+## [R290 · 额外 trustless 网络 lane 与静态 WPt peer 反证](rounds/R290.md)
+
+2026-12-27 UTC。VM 用独立 embedded Kubo 双臂实时对照 R288 后网络覆盖候选。`trustless-gateway.link` extra lane 在 166 个 fresh race 中 **0 次 winner、0 次 strict rescue**，两臂状态完全一致，不采纳。DHT probe 中 39/40 个 fresh image CID 在 15 秒内发现 provider、median 328ms，WPt 出现于 24/39 个命中，但静态把 WPt 加入 outbound race 后 181 个 race 仍 0 strict rescue、只有 1 次 direct winner，双 ok paired delta P50 +0.09ms、mean +6.16ms，不采纳。结论是首次冷 CID 的瓶颈不能用“再堆公共 gateway/静态 peer”解决；后续应验证 wantsniff 热块 loopback 利用与 production-shaped 整体验收。
+
+## [R292 · wantsniff loopback cache 的 engine 边际收益反证](rounds/R292.md)
+
+2026-12-27 UTC。VM 用 1 个 hot-seed wantsniff 预热 600 秒后，在 600 秒 fast PumpDev 实时窗内对照同一 engine 二进制：baseline 不加 peer，union 只加 loopback wantsniff Bitswap peer。211 个 fresh race 中 baseline 211/211 ok、union 210 ok+1 metadata_failed；wantsniff direct winner **0**、strict rescue **0**，union verified writeback 来自 sniffer **0 blocks/0 bytes**。want 只在事件前覆盖 **6/211**、race 内 **8/211**、窗内最终 **37/211**；hash-validated exact cache 命中下界事件前 **4/211**、race 内 **0/211**、最终 **15/211**。唯一 union metadata_failed 的长尾样本对应 metadata/image 在 sniffer 中 0 条 want，证明 fast intake 下真正冷的内容通常尚未进 mesh；热/copycat 样本又被毫秒级 HTTP fallback 抢先。单 sniffer 结束 cache **255.95MiB**、RSS **597.4MiB**、累计 CPU **59.78s**。结论：不采纳 engine loopback wantsniff peering，也不做 2–3 sniffer 放大版；这不否定 wantsniff 作为普通 logsSubscribe baseline 的 L1 提前源，该问题由 Intake 单独评估。
+
+## [R294 · RC.6 生产形 30 分钟原生对照](rounds/R294.md)
+
+2026-12-27 UTC。VM 用同一批实时 PumpDev fresh 事件对照 RC.6 生产形状与独立 embedded native Kubo：native 事件后读取 metadata→image，accelerator 使用 RC.6 dist engine/field/wantsniff 与 backing embedded Kubo，两臂并发并核对 sha256。30 分钟 **536** 个 race、0 digest conflict；1 秒 ready 从 native **367/536（68.47%）** 提高到 accelerator **498/536（92.91%）**，0.5 秒 **48.32→83.02%**、3 秒 **91.04→98.51%**；ready P50 **513.78→291.48ms**、P95 **3998.21→1121.74ms**。528 个双 ok pair 中 accelerator 更快 472、native 更快 56，paired delta P50 **+205.82ms**；accelerator 有 1 个 strict rescue。82 个事件在到达前已有 speculative writeback、该组 P50 3.55ms；排除 overlap 后 446 个 pair 仍 P50 **324.75 vs 535.28ms**、1 秒 ready **94.17% vs 69.51%**，说明收益不只来自提前缓存。成本明确偏高：测量窗 IPNI probe HTTP **40.09MiB**、engine 外部 trustless HTTP **40.71MiB**，backing/native Kubo libp2p input **177.65/114.08MiB**，accelerator 侧 CPU 合计约 **362.71s** vs native **75.76s**；probe queue drop 21856，wantsniff 默认验证转化仍低。结论：RC.6 显著改善“快出图/长尾等待”，最终 10 秒可达性几乎相同；下一步用 wantsniff loopback/hot cache 与授权 upload hint 提高 precision、降低无效探测成本。
+
+## [R293 · 转化缺口分解：dag-pb 分类失败是全部瓶颈](rounds/R293.md)
+
+2026-12-27 UTC。16 实例 v16 fleet（拉伸重试包络 12s/30s/60s/2m/4m 全程在线）900 秒同窗：287 mints/285 paired，want sighting 覆盖 metadata 54.0%、≥500ms 25.3%（lead p50 339ms），validated 口径仅 11.9%。sighted→validated 转化率 29.5%——拉伸包络无提升。重试视界检验（feed 覆盖窗口后 9.2 分钟 > 完整 7.5 分钟视界）：154/155 从未转化，复制滞后假设死亡。按 CID 形式分解：**v1-raw 转化 65/72（90%）vs v0/dag-pb 0/148（0%）**；活体探测 v0 块 32ms-1.2s 可取、内容为合法 pump metadata JSON 但包在 dag-pb protobuf 信封内——严格 `json.Unmarshal` 拒绝信封尾部字节致全部 v0 分类失败，抓取一直在成功。v0 占本窗口链上 metadata 约 2/3。修复 `json.Decoder` 容忍尾部字节入 PR #127 并部署 v17 fleet；R295 同窗验证转化率预期 30%→90%。另修复 observer drain 悬挂（gather 永不返回致 drain 验证行丢失）。对北极星 T0→5s：重试路径（分钟级）无贡献，pre-chain prewarm 是唯一路径，本修复解锁约 2/3 mint。
+
+## [R295 · dag-pb 修复验证与限流覆盖塌陷](rounds/R295.md)
+
+2026-12-27 UTC。16 实例 v17 fleet（dag-pb 分类修复）900 秒同窗：**sighted→validated 转化率 80.0%（128/160），对比 R293 的 29.5%——修复在规模上确认**。但同时覆盖塌陷：want 体量 22695→7578（3 倍下降）、sighting 早于 T0 比例 70%→21%、北极星 intake 上界 45.6%→18.8%。机制：修复成功使每验证触发 image 投机预取+dag-pb 子块扇出，单 IP 对 pinata 约 187 次/秒持续，单实例 40 分钟 1589 次 429，fetch_miss 加速，fast-serve 失能 → bot 广播集剔除。另测结构性结论：want 通道对 public T0 领先预算 p50 仅 125ms、>5s 仅 11.4%——被动通道即使完美转化也无法独立支撑 90%@500ms，upload-hint 分钟级领先是唯一结构路径，被动通道价值在 T0 附近 error budget 压缩。下一杠杆：429 感知退避（PR #129）+ fleet 内块共享评估。
+
+## [R297 · 覆盖恢复验证：429 压垮式下降与被动通道结构上限](rounds/R297.md)
+
+2026-12-27 UTC。16 实例 v20 fleet（429 退避 + 冷分区 + strikes 衰减）900 秒同窗：239 mints/236 paired。**两个成功标准达成**：want 体量 67234 行/103 peers（超 R293 的 22695/99，恢复并超越），sighted→validated 转化率 **89.4%（161/180）**；pinata 429 单实例 1589→**29**（55 倍下降），cold_partition_skip=27110 确认噪声全 fleet 仅取一次。覆盖恢复：metadata sighting 早于 T0 68.2%、≥500ms 45.3%（lead p50 1415ms），image sighting 覆盖 49.8%。但北极星 intake 上界仍仅 **12.4%**（pre-T0 7.3% + T0+5s 5.2%）——瓶颈已不是转化/覆盖而是到达时间结构：sighting 领先 p50 1.4s vs 验证 lag p50 20s（复制滞后），pre-T0 validated 对多数 mint 算术上不可能；未覆盖 v0_dagpb 倾斜 3.3 倍。合并 R298 负结果（downloader 接近结构化上限）后结论：**剩余长尾主杠杆只剩上传侧可见性**，upload-hint 成唯一主战线。
+
+
+
+## [R299 · 预链知识源证伪与链侧 CID 获取验证](rounds/R299.md)
+
+2026-12-27 UTC。25 分钟五链侧源+want fleet 同窗决定性实验：372 个精确匹配 mints 中 want 早于最早链可见 >200ms 仅 **1（0.3%）**，delta p50 -83ms——hot bot 是链同步抓取器（processed 级反应 -3~-6ms），**预链可订阅源不存在**，此前"98.8% pre-T0"全系 finalized 基线滞后假象。协议拆解同步结论：pump.fun 已废弃平台托管上传（创作者直传 Pinata），链前 CID 知识只剩创作者+Pinata 两方持有；four.meme 后端私有掌握。链侧验证（目标口径）：快速源覆盖 **775/775（100%）**，CID 获取领先公共 finalized WS p50 **2633ms**、**≥500ms 占 81.9%**、零负例——单通道即接近 90% 终点，剩余缺口是 finality 滞后结构上限，只有 upload-hint（创作者侧）可解。want fleet 边际价值归零，退役评估提上日程。
+
+
+## [R301 · 链侧 CID 获取领先多窗稳定性与 image 口径直接测量](rounds/R301.md)
+
+2026-12-27 UTC。78 分钟长窗（13181 行/1396 matched mints）验证链侧 CID 获取领先的多窗稳定性：三个完整 15 分钟子窗 ≥500ms 占比 82.6%/86.4%/91.5%，全窗汇总 **p50 2453ms、p90 5619ms、≥500ms 占 85.0%、覆盖率 100%、零负例**——R299 的 81.9% 非单窗侥幸。分母拆分：pump 84.7% vs 非 pump 85.5% 几乎无差（链侧通道平台中立，相对被动 want 通道非 pump 覆盖 13.5% 的结构性优势），分母口径决策对链侧路径不再敏感。image CID 口径直接测量（accelerated vs public-ws arm 661 对）：p50 2326ms/≥500ms 78.8%，负例 8.8% 全为 fetch 噪声臂差（metadata 口径零负例）。生产 smoke 确认：`INTAKE_SOLANA_LOGS_WSS_ENDPOINT` 指向 helius 后 solana-helius-logs-ws source 端到端 admission→prewarm→image ok 链路工作，落地=纯配置。附带修复 fetchd 独立运行时的 source_startup NameError（生产 field 路径不受影响）。
+
+## [R300 · metadata CID 5 秒北极星多窗审计](rounds/R300.md)
+
+2026-12-27 UTC。VM 用隔离 backing/audit Kubo、engine 和 fetchd 验证 LinHai 锁定的 downloader 北极星：合法且实际存在的 IPFS metadata CID 从 ingress handoff 到首张 hash-verified 原图 ready ≤5s，非 IPFS image 单列，T0+30 分钟双路径审计仍无内容才允许按 nonexistent 剔除。三个正式窗滚动 **1781/1784=99.8318%**（660/662 + 434/434 + 687/688），ready P50 **354.25ms**、P95 **1327.13ms**；Wilson 95% 下界 **99.5067%**，刚好超过 99.5%。3 个计入错误均为“内容存在但冷启动超过 5 秒”；39 个失败经审计全部是 nonexistent metadata，14 个非 IPFS image 单列。formal3 因 session VM 睡眠出现 1604s heartbeat gap，整窗隔离不计入分母。结论：downloader 北极星达标但统计裕度很薄，当前不新增 lane/重试复杂度；真实残余错误主要是 provider/复制可见性爬坡，非 pump 平台大量合法但未发布 CID 只能通过审计剔除。
+
+## [R302 · want fleet 衰减根因取证：bot 逐 peer 降权确认，rate-based watchdog 修复](rounds/R302.md)
+
+2026-12-27 UTC。v21 instrumentation 现场捕获完整衰减周期，初判"bot 按身份降权"**后被同日决定性证据推翻**：对自然衰减实例的 SIGQUIT goroutine dump 显示 5209 goroutine 中 3808 个永久阻塞在 fetcher lane 信号量的同步 chan send（含大量 retry 重触发雪崩）、919 个阻塞在 mutex——stats/want/验证三条管线在 1 分钟内同步归零而 conn churn 持续，只有本地共享状态楔死能解释。**真根因=本地 semaphore 反压级联**：复制滞后 fetch 占满 lane → bitswap stream 读循环逐条楔死 → want 归零；早期"渐进归零"是 stream 逐条死亡过程，"重启恢复"是清空本地状态（与身份无关，原实验混杂因素被 download 会话正确指出）。传输腐化排除、连接寿命中位 31s、serve 应答率 0.5-1% 等观测仍有效。修复（非阻塞 admission+hot drop 走 bounded retry、write deadline+超时 Reset、cache victim 清理、watchdog 真 120s 窗口）合并后 v23 fleet 部署，2 小时无衰减存活为验证实验。
+
+## [R303 · DHT provider 记录链前发布实证与拦截网格成本模型](rounds/R303.md)
+
+2026-12-27 UTC。DHT 探针直连测量 463 个新鲜 pump mint 的 provider 记录可见时机：**463/463 命中零超时，链事件后 lag p50 433ms/p90 1133ms，96.8% 在 2 秒内可见**——Amino PUT 传播需数秒，此分布只有在链前（pin 完成=上传时刻）发布才可能，**被动预链 CID 载体实证存在且唯一**（不依赖商务关系）。拦截网格成本模型：覆盖率≈1-(1-f)^20，500 轻量节点在 50k 全网假设下约 18%（不确定区间 2-3 倍，全网规模未实测）。决定：列二期候选暂不投入——upload-hint 商务路径严格占优，网格投入前须先实测全网规模；与链侧 intake 互补关系明确（链侧管全部 mint 秒级提前，网格管部分 mint 分钟级提前）。
+
+
+## [R304 · v23 fleet soak 验证通过：semaphore 级联修复后 2 小时无衰减](rounds/R304.md)
+
+2026-12-28 UTC。修复版 fleet（非阻塞 admission+hot drop 走 bounded retry、serve write deadline+超时 Reset、cache victim 清理）16 实例连续 soak：**01:33-03:35 UTC 满 2 小时 16/16 全部存活健康，合计 149 万 want entries（实例均值 9.3 万）**，唯一中断为重启后 ~14 分钟 mesh 热身期，watchdog 全程未触发（也不需要——设计意图）。对照实验教科书级收尾：同夜同网络 v22 keyed 实例（fetch/serve 全开）51 分钟内楔死，purelisten（无 fetch/serve）持续存活且流量上升——唯一变量证明楔死源在 fetch/serve 路径；且 purelisten 作为零回馈纯索取 peer 反而最长寿，bot 互惠降权假设再被独立证伪一次。运维附注：mesh 热身期 ~14 分钟是重启成本，VM 会话休眠会冻结长跑实验。
+
+
+## [R307 · DHT 拦截网格 PoC：全网规模实测、融入机制分解与覆盖率实证](rounds/R307.md)
+
+2026-12-28 UTC。**全网规模钉死**：Amino DHT 实测仅 ~2,200-2,500 server 节点（ProbeLab 2,515 + 自测 XOR 密度法 300 采样中位 2,176 互证），R303 成本模型高估 10-20 倍——500 节点理论覆盖 98.8%。48 节点 PoC fleet（dhtsniff，provider datastore 包装被动拦截）实证：被动拦截机制端到端成立（有机流量 3000+ 条/小时级、memecoin 命中 1 例 lead -888ms），融入跨重启累积不失效；自发布加速器（90s 超时，NAT 网络写入悬挂）每次成功触达 ~20 远程节点。**但覆盖率测量为零**：800+ 次网络自发布跨节点 0 拦截、149 次外发发布 0 拦截——机制分解发现融入分两层，直接表融入（自走接触过的节点）正常，传递性融入（任意发布者迭代查询经中间节点发现我们）小时级无爬升，whocheck 实测 8/8 节点不在自己 keyspace 位置最近 20。kad-dht 官方参数确认单 /24 每远程表最多 3 入项——生产级覆盖必须多 IP 分布。**决策含义**：upload-hint 商务路径主线确立；网格降级零成本后台实验，价值天花板重估为上传-上链间隔（秒-数十秒级）的复制滞后对冲而非分钟级 CID 领先，是否值得取决于平台请求时机分布（待测）。整夜数据+测量修复（image CID 提取 bug 修正）后翻转：**预链命中实证成立**——11 小时窗 174 unique mints 命中，32 条正 lead（22 metadata+10 image）p50 +684s/max +15,377s，image CID 链前 12-24 分钟可拦截；负 lead 142/143 全部链后 60s 内（p50 6.6s）证明为 Pinata 原始发布非 re-pin，上传-上链间隔为秒级到小时级连续谱；发布者集中于 2-3 个稳定 Pinata 节点（feeder 过滤精度 37%，噪声压缩 100 倍）；覆盖率每小时 0.06%→0.78% 爬升中但仍 ~1%。修正后定位：唯一实证的无商务依赖预链分钟级 CID 源，物理上限为秒级狙击 bot 不可正 lead（传播延迟 2-18s），价值集中手动/批量发射场景（~24%）；工程上网格扩至 96 节点、hintfeed 原型（发射率 ~27/h）打通网格→prewarm 最小闭环。
+
+## [R296 · 大型 raw-leaf DAG 逆序 Bitswap 叶块调度](rounds/R296.md)
+
+2026-12-27 UTC。VM 用隔离 embedded Kubo 和 R294 真实 ≥1MiB 大图 cohort 验证 direct Bitswap 叶块逆序调度：它确实减少与顺序 cat/readd lane 的重复覆盖，`kubo-network` payload median **2,359,296→71,385 bytes**，测量总字节 median 约 **5.46→3.36MB**；但 wall latency 不稳定，决定性 12 对新增重复窗 paired delta mean **-248.29ms**、median **+20ms**、reverse 只快 **6/12**，合并 wide raw-leaf 18 对也只快 **10/18**。结论是省流量机制存在但不能稳定提速，按速度优先不采纳、不开性能 PR。
+
+## [R298 · 大型 image DAG leaf/range HTTP 专项反证](rounds/R298.md)
+
+2026-12-27 UTC。VM 用 fresh PumpDev 同窗双臂验证大型多块 image DAG 的 leaf-level HTTP 专项，含初版 `format=raw`、reactive raw leaf 与 reactive byte-range 三种形态。20 分钟正式窗 **302 races/295 paired ok** 中 11 个多块 image pair 无 strict rescue，union image P50 **228.21ms vs baseline 182.59ms**；reactive raw pilot 2 个大图触发后仅 **16,545/10,401 bytes** 小错误页，byte-range pilot 触发案例 **18 requests/7,110 bytes**，三者 hash-verified leaf/range contributor 均为 **0**。机制上 direct Bitswap 本已 leaf-level 并行，fresh leaf 尚未复制到 gateway，HTTP 请求不能稳定触发正确 provider 复制；已复制/copycat 内容又本来几十毫秒完成。结论：不采纳、不开性能 PR，download chain-arm 暂不扩张 lane，剩余长尾回到上传侧可见性与预链输入；其中 12.4% 仅指 want 通道上限，IPNI probe fleet 分区仍是待验证被动杠杆。
+
+## R309 IPNI speculative 预算收缩（2026-12-29）
+
+rc.8 生产日志证据（34 分钟窗）：IPNI speculative pin 约 96% 永不被引用、占 pin 容量大头（image_task ~5.4/s 贴近 8/s 全局限速）、失败各烧 60s timeout；仅 3.87% 的 IPNI CID 后来被 preheat 引用且多为链上先到——实际角色是 backfill/corroboration。fetchd 新增 `INTAKE_UNBOUND_SOURCE_RATES` 按 source:trust 桶限速覆盖；未显式配置全局速率时 ipni:speculative 内置收缩为 0.5/s（16 倍），`.env.advanced.example` 置为生效行。保留低速率而非清零：少数 IPNI 先到的重叠样本是真实 pre-chain 价值，已完成 pin 进入共享缓存供 corroboration 命中。probe 扫描不动（便宜且分类库有加速价值）；idle-gate 终态留待与 download 侧协调。测试 105 passed 含 3 新增。见 docs/rounds/R309.md。

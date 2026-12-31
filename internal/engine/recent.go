@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/ipfs/go-cid"
+
+	"ipfs-accelerator/internal/pinning"
 )
 
 // Protected by flights.Mutex. Keep only completed verified writes. A hit
@@ -210,13 +212,32 @@ func (p *flights) lookup(c cid.Cid, now time.Time) *flight {
 	return f
 }
 
+// warmEvidence is a read-only admission probe. It deliberately does not renew
+// cache entries, mark hot evidence, or count a retrieval admission.
+func (p *flights) warmEvidence(c cid.Cid, now time.Time) bool {
+	p.Lock()
+	defer p.Unlock()
+	if p.active[c] != nil {
+		return true
+	}
+	for _, rows := range [][]recentFlight{p.recentHot, p.recentLow} {
+		for _, row := range rows {
+			if row.key.Equals(c) && row.expiry.After(now) {
+				return true
+			}
+		}
+	}
+	state, _ := pinning.State(p.pins.Current(c))
+	return state == "ok"
+}
+
 func hotRecent(f *flight) bool {
 	return f.hotEvidence || f.priority >= confirmed || f.origin != "speculative"
 }
 
 func cacheableFile(c cid.Cid, f *flight, limit int) bool {
 	size := f.bytes.Load()
-	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 || size > maxBytes {
+	if f.err != nil || f.writeErr != nil || len(f.blocks) == 0 || size <= 0 {
 		return false
 	}
 	return fileSizeWithinLimit(c, f.blocks, limit)
@@ -278,7 +299,7 @@ func (g *gatewayReader) dropFile() {
 // Called under g.mu when publishing the result to waiting readers.
 func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
 	cfg := g.cacheConfig()
-	if r.status != 200 || (r.winner != "pinata" && r.winner != "filebase") || len(r.data) == 0 || int64(len(r.data)) > cfg.gatewayBytes || len(r.data) > g.limit {
+	if r.status != 200 || r.winner != "filebase" || len(r.data) == 0 || int64(len(r.data)) > cfg.gatewayBytes || len(r.data) > g.limit {
 		return
 	}
 	for len(g.verified) >= cfg.gatewayEntries || int64(g.verifiedBytes+len(r.data)) > cfg.gatewayBytes {
@@ -294,6 +315,11 @@ func (g *gatewayReader) keepFile(c cid.Cid, r readResult, now time.Time) {
 func (g *gatewayReader) cachedFile(c cid.Cid, now time.Time) []byte {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.cachedFileLocked(c, now)
+}
+
+// cachedFileLocked is called with g.mu held.
+func (g *gatewayReader) cachedFileLocked(c cid.Cid, now time.Time) []byte {
 	for len(g.verified) > 0 && !g.verified[0].expiry.After(now) {
 		g.dropFile()
 	}

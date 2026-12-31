@@ -1,6 +1,6 @@
 # ipfs-accelerator
 
-候选版本 0.4.0-rc.5 的共享任务接口与指标见 [v0.4](docs/V0.4.md)，回归见 [R236](docs/rounds/R236.md)，香港实时对照见 [R235](docs/rounds/R235.md)。下文 RC.6 为基线。
+候选版本 0.4.0-rc.8 的共享任务接口与指标见 [v0.4](docs/V0.4.md)，回归见 [R236](docs/rounds/R236.md)，香港实时对照见 [R235](docs/rounds/R235.md)。下文 v0.3.0-rc.6 为历史基线。
 
 研究优先降低 5 秒仍无正确头像的比例，兼看 3 秒、10 秒和最终失败率。见[实时双节点对照](docs/rounds/R183.md)。见[长尾基线](docs/rounds/R175.md)。
 
@@ -10,15 +10,17 @@
 
 新部署默认 full，通过 [APP_MODE](deploy/production/README.md#选择部署模式) 选择 preheat、gateway 或 full。Intake/Acquisition 环境变量已按层重命名为 `INTAKE_*` / `ACQ_*`，旧 `PREHEAT_*` 不再兼容。其余选项见 [.env.advanced.example](.env.advanced.example)。
 
-[配置按作用域速查](deploy/production/README.md#配置按作用域速查)列出只预热、只开网关和双链增强展示的最少改动。
+[配置按作用域速查](deploy/production/README.md#配置按作用域速查)列出只预热、只开网关和双链预热的最少改动。
 
-选择 APP_MODE=gateway 或 full 后，同一端口可用 /ipfs/{CID} 读取原始内容，或用 /ipfs_v2/{CID} 自动识别 metadata 与 Logo。Logo 专用节点可设置 GATEWAY_MODE=aggressive 让 /ipfs/ 也返回缩略图。默认 standard，专属 Pinata 开关默认开启，域名留空时跳过。[单端口配置和回退](deploy/production/README.md#单端口增强网关)。
+选择 APP_MODE=gateway 或 full 后，同一端口用 /ipfs/{CID} 读取原始内容；首图关键路径只交付 hash-verified 原图。`/ipfs_v2/`、统一缩略图 worker、旧 logo profile 和专属 Pinata 转换/raw 竞速已移除，不再把 WebP 转换放在读取关键路径。[配置和回退](deploy/production/README.md)。
 
 [独立双节点测速](deploy/production/README.md#独立双节点-ab-测速)使用 ab-isolated profile，不依赖现场 Kubo。
 
 同源 A/B 测速见[部署说明](deploy/production/README.md#同源-ab-测速)。已有加速网关时构建最新镜像，执行 `docker compose --profile ab run --rm --no-deps ab`。
 
-同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 和 GATEWAY_LEAF_FALLBACK=1 会将慢请求的 CID 发给外部网关，仅适用于允许披露的公开内容。详见[配置和限制](deploy/production/README.md)。
+BSC 输入源竞速测速见[部署说明](deploy/production/README.md#bsc-输入源竞速测速)。编辑 `deploy/production/feed-ab.sh` 顶部 endpoint 后执行 `bash deploy/production/feed-ab.sh`；Shrine adapter 默认内置。
+
+同一 CID 共享读取。默认 GATEWAY_FILEBASE_FALLBACK=1 允许 demand 冷读把 CID 发给公共 Filebase，并从下载开始参与 trustless 竞速，仅适用于允许披露的公开内容。详见[配置和限制](deploy/production/README.md)。
 
 可选只读 Gateway。设置 `APP_MODE=gateway` 或 `APP_MODE=full` 后，同机应用可用 `http://127.0.0.1:18080/ipfs/<CID>` 获取 metadata 和原图。GATEWAY_MAX_FILE_MB 默认 8，可设为 1–16 MiB，超限自动走 Kubo 流式响应。KUBO_GATEWAY 仍指向原 Kubo。只读入口默认 GATEWAY_BIND=127.0.0.1，若改为 0.0.0.0，请先限制允许访问的来源。详见[范围和回退](deploy/production/README.md)。
 
@@ -33,9 +35,9 @@ docker compose logs -f --tail 100 accelerator
 
 [部署和日志说明](deploy/production/README.md) · [外接节点与性能记录](docs/rounds/R148.md)
 
-加速器启动时用自己的 libp2p 身份预连 Pinata 和 WN6。通过 .env 的 ACCELERATOR_EXTRA_PEERS 追加 Bitswap 源，ACCELERATOR_PEERS 可替换默认列表。详见[直连实测](docs/rounds/R151.md)。
+加速器启动时用自己的 libp2p 身份预连 Pinata 和 WN6。通过 .env 的 ENGINE_EXTRA_PEERS 追加 Bitswap 源，ENGINE_PEERS 可替换默认列表。详见[直连实测](docs/rounds/R151.md)。
 
-VM 上生成预编译发布目录可执行 ./deploy/production/package.sh，产物为 dist/ipfs-accelerator-0.4.0-rc.5-linux-amd64。现场无需安装 Go。
+VM 上生成预编译发布目录可执行 ./deploy/production/package.sh，产物为 dist/ipfs-accelerator-0.4.0-rc.8-linux-amd64。现场无需安装 Go。
 
 ## 历史研究工作区与原生接入
 

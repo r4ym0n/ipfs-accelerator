@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"time"
 
 	"github.com/ipfs/go-cid"
 
@@ -38,16 +37,25 @@ func priorityFor(origin string) priority {
 	}
 }
 
+const (
+	maxActiveFlights      = 10
+	maxNonDemandFlights   = 8
+	maxLowPriorityFlights = 2
+	maxBackgroundFlights  = 1
+)
+
 // Limit the whole low-priority cohort, not each source independently.
-// Leave at least two slots for new demand and two more for confirmed work.
+// Confirmed chain work may use eight slots: four production workers can
+// transiently hold a metadata flight and its derived image. Leave two demand
+// headroom slots inside the hard total of ten.
 func (p *flights) full(level priority) bool {
-	if len(p.active) >= 6 {
+	if len(p.active) >= maxActiveFlights {
 		return true
 	}
 	if level == demandPriority {
 		return false
 	}
-	if len(p.active) >= 4 {
+	if len(p.active) >= maxNonDemandFlights {
 		return true
 	}
 	if level >= confirmed {
@@ -62,7 +70,7 @@ func (p *flights) full(level priority) bool {
 			bg++
 		}
 	}
-	return low >= 2 || (level == background && bg >= 1)
+	return low >= maxLowPriorityFlights || (level == background && bg >= maxBackgroundFlights)
 }
 
 func (p *flights) current(f *flight) priority {
@@ -87,6 +95,11 @@ type downloadSpec struct {
 	ReadGateway bool
 	Upstream    string
 	Pin         bool
+	// FallbackReadd permits plain-response fallback import for image-shaped
+	// traffic. Metadata uses a concurrent readd+CAR fallback because the
+	// duplicate payload is tiny and the two gateway paths have independent tails.
+	FallbackReadd    bool
+	FallbackReaddCar bool
 }
 
 type downloadFactory func(downloadSpec) func(*flight)
@@ -141,7 +154,7 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		}
 		readGateway := req.Kind != "metadata" && limit > maxBytes
 		probeMetadata := req.Kind == "metadata" || req.Kind == "unknown"
-		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: probeMetadata, ReadGateway: readGateway, Upstream: req.Upstream, Pin: true}))
+		f, state := p.launch(c, origin, false, download(downloadSpec{CID: c, Limit: limit, Metadata: probeMetadata, ReadGateway: readGateway, Upstream: req.Upstream, Pin: true, FallbackReadd: req.Kind == "image", FallbackReaddCar: req.Kind == "metadata"}))
 		if f == nil {
 			w.Header().Set("Retry-After", "1")
 			http.Error(w, state, 503)
@@ -166,11 +179,4 @@ func (p *flights) tasks(download downloadFactory, imageLimit int) http.HandlerFu
 		pinStateText, pinPending := pinning.State(p.pins.Current(c))
 		json.NewEncoder(w).Encode(map[string]any{"cid": req.CID, "state": state, "origin": f.origin, "priority": p.current(f).String(), "blocks": f.count, "root_peer": f.peer, "fetch_ms": f.fetchTime.Milliseconds(), "total_ms": f.elapsed.Milliseconds(), "pin_state": pinStateText, "pin_pending": pinPending})
 	}
-}
-
-func remainingHedge(delay time.Duration, f *flight, now time.Time) time.Duration {
-	if f == nil || f.origin == "demand" || f.started.IsZero() {
-		return delay
-	}
-	return max(0, delay-max(0, now.Sub(f.started)))
 }

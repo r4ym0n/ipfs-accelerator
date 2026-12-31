@@ -238,3 +238,43 @@ R199 · VM runs/r199/check.py 和 live.py，监听测试和原 ab 路径统计�
 - [R241](../../docs/rounds/R241.md) 使用 [图片提示回归](../../tests/field/test_image_hints.py) 验证双字段和跨来源去重。
 
 - [R242](../../docs/rounds/R242.md) 多 Kubo 竞速独立原型补录；脚本保留在 research/rounds/r194，构建和复算入口为 build.sh、live.py、feed.py、feed_report.py。
+
+- [R258](../../docs/rounds/R258.md) 当前 main 下载层 Kubo/加速器完整 A/B；核心 harness 在 research/rounds/r258。
+- [R259](../../docs/rounds/R259.md) 竞速输家取消与 per-flight 传输记账；复用 research/rounds/r258 harness。
+- [R260](../../docs/rounds/R260.md) metadata 派生图片继承关键路径优先级；复用 research/rounds/r258 harness。
+- [R261](../../docs/rounds/R261.md) confirmed metadata→image 预热容量对齐；入口为 research/rounds/r261/bench_confirmed.py。
+- [R264](../../docs/rounds/R264.md) exact-want 动态 provider 延迟激活实时原型；入口为 research/rounds/r264/live_dynamic.py 和 analyze.py。
+- [R265](../../docs/rounds/R265.md) warm HTTP readd 本地 UnixFS importer benchmark，research/rounds/r265/bench_readd.py；依赖 LAB_PREHEAT_RPC=1 的隔离 embedded Kubo。
+- [R266](../../docs/rounds/R266.md) verified writeback 有界并行 benchmark，复用 research/rounds/r265/bench_readd.py 的 `--body-file` 大 DAG 对照。
+- [R267](../../docs/rounds/R267.md) depth-1 UnixFS leaf 并行构造 benchmark，复用 research/rounds/r265/bench_readd.py 与 R266 大 DAG 对照。
+- [R268](../../docs/rounds/R268.md) 流式 CAR 验证与写回重叠 benchmark，入口为 research/rounds/r268/bench_stream_car.py。
+- [R269](../../docs/rounds/R269.md) readd 流式 leaf 构造与 speculative 写回 benchmark，入口为 research/rounds/r269/bench_stream_readd.py。
+- [R270](../../docs/rounds/R270.md) demand 冷读 trustless HTTP 竞速 benchmark，入口为 research/rounds/r270/bench_demand_race.py。
+- [R271](../../docs/rounds/R271.md) warm HTTP production-shaped 对照与 HTTP lane 流量记账；实时 harness 复用 research/rounds/r264/live_dynamic.py，分析入口为 research/rounds/r271/analyze_warm.py。
+- [R272](../../docs/rounds/R272.md) 生产形 IPNI entries fresh-first shadow 实时测量；入口为 research/rounds/r272/production_shadow.py 和 analyze_intake_lead.py。
+- [R273](../../docs/rounds/R273.md) gateway 旧 Filebase fallback 硬切收口；验证入口为 internal/engine gateway/trustless 测试与 tests/field 配置测试。
+- [R274](../../docs/rounds/R274.md) 大 DAG Bitswap sliding window benchmark，入口为 research/rounds/r274/bench_dag_concurrent.py；顺序调试入口为 bench_dag_sliding.py。
+- [R275](../../docs/rounds/R275.md) Solana pre-execution intake 竞速与 image CID 领先量；入口为 research/rounds/r275/observe_image_lead.py、analyze_image_lead.py、analyze_source_race.py。
+- [R276](../../docs/rounds/R276.md) IPNI 可见性到链上交易时间差拆解；入口为 research/rounds/r276/observe_upload_gap.py 和 analyze_upload_gap.py。
+- [R277](../../docs/rounds/R277.md) IPNI+链侧 union 同窗实测与 image CID 协议拆解；入口为 research/rounds/r277/observe_union_lead.py、analyze_union_lead.py、observe_board_new.py、analyze_board_new.py。
+- [R278](../../docs/rounds/R278.md) trustless transport union 下载实测；入口为 research/rounds/r278/live_transport_union.py、analyze_transport_union.py、bench_transport_union.py。
+- [R279](../../docs/rounds/R279.md) 创建流程插件可预计算 image CID 的上传格式复核；入口为 research/rounds/r279/verify_prehash.py 和 hash_unixfs.go。
+- [R280](../../docs/rounds/R280.md) 普通 Solana logsSubscribe baseline 的 passive union 复测与未命中分解；入口为 research/rounds/r277/observe_union_lead.py、analyze_union_lead.py。
+- [R281](../../docs/rounds/R281.md) fallback 普通文件响应本地 readd；入口为 research/rounds/r281/probe_metadata_gateways.py、analyze_metadata_gateways.py，并复用 research/rounds/r278/live_transport_union.py、analyze_transport_union.py、bench_transport_union.py。
+- [R282](../../docs/rounds/R282.md) P2P 被动通道探测：Amino DHT provider 覆盖与 Bitswap wantlist 嗅探；入口为 research/rounds/r282-p2p/dhtprobe 和 research/rounds/r282-p2p/wantsniff。
+- [R283](../../docs/rounds/R283.md) metadata fallback plain+CAR 小负载竞速；入口为 research/rounds/r283/probe_metadata_fallbacks.py、analyze_metadata_fallbacks.py、analyze_metadata_race.py，并复用 research/rounds/r278/live_transport_union.py。
+- [R284](../../docs/rounds/R284.md) legacy CIDv0 readd 流式叶块与裸 image CID 关键路径；入口为 research/rounds/r284/bench_bare_image_lead.py，并复用 research/rounds/r269/bench_stream_readd.py。
+- [R285](../../docs/rounds/R285.md) wantlist 嗅探 intake 生产形态同窗实测；入口为 research/rounds/r277/observe_union_lead.py 的 --want-feed 与 cmd/wantsniff。
+- [R286](../../docs/rounds/R286.md) 本地 Kubo 离线仓库竞速；入口为 research/rounds/r286/bench_local_lane.py 和 probe_public_pinata.py，并复用 research/rounds/r269/bench_stream_readd.py 做冷 miss 开销对照。
+- [R287](../../docs/rounds/R287.md) 分类库因果命中、want 网格稳定性与 DHT 时延同窗测量；入口为 research/rounds/r287/dhtpoll、analyze_r287_extra.py，复用 research/rounds/r277/observe_union_lead.py。
+- [R289](../../docs/rounds/R289.md) hot-peer fleet 同窗正式测量：want 覆盖 63.7%、sighting ≥500ms 达标 46.2%、转化瓶颈分解；入口为 research/rounds/r277/obs_r289.py（observer patch：fleet 行原始时间戳）与 analyze 扩展，复用 analyze_union_lead.py。
+- [R291](../../docs/rounds/R291.md) 主动重试转化复测：sighted→validated 转化率口径确立、分钟级复制滞后定位；入口复用 R289 工具链。
+- [R288](../../docs/rounds/R288.md) 在线 Kubo 网络竞速与 4MiB+ copycat 覆盖；入口为 research/rounds/r288/live_kubo_network.py、analyze_kubo_network.py，并复用 research/rounds/r286/bench_local_lane.py 与 research/rounds/r269/bench_stream_readd.py。
+- [R290](../../docs/rounds/R290.md) 额外 trustless 网络 lane 与静态 WPt peer 反证；入口为 research/rounds/r290/live_extra_gateway.py 和 analyze_extra_gateway.py。
+- [R292](../../docs/rounds/R292.md) wantsniff loopback cache 的 engine 边际收益反证；入口为 research/rounds/r292/live_wantsniff_loopback.py 和 analyze_wantsniff_loopback.py。
+- [R294](../../docs/rounds/R294.md) RC.6 生产形 30 分钟原生对照；入口为 research/rounds/r294/live_rc_native.py 和 analyze_live_rc_native.py。
+- [R293](../../docs/rounds/R293.md) 转化缺口分解：dag-pb 形状分类失败是全部瓶颈（v0 0/148 vs raw 65/72），复制滞后假设死亡；入口 research/rounds/r293/conversion.py。
+- [R295](../../docs/rounds/R295.md) dag-pb 修复验证（转化率 80%）与 pinata 限流覆盖塌陷分解；入口 research/rounds/r295/northstar.py。
+- [R296](../../docs/rounds/R296.md) 大型 raw-leaf DAG 逆序 Bitswap 叶块调度负结果；入口为 research/rounds/r296/reverse_large_dag_probe.py 和 analyze_reverse_large_dag.py。
+- [R298](../../docs/rounds/R298.md) 大型 image DAG leaf/range HTTP 专项负结果；入口为 research/rounds/r298/live_leaf_http.py 和 analyze_leaf_http.py。
+- [R300](../../docs/rounds/R300.md) metadata CID handoff→hash-verified 原图 ready ≤5s 北极星多窗审计；入口为 research/rounds/r300/northstar_audit.py 和 analyze_northstar_audit.py。

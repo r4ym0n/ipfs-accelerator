@@ -48,6 +48,11 @@ def test_dual_read(monkeypatch):
             asyncio.run(b.pair(raw(meta),ab.time.monotonic(),0))
             assert ab.summarize(b.pairs)['matched']==1
             assert len(requests)==4
+            good = ab.measure(endpoints[0],raw(meta),ab.time.monotonic(),2)
+            assert good['meta_bytes'] == len(meta) and good['image_bytes'] == len(image)
+            assert good['bytes'] == len(meta)+len(image)
+            assert 0 <= good['meta_ttfb_ms'] <= good['meta_ms']
+            assert 0 <= good['image_ttfb_ms'] <= good['ms']
             monkeypatch.setenv('AB_DECODE','1')
             assert ab.measure(endpoints[0],raw(meta),ab.time.monotonic(),2)['error']=='image_format'
             files['/ipfs/'+raw(image)] = image+b'x'
